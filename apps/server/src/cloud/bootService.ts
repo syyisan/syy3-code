@@ -1625,6 +1625,24 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       .pipe(Effect.mapError((cause) => new BootServiceInstallError({ cause })));
     // Stop outside the selection lock: the launcher may be waiting to acquire it.
     const start = options?.start !== false;
+    if (installed && start) {
+      yield* withSelectionLock(
+        statePath,
+        fs.readFileString(statePath).pipe(
+          Effect.catchTags({
+            PlatformError: (cause) =>
+              cause.reason._tag === "NotFound"
+                ? Effect.undefined
+                : Effect.fail(new BootServiceInstallError({ cause })),
+          }),
+          Effect.flatMap((text) =>
+            text !== undefined && serviceStateHasPendingUpdate(text)
+              ? Effect.fail(new BootServiceUpdatePendingError())
+              : Effect.void,
+          ),
+        ),
+      );
+    }
     if (installed && start && runningInsideService && manager.kind === "systemd") {
       // Stopping the unit from inside it kills this process before the start.
       // A transient unit runs the same install from outside, stop first, so it
@@ -1656,13 +1674,9 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       installed && start && runningInsideService && manager.kind === "schtasks"
         ? manager.handoff
         : undefined;
-    if (installed && start && handoff === undefined) {
-      yield* stopForRestart(manager.stop);
-    }
-
     // State first, then unit. The launcher acquires only one at a time, and a
     // failure to lock the unit must never prevent its durable update commit.
-    const installedPlan = yield* withSelectionLock(
+    const selectAndActivate = withSelectionLock(
       statePath,
       withSelectionLock(
         unitPath,
@@ -1817,12 +1831,15 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       Effect.mapError((cause) =>
         cause._tag === "PlatformError" ? new BootServiceInstallError({ cause }) : cause,
       ),
-      Effect.tapError(() =>
-        installed && start && handoff === undefined
-          ? runSteps(manager.restart).pipe(Effect.ignore)
-          : Effect.void,
-      ),
     );
+    const installedPlan = yield* installed && start && handoff === undefined
+      ? stopForRestart(manager.stop).pipe(
+          Effect.andThen(selectAndActivate),
+          Effect.onExit((exit) =>
+            Exit.isFailure(exit) ? runSteps(manager.restart).pipe(Effect.ignore) : Effect.void,
+          ),
+        )
+      : selectAndActivate;
     return handoff !== undefined ? { ...installedPlan, handedOff: true } : installedPlan;
   });
 
