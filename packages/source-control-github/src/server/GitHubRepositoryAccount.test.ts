@@ -13,6 +13,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
@@ -51,6 +52,7 @@ function harness(
     readonly switchSettings?: { readonly after: number; readonly to: ServerSettings };
     readonly status?: number;
     readonly answer?: (authorization: string | undefined) => unknown;
+    readonly redirect?: boolean;
   } = {},
 ) {
   const sent: Array<{ readonly url: string; readonly token: string | undefined }> = [];
@@ -59,12 +61,19 @@ function harness(
   const http = Layer.succeed(
     HttpClient.HttpClient,
     HttpClient.make((request) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         const token = request.headers["authorization"]?.replace("Bearer ", "");
         sent.push({ url: request.url, token });
         bodies.push(
           request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "",
         );
+        if (options.redirect) {
+          const init = yield* Effect.serviceOption(FetchHttpClient.RequestInit);
+          if (init._tag === "Some" && init.value.redirect === "manual") {
+            return HttpClientResponse.fromWeb(request, new Response(null, { status: 302 }));
+          }
+          return HttpClientResponse.fromWeb(request, Response.json({}));
+        }
         return HttpClientResponse.fromWeb(
           request,
           Response.json(options.answer?.(token) ?? {}, { status: options.status ?? 200 }),
@@ -216,6 +225,15 @@ describe("an account chosen for a repository", () => {
       }).pipe(Effect.provide(layer));
     },
   );
+
+  it.effect("surfaces API redirects for a repository account", () => {
+    const { layer, sent } = harness({ hosts: RULES, redirect: true });
+    return Effect.gen(function* () {
+      const error = yield* Effect.flip(readAs("github.com", "acme/web"));
+      expect(error._tag).toBe("GitHubApiResponseError");
+      expect(sent).toHaveLength(1);
+    }).pipe(Effect.provide(layer));
+  });
 
   it.effect("uses one account choice throughout a repository read", () => {
     const { layer, sent } = harness({

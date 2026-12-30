@@ -6,6 +6,7 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -471,6 +472,12 @@ export const make = Effect.gen(function* () {
       "github.host": host,
       "github.operation": input.operation,
     });
+    const repository = yield* GitHubCredentialRepository;
+    const fetchOptions = yield* Effect.serviceOption(FetchHttpClient.RequestInit);
+    const requestOptions: RequestInit | undefined =
+      repository?.host === host
+        ? { ...Option.getOrUndefined(fetchOptions), redirect: "manual" }
+        : Option.getOrUndefined(fetchOptions);
     const scope = yield* SourceControlRateLimit.CredentialScope;
     const key = { provider: SourceControlProviderKind.make("github"), host };
 
@@ -545,9 +552,14 @@ export const make = Effect.gen(function* () {
               );
             // One deadline covers the headers and the body: a host that answers headers and then
             // stalls must not hold a shared slot for undici's own five-minute body timeout.
-            const answer = yield* send(
+            const response = send(
               { ...REQUEST_HEADERS, authorization: `Bearer ${Redacted.value(held.token)}` },
               held.source,
+            );
+            const answer = yield* (
+              requestOptions === undefined
+                ? response
+                : response.pipe(Effect.provideService(FetchHttpClient.RequestInit, requestOptions))
             ).pipe(
               Effect.timeoutOrElse({
                 duration: input.timeout ?? DEFAULT_TIMEOUT,

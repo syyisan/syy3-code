@@ -208,6 +208,7 @@ export const make = Effect.gen(function* () {
         path: `${path}/tags/${encodeURIComponent(release.tag)}`,
       })
       .pipe(
+        Effect.provideService(FetchHttpClient.RequestInit, MANUAL_REDIRECT),
         Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
           host: "github.com",
           token: held.token,
