@@ -1,3 +1,4 @@
+import { proxyTool, proxyToolArgumentError, unknownArgumentsMessage } from "./proxyTool.ts";
 import { graphemePrefix, graphemePrefixByCodePoints } from "@t3tools/shared/graphemes";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as Cache from "effect/Cache";
@@ -730,17 +731,6 @@ const saveScreenshot = Effect.fn("McpHttpServer.saveScreenshot")(function* (
   );
   return screenshotPath;
 });
-
-const MAX_NAMED_ARGUMENTS = 5;
-const MAX_ARGUMENT_NAME_CHARS = 64;
-
-const unknownArgumentsMessage = (unknown: ReadonlyArray<string>, acceptedText: string) => {
-  const named = unknown
-    .slice(0, MAX_NAMED_ARGUMENTS)
-    .map((key) => JSON.stringify(cutText(key, MAX_ARGUMENT_NAME_CHARS)));
-  const more = unknown.length > named.length ? ` and ${unknown.length - named.length} more` : "";
-  return `Unknown argument${unknown.length === 1 ? "" : "s"} ${named.join(", ")}${more}. Accepted arguments: ${acceptedText}.`;
-};
 
 const decodeJsonText = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
@@ -1574,22 +1564,7 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
     McpInvocationContext.hiddenFromOutsideClients,
   );
   yield* server.addTool({
-    tool: new McpSchema.Tool({
-      name: McpToolExposure.TOOL_CALL,
-      description: `Invoke any ${APP_NAME} MCP tool by exact name (find schemas with tool_search first).`,
-      inputSchema: {
-        type: "object",
-        properties: {
-          name: { type: "string", description: "Exact T3 MCP tool name." },
-          arguments: { type: "object", description: "Arguments object for that tool." },
-        },
-        required: ["name"],
-      },
-      annotations: {
-        readOnlyHint: false,
-        openWorldHint: false,
-      },
-    }),
+    tool: proxyTool,
     annotations,
     handle: (payload) =>
       Effect.withFiber((fiber) => {
@@ -1608,6 +1583,10 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
           typeof payload === "object" && payload !== null && !Array.isArray(payload)
             ? (payload as Record<string, unknown>)
             : undefined;
+        const argumentError = record && proxyToolArgumentError(record);
+        if (argumentError) {
+          return Effect.fail(new McpSchema.InvalidParams({ message: argumentError }));
+        }
         const name = typeof record?.name === "string" ? record.name.trim() : "";
         if (name.length === 0) {
           return Effect.fail(new McpSchema.InvalidParams({ message: "name is required." }));

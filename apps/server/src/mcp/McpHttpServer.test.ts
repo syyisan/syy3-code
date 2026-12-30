@@ -2476,6 +2476,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         tool("delegate_task", "Delegates a task."),
         tool("preview_open", "Opens a browser preview."),
         tool("schedule_task", "Schedules a task."),
+        tool("t3_submit_output", "Submits structured output."),
         oversizedTool,
         smallBudgetTool,
         disabledTool,
@@ -2492,6 +2493,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
               delegate_task: reads,
               preview_open: reads,
               schedule_task: reads,
+              t3_submit_output: reads,
               oversized_budget_tool: reads,
               small_budget_tool: reads,
               disabled_secret: reads,
@@ -2617,7 +2619,12 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       const proxying = yield* session("proxyToken", "deferred-proxy");
       const other = yield* session("otherToken");
       expect(yield* deferring.listed).toEqual(["delegate_task", "tool_search"]);
-      expect(yield* proxying.listed).toEqual(["delegate_task", "tool_call", "tool_search"]);
+      expect(yield* proxying.listed).toEqual([
+        "delegate_task",
+        "t3_submit_output",
+        "tool_call",
+        "tool_search",
+      ]);
       expect(yield* other.listed).toEqual([
         "delegate_task",
         "device_close",
@@ -2628,6 +2635,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         "preview_open",
         "schedule_task",
         "small_budget_tool",
+        "t3_submit_output",
       ]);
       // Unlisted tools stay callable.
       expect((yield* deferring.call("schedule_task", {})).result?.structuredContent).toEqual({
@@ -2653,7 +2661,12 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
           },
         ],
       });
-      expect(yield* proxying.listed).toEqual(["delegate_task", "tool_call", "tool_search"]);
+      expect(yield* proxying.listed).toEqual([
+        "delegate_task",
+        "t3_submit_output",
+        "tool_call",
+        "tool_search",
+      ]);
 
       expect(
         (yield* proxying.call("tool_search", { query: "remind me tomorrow" })).result
@@ -2714,6 +2727,18 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       expect(imageCall.result?.content).toEqual(
         expect.arrayContaining([expect.objectContaining({ type: "image", mimeType: "image/png" })]),
       );
+      const withToolSummary = yield* proxying.call("tool_call", {
+        name: "delegate_task",
+        arguments: {},
+        toolSummary: "Delegate a child task",
+      });
+      expect(withToolSummary.result?.structuredContent).toEqual({ ok: true });
+      const unknownWrapper = yield* proxying.call("tool_call", {
+        name: "schedule_task",
+        args: {},
+      });
+      expect(unknownWrapper.error?.message).toContain('Unknown argument "args"');
+      expect(unknownWrapper.error?.message).toContain("Accepted arguments: name, arguments.");
       const blockedMeta = yield* proxying.call("tool_call", { name: "tool_call", arguments: {} });
       expect(blockedMeta.error?.message).toContain("Cannot invoke 'tool_call'");
       const blockedDisabled = yield* proxying.call("tool_call", {
@@ -2737,6 +2762,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         "preview_open",
         "schedule_task",
         "small_budget_tool",
+        "t3_submit_output",
       ]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),

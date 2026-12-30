@@ -401,3 +401,7 @@ pnpm mcp-tool-use --cases mcp-tool-use/cases/reply-suggestions.ndjson --samples 
 2. For Claude and Codex, from `evals/`, run `pnpm mcp-tool-use:trim-capture <claude|codex> <capture.json> mcp-tool-use/templates/<claude|codex>.json.gz`. It keeps only what `run.ts` reads, and removes user instructions, the user's own skills and agents, account ids, and home paths.
 3. Read the output for user data before you commit it: `zcat <file> | less`.
 4. Run the full eval on the old and new templates, and compare.
+
+## ACP tool listing replay
+
+The cases in `cases/tool-exposure.ndjson` use Sonnet to replay ACP's MCP list, without a live ACP agent. The replay uses the current server schemas, tool search and proxy wrapper validation. `acpToolList: "registry"` follows the ACP Registry's exposure policy for a non-Claude agent. `"proxy"` starts with the proxy list, as for Antigravity. The fixtures supply the target tools' results.

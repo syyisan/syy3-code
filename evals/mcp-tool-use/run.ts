@@ -1,5 +1,9 @@
 #!/usr/bin/env node
 // @effect-diagnostics nodeBuiltinImport:off
+import * as McpToolExposure from "../../apps/server/src/mcp/McpToolExposure.ts";
+import { proxyTool, proxyToolArgumentError } from "../../apps/server/src/mcp/proxyTool.ts";
+import { ToolSearchToolkit } from "../../apps/server/src/mcp/toolkits/toolSearch/tools.ts";
+import { registryDefersMcpTools } from "../../packages/provider-acp-registry/src/server/mcpToolExposure.ts";
 /**
  * Replays small fake threads on a Claude, Codex or Pi model to check T3's MCP tool use. A trimmed
  * harness capture supplies the prompt and native tools; a cheap model plays the shell. See
@@ -554,6 +558,7 @@ export const McpToolUseCase = Schema.Struct({
     role: Schema.Literals(["top", "delegated-child", "native-subagent"]),
     /** Runs only on this harness, for cases whose right answer depends on it. */
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
+    acpToolList: Schema.optional(Schema.Literals(["registry", "proxy"])),
     /** The Linked environments beta is on, so T3 lists its link tools. */
     linkedEnvironments: Schema.optional(Schema.Boolean),
     /** false: the project is on no forge T3 reads, so T3 hides its forge tools. */
@@ -1780,6 +1785,14 @@ export const buildMessages = (sample: Sample) => {
         const decoded = Effect.runSync(validatePreviewAction(input));
         const answer = toolResult(id, decoded._tag === "Failure" ? decoded.failure.message : {});
         push("user", decoded._tag === "Failure" ? { ...answer, is_error: true } : answer);
+        continue;
+      }
+      if (
+        testCase.setup.acpToolList &&
+        normalizeToolName(name) === "tool_call" &&
+        result === "default"
+      ) {
+        push("user", acpProxyReply(sample, id, isRecord(input) ? input : {}));
         continue;
       }
       const replayed =
@@ -3174,6 +3187,31 @@ const productRefusal = (sample: Sample, name: string, input: Readonly<Record<str
   return undefined;
 };
 
+const acpExposure = (tools: ReadonlyArray<ApiTool>) =>
+  McpToolExposure.make(
+    () =>
+      tools.map((tool) => ({
+        name: normalizeToolName(tool.name),
+        description: typeof tool.description === "string" ? tool.description : "",
+        inputSchema: tool.input_schema,
+      })),
+    () => Effect.void,
+  );
+
+const acpProxyReply = (sample: Sample, id: string, input: Readonly<Record<string, unknown>>) => {
+  const target = valueText(input.name);
+  const args = isRecord(input.arguments) ? input.arguments : {};
+  const schema = sample.base.t3.find((tool) => normalizeToolName(tool.name) === target);
+  const problem =
+    proxyToolArgumentError(input) ??
+    (schema ? schemaProblem(schema.input_schema, args) : `Tool '${target}' not found`);
+  const result = toolResult(
+    id,
+    problem ?? nextMock(sample, target, sample.testCase.setup.mocks?.[target], args) ?? {},
+  );
+  return problem === undefined ? result : { ...result, is_error: true };
+};
+
 export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(function* (
   sample: Sample,
   config: Config,
@@ -3201,6 +3239,17 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
   if (!base.codex && !viaCode && !hasTool(tools, call.name)) {
     const error = `InputValidationError: ${call.name} is deferred. Load it with ToolSearch first.`;
     return failed(`<tool_use_error>${error}</tool_use_error>`);
+  }
+  if (testCase.setup.acpToolList !== undefined) {
+    if (name === "tool_search") {
+      return toolResult(
+        call.id,
+        yield* acpExposure(base.t3).search("replay", valueText(input.query), {
+          mode: "deferred-proxy",
+        }),
+      );
+    }
+    if (name === "tool_call") return acpProxyReply(sample, call.id, input);
   }
   if (name === "ToolSearch") {
     const max = typeof input.max_results === "number" ? input.max_results : 5;
@@ -4790,7 +4839,36 @@ const main = Effect.gen(function* () {
       ),
     );
   }
-  const baseFor = (testCase: McpToolUseCase) => bases.get(baseKey(testCase)) ?? base;
+  const baseFor = (testCase: McpToolUseCase) => {
+    const original = bases.get(baseKey(testCase)) ?? base;
+    const list = testCase.setup.acpToolList;
+    if (list === undefined) return original;
+    const proxy = list === "proxy" || registryDefersMcpTools(false) === "proxy";
+    const t3 = original.t3;
+    const search = ToolSearchToolkit.tools.tool_search;
+    const { name, description, inputSchema } = proxyTool;
+    const metadata = [
+      {
+        name: T3_PREFIX + search.name,
+        description: Tool.getDescription(search) ?? "",
+        input_schema: advertisedJsonSchema(search),
+      },
+      { name: T3_PREFIX + name, description: description ?? "", input_schema: inputSchema },
+    ];
+    const exposure = acpExposure(t3);
+    return {
+      ...original,
+      system: [text(T3_CODE_ORCHESTRATION_INSTRUCTIONS)],
+      reminders: [],
+      gitStatusAt: 0,
+      nativeTools: proxy
+        ? [...t3, ...metadata].filter((tool) =>
+            exposure.isListed("replay", normalizeToolName(tool.name), "deferred-proxy"),
+          )
+        : t3,
+      deferred: [],
+    };
+  };
   const effort =
     flags.effort ??
     base.codex?.reasoning.effort ??
