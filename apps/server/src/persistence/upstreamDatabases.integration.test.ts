@@ -617,7 +617,7 @@ const indexes = Effect.gen(function* () {
   `;
   // Upstream wrote some of these with IF NOT EXISTS and other line breaks; SQLite stores the text.
   return rows.map(
-    (row) => `${row.name}: ${row.sql.replace("IF NOT EXISTS ", "").replace(/\s+/g, " ")}`,
+    (row) => `${row.name}: ${row.sql.replace("IF NOT EXISTS ", "").replace(/\s+/g, " ").trim()}`,
   );
 });
 
@@ -628,6 +628,92 @@ const searchTriggers = Effect.gen(function* () {
     WHERE type = 'trigger' AND name LIKE 'orchestration_v2_message_%' ORDER BY name
   `;
 });
+
+// What upstream's migrations past the newest dump do, in upstream's own words.
+const UPSTREAM_TAIL: ReadonlyArray<readonly [id: number, name: string, sql: string]> = [
+  [
+    183,
+    "DeletedThreadCleanupClaims",
+    `ALTER TABLE orchestration_v2_effect_outbox
+       ADD COLUMN deleted_thread_cleanup INTEGER NOT NULL DEFAULT 0;
+     CREATE INDEX orchestration_v2_effect_outbox_claim_live_idx
+     ON orchestration_v2_effect_outbox(status, available_at, created_at, effect_id)
+     WHERE status = 'pending' AND deleted_thread_cleanup = 0;`,
+  ],
+  [
+    184,
+    "LatestAuthoredMessageIndex",
+    `CREATE INDEX IF NOT EXISTS orchestration_v2_projection_messages_latest_authored_idx
+     ON orchestration_v2_projection_messages(thread_id, updated_at DESC, message_id DESC)
+     WHERE role = 'user'
+       AND json_valid(payload_json)
+       AND json_extract(payload_json, '$.createdBy') = 'user'
+       AND json_extract(payload_json, '$.scheduledTaskId') IS NULL;`,
+  ],
+  [
+    185,
+    "FewerEventIndexWrites",
+    `DROP INDEX IF EXISTS idx_orch_events_stream_sequence;
+     DROP INDEX IF EXISTS idx_orch_events_command_id;
+     CREATE INDEX idx_orch_events_command_id
+     ON orchestration_events(command_id)
+     WHERE command_id IS NOT NULL;`,
+  ],
+  [
+    186,
+    "ResumingMessageIndex",
+    `CREATE INDEX IF NOT EXISTS orchestration_v2_projection_messages_resuming_idx
+     ON orchestration_v2_projection_messages(thread_id, updated_at DESC, message_id DESC)
+     WHERE role = 'user' AND CASE WHEN json_valid(payload_json) THEN
+     json_extract(payload_json, '$.createdBy') = 'user'
+     OR (json_extract(payload_json, '$.createdBy') = 'agent'
+       AND json_extract(payload_json, '$.creationSource') = 'mcp')
+   END;`,
+  ],
+  [
+    187,
+    "RunningNativeSubagentIndex",
+    `CREATE INDEX IF NOT EXISTS orchestration_v2_projection_subagents_running_native_idx
+     ON orchestration_v2_projection_subagents(thread_id)
+     WHERE origin = 'provider_native' AND status = 'running';`,
+  ],
+  // Rewrote stored search_text, which this fork's own refresh checks again after adoption.
+  [188, "RefreshMultilineInlineCodeSearchText", ""],
+  [
+    189,
+    "SharedSessionSubagentIndexes",
+    `DROP INDEX IF EXISTS orchestration_v2_projection_provider_threads_session_idx;
+     CREATE INDEX orchestration_v2_projection_provider_threads_session_idx
+     ON orchestration_v2_projection_provider_threads(provider_session_id, provider_thread_id);
+     DROP INDEX IF EXISTS orchestration_v2_projection_subagents_provider_thread_idx;
+     CREATE INDEX orchestration_v2_projection_subagents_provider_thread_idx
+     ON orchestration_v2_projection_subagents(provider_thread_id, thread_id);`,
+  ],
+  [
+    190,
+    "LaunchNotices",
+    `CREATE TABLE launch_notices (
+       notice_key TEXT PRIMARY KEY, caller_thread_id TEXT NOT NULL, environment_id TEXT,
+       thread_id TEXT NOT NULL, project_id TEXT NOT NULL, run_id TEXT NOT NULL, link TEXT,
+       expires_at TEXT NOT NULL
+     );`,
+  ],
+  [
+    191,
+    "SubagentThreadIndex",
+    `CREATE INDEX IF NOT EXISTS orchestration_v2_projection_subagents_id_thread_idx
+     ON orchestration_v2_projection_subagents(subagent_id, thread_id);`,
+  ],
+];
+
+const applyUpstreamTail = (db: NodeSqlite.DatabaseSync, through: number) => {
+  const record = db.prepare("INSERT INTO effect_sql_migrations (migration_id, name) VALUES (?, ?)");
+  for (const [id, name, statements] of UPSTREAM_TAIL) {
+    if (id > through) break;
+    db.exec(statements);
+    record.run(id, name);
+  }
+};
 
 describe("databases upstream releases created", () => {
   it.effect.each(adopted)("%s opens, lists, reads, searches and continues", (version) =>
@@ -981,6 +1067,36 @@ describe("databases upstream releases created", () => {
       );
       assert.deepEqual(yield* start, first);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each([184, 185, 186, 187, 188, 189, 191])(
+    "a database upstream migrated through %i runs each migration once, and the next start none",
+    (through) =>
+      Effect.gen(function* () {
+        const { file } = yield* upstreamDatabase(newest, (db) => applyUpstreamTail(db, through));
+        const start = Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          assert.isFalse(yield* hasPendingMigrations());
+          assert.deepEqual(yield* sql`PRAGMA integrity_check`, [{ integrity_check: "ok" }]);
+          assert.isAbove(yield* pendingMessageSearchRefresh(sql), 0);
+          return {
+            ledger: yield* sql`SELECT * FROM effect_sql_migrations ORDER BY migration_id`,
+            indexes: yield* indexes,
+          };
+        }).pipe(Effect.provide(SqlitePersistence.layerFromPath(file)));
+        const first = yield* start;
+        assert.deepEqual(
+          first.ledger.map((row) => [row.migration_id, row.name]),
+          migrationManifest.map(([id, name]) => [id, name]),
+        );
+        const fresh = yield* runMigrations().pipe(
+          Effect.andThen(indexes),
+          Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
+        );
+        assert.includeMembers(first.indexes, fresh);
+        assert.notInclude(first.indexes.join("\n"), "idx_orch_events_stream_sequence");
+        assert.deepEqual(yield* start, first);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect(
