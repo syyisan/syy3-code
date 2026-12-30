@@ -1,3 +1,4 @@
+import * as Cause from "effect/Cause";
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -222,15 +223,15 @@ it.effect("preview_act click does not succeed after dropping its modifiers", () 
     const outcome = yield* toolkit
       .handle("preview_act", { action: "click", selector: "#b", modifiers: ["Meta"] })
       .pipe(Stream.unwrap, Stream.runCollect, Effect.exit);
-    const clicks = requests.filter(({ operation }) => operation === "click");
-    // Either the click carries Meta to the page, or the call is refused; never a silent plain click.
-    if (outcome._tag === "Success" && !outcome.value.at(-1)?.isFailure) {
-      expect(clicks.map(({ input }) => input)).toEqual([
-        expect.objectContaining({ modifiers: ["Meta"] }),
-      ]);
-    } else {
-      expect(clicks).toEqual([]);
+    expect(outcome).toMatchObject({
+      _tag: "Failure",
+    });
+    if (outcome._tag === "Failure") {
+      expect(Cause.squash(outcome.cause)).toMatchObject({
+        message: "click does not take modifiers; only press does.",
+      });
     }
+    expect(requests.filter(({ operation }) => operation === "click")).toEqual([]);
     // Clients that fill every optional field send an empty list, which drops nothing.
     yield* toolkit
       .handle("preview_act", { action: "click", selector: "#b", modifiers: [] })
