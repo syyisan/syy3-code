@@ -830,6 +830,15 @@ function visitLinkTails(
   }
 }
 
+/** Where each inline code span starts and ends, including spans that run over line breaks. */
+export function inlineCodeRanges(text: string): ReadonlyMap<number, number> {
+  const ranges = new Map<number, number>();
+  visitLinkTails(normalizeLoneCarriageReturns(text), undefined, (start, end) => {
+    ranges.set(start, end);
+  });
+  return ranges;
+}
+
 export function extractMarkdownLinkHrefs(text: string): string[] {
   if (!text.includes("](")) return [];
   const hrefs: Array<{ href: string; offset: number }> = [];

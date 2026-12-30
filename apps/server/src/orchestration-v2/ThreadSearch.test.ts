@@ -2683,3 +2683,12 @@ it("keeps bracketed source text intact and still resolves a trailing inline link
   assert.equal(plainSearchText(code + " [docs](./guide.md)"), code + " docs");
   assert.equal(readableSearchText("See [the plan](./plan.md) now"), "See the plan now");
 });
+
+it.each([
+  ["code over a line break", "`a\nb\\_c\nd` e\\_f", "`a\nb\\_c\nd` e_f"],
+  ["code over CRLF", "`a\r\nb\\_c\r\nd` e\\_f", "`a\r\nb\\_c\r\nd` e_f"],
+  ["a stray backtick before a blank line", "`a\n\nb\\_c`", "`a\n\nb_c`"],
+  ["a stray backtick in a heading", "# `a\nb\\_c`", "# `a\nb_c`"],
+])("decodes escapes outside inline code only: %s", (_name, text, expected) => {
+  assert.equal(plainSearchText(text), expected);
+});
