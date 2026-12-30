@@ -1,5 +1,5 @@
 import { EnvironmentId, ProjectId, type ProjectCloneSnapshot } from "@t3tools/contracts";
-import type { Atom } from "effect/reactivity";
+import type { AsyncResult, Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -76,6 +76,7 @@ describe("addProjectToMachine", () => {
         remoteUrl: "https://github.com/acme/repo.git",
         destinationPath: "/work/repo",
         files: [],
+        base64: false,
       }),
     ).resolves.toBe(projectId);
     expect(silenceProjectCloneToasts).not.toHaveBeenCalled();
@@ -147,6 +148,7 @@ describe("addProjectToMachine", () => {
         remoteUrl: "https://github.com/acme/repo.git",
         destinationPath: "/work/repo",
         files: [".env"],
+        base64: false,
       },
       { waitUntilReady: true },
     );
