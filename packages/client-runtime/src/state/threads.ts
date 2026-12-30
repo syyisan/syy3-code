@@ -47,6 +47,11 @@ import {
   subscribeDynamicWithInput,
   subscriptionRetryDelay,
 } from "../rpc/client.ts";
+import {
+  clearThreadDeletion,
+  forgetDeletedThread,
+  threadDeletedAt,
+} from "./deletedThreadCopies.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import {
   applyOrchestrationV2ProjectionEvent,
@@ -312,6 +317,20 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   });
   // Only a removal counts: an environment the registry never listed still saves its cache.
   const isEnvironmentRegistered = (yield* inRegistry) ? inRegistry : Effect.succeed(true);
+  const deletion = clearThreadDeletion(cache, environmentId, threadId);
+  const predatesDeletion = (snapshot: Persistence.ThreadCacheCursor) =>
+    deletion !== undefined && Persistence.threadCopyPredates(snapshot, deletion);
+  if (
+    resumeCache?.snapshot &&
+    predatesDeletion({
+      snapshotSequence: resumeCache.snapshot.sequence,
+      ...(resumeCache.snapshot.eventLogId === undefined
+        ? {}
+        : { eventLogId: resumeCache.snapshot.eventLogId }),
+    })
+  ) {
+    resumeCache.snapshot = undefined;
+  }
   const candidate = resumeCache?.snapshot;
   const retained =
     candidate &&
@@ -339,7 +358,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   // Old bounded caches can omit a pending question's card; replay alone cannot restore it.
   const cached = Option.filter(
     loaded,
-    (snapshot) => !hasMissingPendingQuestionCard(snapshot.projection),
+    (snapshot) =>
+      !predatesDeletion(snapshot) && !hasMissingPendingQuestionCard(snapshot.projection),
   );
   const cachedThread = Option.map(cached, (snapshot) =>
     restoreCachedProjectionVisibility(snapshot.projection),
@@ -435,6 +455,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       )
     )
       return;
+    const deletedAt = threadDeletedAt(cache, environmentId, threadId);
+    if (deletedAt !== undefined && Persistence.threadCopyPredates(snapshot, deletedAt)) return;
     yield* cache.saveThread(environmentId, snapshot).pipe(
       Effect.tap(() =>
         isEnvironmentRegistered.pipe(
@@ -596,7 +618,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 
   // A 404 can arrive before the thread exists, so a miss asks HTTP again while mounted.
   let httpMisses = 0;
-  const setDeleted = Effect.fn("EnvironmentThreadState.setDeleted")(function* () {
+  const setDeleted = Effect.fn("EnvironmentThreadState.setDeleted")(function* (deletedAt?: number) {
     yield* Ref.set(awaitingCompletion, false);
     yield* SubscriptionRef.set(state, {
       data: Option.none(),
@@ -606,18 +628,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       sequence: yield* SubscriptionRef.get(lastSequence),
     });
     yield* remember();
-    if (resumeCache !== undefined && resumeCache.owner !== owner) return;
-    yield* cache.removeThread(environmentId, threadId).pipe(
-      Effect.catch((error) =>
-        Effect.logWarning("Could not remove the cached thread.").pipe(
-          Effect.annotateLogs({
-            environmentId,
-            threadId,
-            error: error.message,
-          }),
-        ),
-      ),
-    );
+    if (deletedAt === undefined || (resumeCache !== undefined && resumeCache.owner !== owner))
+      return;
+    yield* forgetDeletedThread(cache, environmentId, threadId, deletedAt, eventLogId);
   });
 
   type EventItem = Extract<OrchestrationV2ThreadStreamItem, { kind: "event" }>;
@@ -671,7 +684,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     // get-then-set rebuild.
     type EventApplyResult =
       | { readonly _tag: "noop" }
-      | { readonly _tag: "delete" }
+      | { readonly _tag: "delete"; readonly sequence: number }
       | {
           readonly _tag: "applied";
           readonly projection: OrchestrationV2ThreadProjection;
@@ -685,15 +698,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       if (current.status === "deleted") {
         return [{ _tag: "noop" }, current];
       }
-      if (Option.isNone(current.data)) {
-        return [
-          item.event.type === "thread.deleted" ? { _tag: "delete" } : { _tag: "noop" },
-          current,
-        ];
-      }
       if (item.event.type === "thread.deleted") {
-        return [{ _tag: "delete" }, current];
+        return [{ _tag: "delete", sequence: item.sequence }, current];
       }
+      if (Option.isNone(current.data)) return [{ _tag: "noop" }, current];
 
       // Expanded can remain true after the last page. Only unloaded history needs partial updates.
       const partial =
@@ -746,7 +754,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 
     if (result._tag === "delete") {
       httpMisses = 0;
-      yield* setDeleted();
+      yield* setDeleted(result.sequence);
       return;
     }
     if (result._tag === "applied" && shouldPersistThread(result.projection, result.history)) {

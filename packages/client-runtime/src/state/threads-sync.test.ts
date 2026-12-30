@@ -70,6 +70,7 @@ import {
   type EnvironmentThreadState,
   type ThreadSnapshotLoadResult,
 } from "./threads.ts";
+import { forgetDeletedThread } from "./deletedThreadCopies.ts";
 import * as ThreadSnapshotLoader from "./threadSnapshotHttp.ts";
 
 const TARGET = new PrimaryConnectionTarget({
@@ -142,6 +143,8 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   readonly resumeCache?: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]>;
   readonly loadCached?: ReturnType<Persistence.EnvironmentCacheStore["Service"]["loadThread"]>;
   readonly saveThread?: Persistence.EnvironmentCacheStore["Service"]["saveThread"];
+  /** Another harness's cache, for a second reader on the same device. */
+  readonly cache?: Persistence.EnvironmentCacheStore["Service"];
   readonly historyPaging?: "enabled" | "no-http" | "no-controller";
   readonly socketSnapshots?: true;
   /** The connection pinned the server's E2EE key at pairing. */
@@ -179,6 +182,9 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
   const savedThreads = yield* Ref.make<ReadonlyArray<OrchestrationV2ThreadDetailSnapshot>>([]);
   const removedThreads = yield* Ref.make<ReadonlyArray<ThreadId>>([]);
+  const removalCursors = yield* Ref.make<ReadonlyArray<Persistence.ThreadCacheCursor | undefined>>(
+    [],
+  );
   const supervisorState = yield* SubscriptionRef.make<SupervisorConnectionState>(
     AVAILABLE_CONNECTION_STATE,
   );
@@ -285,7 +291,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
     disconnect: Effect.void,
     retryNow: Ref.update(retryCount, (count) => count + 1),
   } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
-  const cache = Persistence.EnvironmentCacheStore.of({
+  const ownCache = Persistence.EnvironmentCacheStore.of({
     loadShell: () => Effect.succeedNone,
     saveShell: () => Effect.void,
     loadThread: (_environmentId, threadId) =>
@@ -313,8 +319,10 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
       Ref.update(savedThreads, (current) => [...current, thread]).pipe(
         Effect.andThen(options?.saveThread?.(environmentId, thread) ?? Effect.void),
       ),
-    removeThread: (_environmentId, threadId) =>
-      Ref.update(removedThreads, (current) => [...current, threadId]),
+    removeThread: (_environmentId, threadId, deletedAt) =>
+      Ref.update(removedThreads, (current) => [...current, threadId]).pipe(
+        Effect.andThen(Ref.update(removalCursors, (current) => [...current, deletedAt])),
+      ),
     loadServerConfig: () => Effect.succeedNone,
     saveServerConfig: () => Effect.void,
     loadVcsRefs: () => Effect.succeedNone,
@@ -323,6 +331,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
     clearVcsRefs: () => Effect.void,
     clear: () => Effect.void,
   });
+  const cache = options?.cache ?? ownCache;
   let makeThreadState = makeEnvironmentThreadState(THREAD_ID, options?.resumeCache).pipe(
     Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
     Effect.provideService(Persistence.EnvironmentCacheStore, cache),
@@ -359,6 +368,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
 
   return {
     threadState,
+    cache,
     loadWork: (anchorId: string) =>
       historyController.loadEarlier(TARGET.environmentId, THREAD_ID, undefined, anchorId),
     loadEarlier: (
@@ -390,6 +400,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
     supervisorSession,
     savedThreads,
     removedThreads,
+    removalCursors,
     wakeups,
     replaceSession: SubscriptionRef.set(
       supervisorSession,
@@ -809,6 +820,49 @@ describe("EnvironmentThreads", () => {
           latestLocalTurnOrdinal: null,
         },
       ]);
+    }),
+  );
+
+  it.effect.each([
+    { name: "its own environment", environmentId: TARGET.environmentId, saves: 0 },
+    {
+      name: "another environment",
+      environmentId: EnvironmentId.make("another-environment"),
+      saves: 1,
+    },
+  ])("leaving a thread the shell saw deleted in $name saves $saves copies", (scenario) =>
+    Effect.gen(function* () {
+      const resumeCache: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]> = {
+        snapshot: undefined,
+        owner: undefined,
+      };
+      const scope = yield* Effect.acquireRelease(Scope.make(), (scope) =>
+        Scope.close(scope, Exit.void),
+      );
+      const reader = yield* makeHarness({
+        httpSnapshot: {
+          _tag: "present",
+          snapshot: { projection: BASE_PROJECTION, snapshotSequence: CACHED_SNAPSHOT_SEQUENCE },
+        },
+        resumeCache,
+      }).pipe(Effect.provideService(Scope.Scope, scope));
+      yield* awaitThreadState(reader.observed, (value) => value.status === "live");
+
+      yield* forgetDeletedThread(
+        reader.cache,
+        scenario.environmentId,
+        THREAD_ID,
+        CACHED_SNAPSHOT_SEQUENCE + 1,
+      );
+      expect(yield* Ref.get(reader.removedThreads)).toEqual([THREAD_ID]);
+      // The reader leaves before its own delete event arrives.
+      yield* Scope.close(scope, Exit.void);
+      expect(yield* Ref.get(reader.savedThreads)).toHaveLength(scenario.saves);
+
+      // The unsaved page does not come back from memory, to be saved by the next reader.
+      const next = yield* makeHarness({ resumeCache, cache: reader.cache });
+      const opened = yield* Queue.take(next.observed);
+      expect(Option.isSome(opened.data)).toBe(scenario.saves === 1);
     }),
   );
 
@@ -3478,6 +3532,7 @@ describe("EnvironmentThreads", () => {
       );
       expect(Option.isNone(state.data)).toBe(true);
       expect(yield* Ref.get(harness.removedThreads)).toEqual([THREAD_ID]);
+      expect(yield* Ref.get(harness.removalCursors)).toEqual([{ snapshotSequence: 3 }]);
 
       yield* TestClock.adjust("10 seconds");
       expect(yield* Ref.get(harness.savedThreads)).toHaveLength(1);
