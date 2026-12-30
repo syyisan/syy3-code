@@ -12,7 +12,6 @@ import * as Function from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Option from "effect/Option";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -93,7 +92,11 @@ import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolv
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import type { SourceControlProviderContext } from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
-import { RepositorySettingsSnapshot } from "@t3tools/source-control-core/server/SourceControlHost";
+import {
+  accountSettingsRevision,
+  makeRepositoryAccountSettings,
+  sourceControlHostsOf,
+} from "../sourceControl/repositoryAccountSettings.ts";
 import {
   type ProviderArtifacts,
   type ProviderChangeRequest,
@@ -187,10 +190,6 @@ const routingCredential = Context.Reference<{
   readonly credentialFingerprint: string;
   readonly viewer: string;
 } | null>("t3/PullRequestService/routingCredential", { defaultValue: () => null });
-const accountSettingsRevision = Context.Reference<number>(
-  "t3/PullRequestService/accountSettingsRevision",
-  { defaultValue: () => 0 },
-);
 const credentialNamespace = Symbol("pullRequestCredentialNamespace");
 const checksAskedAt = Symbol("pullRequestChecksAskedAt");
 const refillFailed = Symbol("pullRequestListRefillFailed");
@@ -939,33 +938,7 @@ export const make = Effect.gen(function* () {
     registry.get(kind)?.unavailableRequirement;
   const toPullRequestError = toPullRequestErrorWith(requirementOf);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
-  const sourceControlHostsOf = (settings: { readonly sourceControlHosts: unknown }) =>
-    JSON.stringify(settings.sourceControlHosts);
-  let heldAccountSettings: string | null = null;
-  let accountSettingsVersion = 0;
-  const withRepositorySettings = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    RepositorySettingsSnapshot.pipe(
-      Effect.flatMap((snapshot) =>
-        snapshot !== null
-          ? effect
-          : Effect.result(serverSettings.getSettings).pipe(
-              Effect.flatMap((current) => {
-                const settings = Result.isSuccess(current)
-                  ? sourceControlHostsOf(current.success)
-                  : null;
-                if (settings !== heldAccountSettings) {
-                  heldAccountSettings = settings;
-                  accountSettingsVersion++;
-                }
-                return effect.pipe(
-                  Effect.provideService(RepositorySettingsSnapshot, current),
-                  Effect.provideService(accountSettingsRevision, accountSettingsVersion),
-                );
-              }),
-            ),
-      ),
-    );
-
+  const withRepositorySettings = makeRepositoryAccountSettings(serverSettings.getSettings);
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const sourceControlProviders = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;

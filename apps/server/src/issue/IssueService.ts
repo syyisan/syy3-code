@@ -70,6 +70,11 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import * as IssueTrackerRegistry from "./IssueTrackerRegistry.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
+import {
+  accountSettingsRevision,
+  makeRepositoryAccountSettings,
+} from "../sourceControl/repositoryAccountSettings.ts";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 
 const DEFAULT_LIST_LIMIT = 50;
@@ -95,10 +100,15 @@ class DetailRead implements Equal.Equal {
 }
 
 /** One issue as one tracker account sees it; the host's credential is the server's own. */
-function detailCacheKey(project: ProjectTrackerBinding, key: string, brief: boolean): string {
+function detailCacheKey(
+  project: ProjectTrackerBinding,
+  key: string,
+  brief: boolean,
+  revision: number,
+): string {
   return [project.tracker, project.host, project.accountId ?? "", project.scope, key]
     .map((part) => part.toLowerCase())
-    .concat(brief ? "brief" : [])
+    .concat(brief ? "brief" : "whole", String(revision))
     .join(" ");
 }
 
@@ -269,20 +279,33 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const bindings = yield* IssueTrackerBindings.IssueTrackerBindingsRepository;
+  const settings = yield* ServerSettingsService;
+  const withRepositorySettings = makeRepositoryAccountSettings(settings.getSettings);
+  const withIssueAccount = <A, E, R>(
+    project: ProjectTrackerBinding,
+    effect: Effect.Effect<A, E, R>,
+  ) => (project.tracker === "github" ? withRepositorySettings(effect) : effect);
   const details = yield* Cache.makeWith((read: DetailRead) => read.lookup, {
     capacity: DETAIL_CACHE_CAPACITY,
     timeToLive: (exit) => (Exit.isSuccess(exit) ? DETAIL_CACHE_TTL : Duration.zero),
   });
   /** After a write, the next read must see it. */
-  const invalidateDetail = (project: ProjectTrackerBinding, key: string) =>
+  const invalidateAtRevision = (project: ProjectTrackerBinding, key: string, revision: number) =>
     Effect.forEach(
       [false, true],
       (brief) =>
         Cache.invalidate(
           details,
-          new DetailRead(detailCacheKey(project, key, brief), Effect.never),
+          new DetailRead(detailCacheKey(project, key, brief, revision), Effect.never),
         ),
       { discard: true },
+    );
+  const invalidateDetail = (project: ProjectTrackerBinding, key: string) =>
+    withIssueAccount(
+      project,
+      Effect.flatMap(accountSettingsRevision, (revision) =>
+        invalidateAtRevision(project, key, revision),
+      ),
     );
 
   const resolveStandaloneBindings = Effect.fn("IssueService.resolveStandaloneBindings")(function* (
@@ -727,30 +750,36 @@ const make = Effect.gen(function* () {
 
   const detail: IssueService["Service"]["detail"] = (input) =>
     requireProject(input).pipe(
-      Effect.tap((project) =>
-        input.refresh === true ? invalidateDetail(project, input.key) : Effect.void,
+      Effect.flatMap((project) =>
+        withIssueAccount(
+          project,
+          Effect.gen(function* () {
+            const revision = yield* accountSettingsRevision;
+            if (input.refresh === true) yield* invalidateAtRevision(project, input.key, revision);
+            const read = (brief: boolean) =>
+              new DetailRead(
+                detailCacheKey(project, input.key, brief, revision),
+                project.api
+                  .getIssue({
+                    cwd: project.project.workspaceRoot,
+                    host: project.host,
+                    scope: project.scope,
+                    key: input.key,
+                    brief,
+                  })
+                  .pipe(Effect.mapError(toIssueError("detail"))),
+              );
+            const whole = read(false);
+            // A whole detail already here serves a brief one too.
+            return yield* (
+              input.brief === true ? Cache.has(details, whole) : Effect.succeed(true)
+            ).pipe(
+              Effect.flatMap((useWhole) => Cache.get(details, useWhole ? whole : read(true))),
+              Effect.map((issue) => toDetail(project, issue)),
+            );
+          }),
+        ),
       ),
-      Effect.flatMap((project) => {
-        const read = (brief: boolean) =>
-          new DetailRead(
-            detailCacheKey(project, input.key, brief),
-            project.api
-              .getIssue({
-                cwd: project.project.workspaceRoot,
-                host: project.host,
-                scope: project.scope,
-                key: input.key,
-                brief,
-              })
-              .pipe(Effect.mapError(toIssueError("detail"))),
-          );
-        const whole = read(false);
-        // A whole detail already here serves a brief one too.
-        return (input.brief === true ? Cache.has(details, whole) : Effect.succeed(true)).pipe(
-          Effect.flatMap((useWhole) => Cache.get(details, useWhole ? whole : read(true))),
-          Effect.map((issue) => toDetail(project, issue)),
-        );
-      }),
     );
 
   const linkMetadata: IssueService["Service"]["linkMetadata"] = (input) =>
