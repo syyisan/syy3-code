@@ -1380,6 +1380,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("MCP servers"),
     to: "/settings/tools",
     searchTerms: [
+      msg("Found in your agents"),
       msg(
         "model context protocol tools add edit remove turn on off stdio http command arguments url headers environment variables secrets agent project",
       ),
