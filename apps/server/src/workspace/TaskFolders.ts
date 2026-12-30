@@ -906,6 +906,10 @@ const make = Effect.gen(function* () {
   });
 
   const noShare = Effect.succeed(false);
+
+  // Windows ignores letter case, and `path.relative` follows the platform's rule.
+  const sameFolder = (left: string, right: string) => path.relative(left, right) === "";
+
   const plan: TaskFolders["Service"]["plan"] = Effect.fn("TaskFolders.plan")(function* (input) {
     const project = yield* readProject("plan", input.projectId);
     const projectRoot = path.resolve(project.workspaceRoot);
@@ -960,7 +964,7 @@ const make = Effect.gen(function* () {
       const selected = new Map<string, (typeof reachable)[number]>();
       for (const requested of input.repositories) {
         const requestedPath = path.resolve(requested.path);
-        const folder = classified.find((candidate) => candidate.path === requestedPath);
+        const folder = classified.find((candidate) => sameFolder(candidate.path, requestedPath));
         // A submodule comes with its repository's worktree; clients cannot tell one apart.
         if (folder?.submodule === true) continue;
         if (folder?.leavesProject === true) {
@@ -2252,17 +2256,20 @@ const make = Effect.gen(function* () {
             : yield* git.currentBranch(checkedOut).pipe(Effect.orElseSucceed(() => null))) ??
           currentThread.branch;
         const project = yield* readProject("add-repository", taskFolder.projectId);
-        const repositoryPath = path.resolve(input.repositoryPath);
-        const folder = (yield* trackedFolders(project)).find(
-          (candidate) => path.resolve(candidate.path) === repositoryPath,
+        const requestedPath = path.resolve(input.repositoryPath);
+        const folder = (yield* trackedFolders(project)).find((candidate) =>
+          sameFolder(path.resolve(candidate.path), requestedPath),
         );
         if (folder === undefined)
           return yield* refuse(`"${input.repositoryPath}" is not a tracked folder of the project.`);
+        const repositoryPath = path.resolve(folder.path);
         if (!(yield* isRepository(repositoryPath)))
           return yield* refuse(`"${input.repositoryPath}" is not a Git repository.`);
         if (yield* isSubmodule(repositoryPath))
           return yield* refuse(`${folder.name} is a submodule, so it comes with its repository.`);
-        if (taskFolder.repositories.some((entry) => entry.repositoryPath === repositoryPath))
+        if (
+          taskFolder.repositories.some((entry) => sameFolder(entry.repositoryPath, repositoryPath))
+        )
           return yield* refuse(`${folder.name} already has a worktree in this thread.`);
         if (!isWithinRoot(path, repositoryPath, taskFolder.anchor))
           return yield* refuse(
