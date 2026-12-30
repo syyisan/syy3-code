@@ -1801,6 +1801,50 @@ describe("sidebar thread group collapse", () => {
   });
 });
 
+describe("sidebar snooze button", () => {
+  it("hides for every newly sent message, not only the first", async () => {
+    const proj = project("t3code");
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([proj.environmentId]));
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId: proj.environmentId, projectId: proj.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    const sidebar = (latestUserMessageAt: string | null) => {
+      vi.mocked(useQuietThreadShells).mockReturnValue([
+        makeThreadFixture({
+          environmentId: proj.environmentId,
+          id: ThreadId.make("thread"),
+          projectId: proj.id,
+          latestUserMessageAt,
+        }),
+      ]);
+      return (
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>
+      );
+    };
+    const snoozeButton = page.getByRole("button", { name: "Snooze thread", includeHidden: true });
+
+    await using screen = await render(sidebar(null));
+    await expect.element(snoozeButton).toBeInTheDocument();
+    using _timers = fakeTimers();
+
+    for (const sentAt of ["2026-03-18T09:01:00.000Z", "2026-03-18T09:10:00.000Z"]) {
+      vi.setSystemTime(new Date(sentAt));
+      await screen.rerender(sidebar(sentAt));
+      await expect.element(snoozeButton).not.toBeInTheDocument();
+    }
+  });
+});
+
 describe("sidebar thread group nesting", () => {
   it("indents launched threads under their launcher, in the order the arrow keys follow", async () => {
     using stack = new DisposableStack();
