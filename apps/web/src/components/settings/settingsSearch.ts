@@ -350,6 +350,7 @@ export const SETTINGS_SEARCH_ITEMS = [
       msg("Checkouts"),
       msg("Archive"),
       msg("Archive", { $context: "verb, archives a project" }),
+      msg("Unarchive"),
       msg("Pin"),
       msg("Pinned projects come first in project pickers."),
       msg("Remove project"),
