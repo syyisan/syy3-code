@@ -333,6 +333,7 @@ export interface ProviderChangeRequestDetail extends ProviderChangeRequest {
   readonly behindBy?: number;
   readonly autoMergeEnabled?: boolean;
   readonly autoMergeMethod?: PullRequestMergeMethod;
+  readonly unresolvedThreadsBlockMerge?: boolean;
   readonly workflowApprovalsRequired?: number;
   readonly mergeQueueRemoval?: PullRequestMergeQueueRemoval;
 }
@@ -435,6 +436,7 @@ export interface PullRequestProviderApi {
   readonly getRoutingIdentity?: (input: {
     readonly cwd: string;
     readonly host: string;
+    readonly repository?: string;
   }) => Effect.Effect<
     { readonly accountId: string; readonly viewer: string },
     PullRequestProviderError
@@ -471,9 +473,21 @@ export interface PullRequestProviderApi {
    */
   readonly servesHost?: (host: string) => boolean;
 
+  /**
+   * Which credential a repository is read with, for a host whose settings can choose one per
+   * repository. Repositories with the same scope share a viewer and may share one batched read.
+   * Empty, like an absent method, means the host's one account.
+   */
+  readonly credentialScope?: (input: {
+    readonly host: string;
+    readonly repository: string;
+  }) => Effect.Effect<string>;
+
+  /** `repository` picks the account for a host with a `credentialScope`. */
   readonly getViewer: (input: {
     readonly cwd: string;
     readonly host?: string;
+    readonly repository?: string;
   }) => Effect.Effect<string, PullRequestProviderError>;
 
   readonly listChangeRequests: (
@@ -492,7 +506,10 @@ export interface PullRequestProviderApi {
     },
   ) => Effect.Effect<ProviderChangeRequestPage, PullRequestProviderError>;
 
-  /** Newest `limit` rows total across repositories, under one cursor boundary. */
+  /**
+   * Newest `limit` rows total across repositories, under one cursor boundary. Every repository
+   * named shares one `credentialScope`.
+   */
   readonly listChangeRequestsAcross?: (input: {
     readonly cwd: string;
     readonly host: string;
@@ -512,6 +529,7 @@ export interface PullRequestProviderApi {
    * somebody refreshes, because a renamed label moves no row. A finished turn does not call it.
    */
   readonly forgetListedChangeRequests?: Effect.Effect<void>;
+  /** One call reads as one account, like `listChangeRequestsAcross`. */
   readonly listChangeRequestStats?: (input: {
     readonly cwd: string;
     readonly host: string;

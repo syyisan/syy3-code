@@ -21,6 +21,7 @@ const state = vi.hoisted(() => ({
   issuesSupported: false,
   settleOnMerge: true,
   isDraft: false,
+  unresolvedThreadsBlockMerge: false,
   headSha: "shown-head",
   changedFiles: 1,
   additions: 1,
@@ -81,6 +82,7 @@ const queryData = () => ({
   title: "Test PR",
   state: "open",
   isDraft: state.isDraft,
+  unresolvedThreadsBlockMerge: state.unresolvedThreadsBlockMerge,
   headSha: state.headSha,
   mergeability: "mergeable",
   headBranch: "feature",
@@ -327,6 +329,7 @@ async function setup() {
   state.additions = 1;
   state.formattingLocale = undefined;
   state.isDraft = false;
+  state.unresolvedThreadsBlockMerge = false;
   state.status = "success";
   state.extraStatus = null;
   state.mergeMethods = ["merge"];
@@ -416,6 +419,29 @@ it.each([
   expect(document.querySelector('[role="alertdialog"]')!.textContent).toContain(
     `using ${expected}`,
   );
+});
+
+it("names the unresolved threads that block a merge instead of asking to confirm it", async () => {
+  await using screen = await setup();
+  state.unresolvedThreadsBlockMerge = true;
+  await act(async () => {
+    await screen.rerender(
+      <ThreadDetailsPrRow
+        environmentId={EnvironmentId.make("environment")}
+        pr={null}
+        number={1}
+        status={null}
+        project={repositoryProject}
+        label="Test PR"
+        onOpen={vi.fn()}
+      />,
+    );
+  });
+  await expect
+    .element(screen.getByRole("button", { name: "Merge" }))
+    .toHaveAccessibleDescription("Resolve all threads before merging");
+  await clickButton(screen.container, "Merge");
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();
 });
 
 it("names a linked pull request row by its kind, number and title, not its URL", async () => {

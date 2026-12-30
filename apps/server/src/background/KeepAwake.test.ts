@@ -2,6 +2,7 @@ import {
   EventId,
   MessageId,
   NodeId,
+  ProviderDriverKind,
   ProviderInstanceId,
   RunAttemptId,
   RunId,
@@ -195,6 +196,24 @@ it.effect("an active run or background tasks still running keep the machine awak
     ]);
     expect(yield* holdsAwake).toBe(false);
 
+    // Claude publishes a running Agent as a native subagent, with an empty task roster.
+    yield* insertProviderThread("native", []);
+    yield* sql`INSERT INTO orchestration_v2_projection_threads (
+      thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+      created_at, updated_at, payload_json
+    ) VALUES ('thread-native', 'project-1', 'native', 'claudeAgent', 'full-access',
+      'default', ${at}, ${at}, '{}')`;
+    yield* sql`INSERT INTO orchestration_v2_projection_subagents (
+      subagent_id, thread_id, parent_node_id, provider, origin, status, updated_at, payload_json
+    ) VALUES ('agent', 'thread-native', 'parent', 'claudeAgent', 'provider_native', 'running', ${at}, '{}')`;
+    expect(yield* holdsAwake).toBe(true);
+    expect(yield* usesProvider).toBe(true);
+    yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at = ${at} WHERE thread_id = 'thread-native'`;
+    expect(yield* holdsAwake).toBe(false);
+    yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at = NULL WHERE thread_id = 'thread-native'`;
+    yield* sql`UPDATE orchestration_v2_projection_subagents SET status = 'completed' WHERE subagent_id = 'agent'`;
+    expect(yield* holdsAwake).toBe(false);
+
     // The turn has ended (no run), but a Claude background subagent is still running.
     yield* insertProviderThread("background-agent", [
       {
@@ -305,7 +324,7 @@ it.effect(
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("a large unrelated event between work changes does not overflow the work stream", () =>
+it.effect("the work stream survives a large event and follows a background agent to its end", () =>
   Effect.gen(function* () {
     const store = yield* OrchestrationEventStore.OrchestrationEventStore;
     const sql = yield* SqlClient.SqlClient;
@@ -400,6 +419,64 @@ it.effect("a large unrelated event between work changes does not overflow the wo
       Deferred.await(streamFailed).pipe(Effect.as("stream failed" as const)),
     );
     expect(next).toBe(true);
+
+    // The run ends with an agent still going: progress is not read again, its end is.
+    yield* sql`DELETE FROM orchestration_v2_projection_runs WHERE run_id = ${runId}`;
+    const agentId = NodeId.make("agent-1");
+    const publishAgent = (id: string, status: "running" | "completed") =>
+      store
+        .appendAgentEvents({
+          events: [
+            {
+              id: EventId.make(`event:${id}`),
+              type: "subagent.updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                id: agentId,
+                threadId,
+                runId,
+                parentNodeId: NodeId.make("node-1"),
+                origin: "provider_native",
+                createdBy: "agent",
+                driver: ProviderDriverKind.make("claudeAgent"),
+                providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+                providerThreadId: null,
+                childThreadId: null,
+                nativeTaskRef: null,
+                prompt: "",
+                title: null,
+                model: null,
+                status,
+                result: null,
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
+              },
+            },
+          ],
+        })
+        .pipe(Effect.flatMap(store.publishCommitted));
+    yield* sql`INSERT INTO orchestration_v2_projection_threads (
+      thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+      created_at, updated_at, payload_json
+    ) VALUES (${threadId}, 'project-1', 'agent', 'claudeAgent', 'full-access', 'default',
+      ${at}, ${at}, '{}')`;
+    yield* sql`INSERT INTO orchestration_v2_projection_subagents (
+      subagent_id, thread_id, parent_node_id, provider, origin, status, updated_at, payload_json
+    ) VALUES (${agentId}, ${threadId}, 'node-1', 'claudeAgent', 'provider_native', 'running', ${at}, '{}')`;
+    yield* publishAgent("agent-started", "running");
+    expect(yield* Queue.take(signals)).toBe(true);
+    yield* publishAgent("agent-progress", "running");
+    yield* sql`UPDATE orchestration_v2_projection_subagents SET status = 'completed'
+      WHERE subagent_id = ${agentId}`;
+    yield* publishAgent("agent-ended", "completed");
+    expect(yield* Queue.take(signals)).toBe(false);
+    // A read for the progress note would have queued a second false before this.
+    yield* sql`UPDATE orchestration_v2_projection_subagents SET status = 'running'
+      WHERE subagent_id = ${agentId}`;
+    yield* publishAgent("agent-resumed", "running");
+    expect(yield* Queue.take(signals)).toBe(true);
   }).pipe(
     Effect.provide(
       OrchestrationEventStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),

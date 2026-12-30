@@ -33,7 +33,14 @@ const coreFields = {
 
 const mockGitHubPullRequestApi = Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi);
 const mockApi = (api: Parameters<typeof mockGitHubPullRequestApi>[0]) =>
-  mockGitHubPullRequestApi({ getPullRequestChecks: () => Effect.succeed(null), ...api });
+  Layer.merge(
+    mockGitHubPullRequestApi({ getPullRequestChecks: () => Effect.succeed(null), ...api }),
+    // Runs every call as it is: these tests map answers, not accounts.
+    Layer.mock(GitHubRequestPolicy.GitHubRequestPolicy)({
+      withRepositoryAccount: (_input, effect) => effect,
+      credentialScope: () => Effect.succeed(""),
+    }),
+  );
 
 it.effect("maps credential verification failures without relabeling operation failures", () =>
   Effect.gen(function* () {
@@ -910,7 +917,7 @@ describe("listChangeRequests", () => {
       const list = (continues: boolean, involvement: "all" | "reviewing") =>
         make.pipe(
           Effect.provide(
-            Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+            mockApi({
               listPullRequests: () =>
                 Effect.succeed({ items: [teamOnly], truncated: false, continues }),
             }),

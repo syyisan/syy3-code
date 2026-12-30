@@ -1769,8 +1769,8 @@
   "2d707aa220f213ec": "{attempt, plural, one {Límite de uso alcanzado tras {progress} reintentos} other {Límite de uso alcanzado tras {progress} reintentos}}",
   "7988500254403038": "{attempt, plural, one {Error del proveedor tras {progress} reintentos} other {Error del proveedor tras {progress} reintentos}}",
   "ed8b45cc0303e955": "Se detuvieron los reintentos con el proveedor ({progress})",
-  "1578f868b0020f5f": "Reintentando en {delay} ms.",
-  "4c9a0b64f128da3a": "Reintentando en {delay} s.",
+  "5db2656f7bd928fe": "Esperando {delay} ms antes de reintentar.",
+  "66d80f2a0e82a2df": "Esperando {delay} s antes de reintentar.",
   "5de030e595796117": "Hilo creado",
   "c392becd445ecdba": "Pensando",
   "c01f9d3f3624c903": "Comando",
@@ -6218,6 +6218,7 @@
   "d01b4e0c6eb73eed": "Actualizar archivos",
   "67e51fb7f3d0c0c0": "Buscar archivos",
   "d454bfdeea6f1129": "Abrir vista previa",
+  "d26ed962ad96bf84": "{count, plural, one {Descargar {count} archivo} other {Descargar {count} archivos}}",
   "cd70aabc7dad56a8": "Copiar mención",
   "3c3e2a86f7fb439d": "No se pudo copiar la mención",
   "b3a779a7cf9fccab": "Abre un chat para este proyecto y vuelve a intentarlo.",
@@ -6241,6 +6242,7 @@
   "37cbd2ecc659a007": "Archivo",
   "b5188f172f59ca79": "Esta conexión no puede leer archivos del host.",
   "c3c5d36466ad2191": "Abrir el archivo en el navegador de vista previa",
+  "7977a8783ca92d4c": "{count, plural, one {Guardar {count} archivo} other {Guardar {count} archivos}}",
   "97fedb7c865fd062": "Ocultar explorador de archivos",
   "c0eb8ecc00293d2d": "Mostrar explorador de archivos",
   "fe8fa0a7343cb0fa": "{count, plural, one {Vista previa limitada al primer MB de un archivo de {formatted} bytes.} other {Vista previa limitada al primer MB de un archivo de {formatted} bytes.}}",
@@ -6751,6 +6753,7 @@
   "84f7c359e5f050b1": "No se pudo obtener el archivo (HTTP {status}).",
   "5f58193bbba499d4": "No se pudo obtener el archivo. Comprueba la conexión y vuelve a intentarlo.",
   "a17524e4dbec1aed": "Archivo copiado",
+  "3a4181f515528bac": "{count, plural, one {Descargando {count} archivo…} other {Descargando {count} archivos…}}",
   "8fd1c8cc9fcf582e": "No se pudo obtener el archivo. Puede que el host bloquee el acceso desde el navegador (CORS) o que la conexión no esté disponible.",
   "06d04df53da3c045": "Este enlace devolvió una página web en lugar de contenido multimedia. Abre la URL original.",
   "e7d81b9759fbb863": "No se pudo guardar el archivo en este equipo. Comprueba el espacio libre en disco.",
@@ -7461,6 +7464,7 @@
   "25fa8592a887a29b": "No se pudo copiar el comando de checkout de la {term, select, mr {merge request} cr {solicitud de cambios} other {pull request}} al portapapeles.",
   "ff49cda2006d155a": "No se pudo comprobar la pertenencia a la pila",
   "be49947d8fca9505": "Comprobando la pertenencia a la pila…",
+  "36525692ac54f77c": "Resuelve todas las conversaciones antes de fusionar",
   "a2e58d83bc5daf36": "Fusión automática",
   "6a2b21500ebf1305": "Contraer el panel de la {term, select, mr {merge request} cr {solicitud de cambios} other {pull request}}",
   "9f07c0e2e791c6b0": "{count, plural, one {{formatted} archivo cambiado} other {{formatted} archivos cambiados}}",
@@ -9714,7 +9718,7 @@
   "13e86eb5d8287a71": "Muestra un mensaje siguiente previsto en el cuadro de mensaje vacío tras un turno de Claude o Codex. Tab lo usa. Cada uno es una solicitud extra en caché de tu plan. Requiere Codex 0.165+. Los hilos de Claude se actualizan al reiniciar.",
   "d4b2a2ec812aafb0": "Sugerir el siguiente prompt",
   "298c7150a7621c80": "Hosts de dispositivos Simlock",
-  "aaad7c3cd99e2184": "En un Mac, clona los nuevos worktrees desde un checkout en caché en la carpeta de datos en lugar de escribir cada archivo. Usa el checkout normal de Git cuando no puede. Al desactivarlo se elimina la caché.",
+  "b9d45dd6085f0569": "En Windows y Linux, prepara el worktree de un hilo nuevo mientras escribes. Si no envías, se elimina a los cinco minutos. En un Mac, clona los nuevos worktrees desde un checkout en caché, que se elimina al desactivar esta opción.",
   "f9904f78d3003f58": "Checkout rápido de worktrees",
   "12955cd20ffa8d31": [
     "Comparte un hilo con un invitado que lo ve en directo en un navegador y envía mensajes que tú apruebas. Requiere Remote Connect: inicia sesión y vincula esta máquina en",
@@ -11714,6 +11718,7 @@
   "54b188d65247e42f": "Experimentos",
   "f41ea186c275b56e": "Acerca de",
   "af4b7734da1d5ce7": "Voz",
+  "9ccae4cb1d9ce5a8": "Archivados",
   "4ec62c39ca3192bf": "Versiones e issues",
   "f2bf529f85e05494": "Compartir y acceso",
   "7cf24feddad00a5e": "Preferencias",
@@ -11830,6 +11835,7 @@
   "32fb83554cfd85b4": "Modelos de transcripción",
   "27a24333bf51a1fe": "voz habla stt descargar whisper parakeet canary moonshine precisión velocidad benchmark idiomas",
   "5d6fa21b6ed066a0": "Hardware de transcripción y descarga del modelo",
+  "56b256e3715d01ef": "Liberar ahora",
   "f0b3e874fb5ae828": "voz habla stt avanzado gpu cpu aceleración memoria descargar inactivo",
   "293c586d85558297": "Transcripción en streaming",
   "848afef9f3d49f15": "voz habla stt avanzado nativo vista previa en directo lote después de detener lento retraso",
@@ -11876,6 +11882,7 @@
   "07f0bfc5be460f49": "Default side chat model",
   "1917751a6daa8585": "When closing the window",
   "7212752d4ed1be76": "minimize taskbar close button running work active turn workflow scheduled task",
+  "6fc9dfa5010916e3": "bandeja sistema segundo plano ocultar seguir ejecutando agentes remoto",
   "df36b033597a8ca0": "Delete one-time tasks after success",
   "d2d48ea548e45bb0": "automation scheduled once run at remove delete finished completed succeeded",
   "a8a6da6439b8333e": "títulos de hilos generados control de versiones contenido proveedor predeterminado",
@@ -12671,6 +12678,8 @@
   "9ce087e5fa7c2c9e": "Ask",
   "34083729fc64217f": "Always close",
   "336b30a025b43d10": "Always minimize",
+  "ca797e3478050c7b": "Mantener en la bandeja",
+  "a023642d38cd4127": "Al cerrar la ventana principal, {appName} siempre sigue ejecutándose en la bandeja del sistema para mantener activos los agentes y las conexiones remotas. Ábrelo o ciérralo desde el icono de la bandeja. Si tu escritorio no tiene bandeja del sistema, la ventana se minimiza.",
   "16c77f8b490d2bbf": "Reset window close behavior to default",
   "15603742f62cc5cb": "Use this model when available. Otherwise, inherit the parent chat's model.",
   "152e324ed50eaad2": "Se muestran los modelos de {environment}.",
@@ -12679,6 +12688,7 @@
   "fd98d83e4153203f": "Delete a one-time task once its run finishes successfully. A run that fails, is interrupted, or is postponed keeps the task so you can check the result.",
   "98fae6cbc1c61710": "Reset delete one-time tasks after success to default",
   "532864d41d0080f7": "When work is running or a scheduled task is pending, choose what happens when you close the main window.",
+  "7263725d90c38e3d": "Activar notificaciones",
   "e3fc97c936217577": "These settings are only available in the desktop app.",
   "c0fce4a3555c5c17": "Conectar",
   "0d1eba54ff075d77": "Usarlo",
@@ -14802,5 +14812,47 @@
   "145a343680336790": "Could not send \"{reply}\"",
   "ce7d78e07d8c4785": "Suggested replies",
   "90e121a5c829d347": "Sending in {seconds}s",
-  "050b3ddfc248144b": "Dismiss suggested replies"
+  "050b3ddfc248144b": "Dismiss suggested replies",
+  "7e93979b8ae08e42": "Quitar anulación de {name}",
+  "de81492d0ed87b4d": "Cuenta de {label} para {owner} en {host}",
+  "3298555b9da2bb9e": "Cuenta de {label} para {repository} en {host}",
+  "acd62b9f0eceeb0d": "Cuenta de {label} para {repository}",
+  "1637e0632f4a8e6e": "Cuenta de {label} · {environment}",
+  "d346daa1bd35bb57": "Cuenta de {label}",
+  "f2dec6ddcf3f80d1": "La cuenta elegida para {repository} no tiene la sesión iniciada en el servidor, así que no se pueden leer ni modificar sus pull requests ni sus issues. Elige otra cuenta.",
+  "b6022babe526bacf": "La cuenta con la que esta aplicación lee y modifica las pull requests y los issues de {repository}. Predeterminada sigue la del propietario {owner} en la configuración de Control de versiones. No afecta a los agentes, los terminales ni a los push y pull de Git.",
+  "ee6b90e6f14ca6b5": [
+    "Predeterminada (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
+  "affaa9baf4210546": "Predeterminada",
+  "41326c544d3e9910": [
+    "Esta cuenta no tiene la sesión iniciada en el servidor, así que no se puede leer ni modificar ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ". Elige otra cuenta o quita la anulación."
+  ],
+  "1c62629150f90c20": "Todos los repositorios de este propietario",
+  "d474542c17ada902": "Añadir anulación",
+  "8c55d525001ecbb6": "Propietarios de repositorios",
+  "4e15e440ba9dc3f5": "Repositorios",
+  "a53fb5c2c4ea1862": "Cuenta predeterminada",
+  "db7510b9fd01d062": "Anulaciones",
+  "46e22b36c46dcc3b": "Una anulación elige la cuenta con la que esta aplicación lee y modifica las pull requests y los issues de un propietario o repositorio. Allí solo se usa esa cuenta, aunque haya un token guardado. No afecta a los agentes, los terminales ni a los push y pull de Git.",
+  "5aa7c9b16c032d0f": "Todos los repositorios usan la cuenta predeterminada.",
+  "188d016a1c464760": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " está definida en el servidor, así que sustituye a la cuenta predeterminada hasta que se quite. Las anulaciones conservan su propia cuenta."
+  ]
 }

@@ -1769,8 +1769,8 @@
   "2d707aa220f213ec": "{attempt, plural, other {重试 {progress} 次后达到用量限制}}",
   "7988500254403038": "{attempt, plural, other {重试 {progress} 次后提供方出错}}",
   "ed8b45cc0303e955": "已停止重试提供方（{progress}）",
-  "1578f868b0020f5f": "{delay} 毫秒后重试。",
-  "4c9a0b64f128da3a": "{delay} 秒后重试。",
+  "5db2656f7bd928fe": "重试前等待 {delay} 毫秒。",
+  "66d80f2a0e82a2df": "重试前等待 {delay} 秒。",
   "5de030e595796117": "已创建会话",
   "c392becd445ecdba": "正在思考",
   "c01f9d3f3624c903": "命令",
@@ -6222,6 +6222,7 @@
   "d01b4e0c6eb73eed": "刷新文件",
   "67e51fb7f3d0c0c0": "搜索文件",
   "d454bfdeea6f1129": "打开预览",
+  "d26ed962ad96bf84": "{count, plural, other {下载 {count} 个文件}}",
   "cd70aabc7dad56a8": "复制提及",
   "3c3e2a86f7fb439d": "复制提及失败",
   "b3a779a7cf9fccab": "请为此项目打开一个聊天后重试。",
@@ -6245,6 +6246,7 @@
   "37cbd2ecc659a007": "文件",
   "b5188f172f59ca79": "此连接无法读取主机文件。",
   "c3c5d36466ad2191": "在预览浏览器中打开文件",
+  "7977a8783ca92d4c": "{count, plural, other {保存 {count} 个文件}}",
   "97fedb7c865fd062": "隐藏文件浏览器",
   "c0eb8ecc00293d2d": "显示文件浏览器",
   "fe8fa0a7343cb0fa": "{count, plural, other {预览仅限此 {formatted} 字节文件的前 1 MB。}}",
@@ -6755,6 +6757,7 @@
   "84f7c359e5f050b1": "无法获取该文件（HTTP {status}）。",
   "5f58193bbba499d4": "无法获取该文件，请检查连接后重试。",
   "a17524e4dbec1aed": "文件已复制",
+  "3a4181f515528bac": "{count, plural, other {正在下载 {count} 个文件…}}",
   "8fd1c8cc9fcf582e": "无法获取该文件。主机可能限制了浏览器访问（CORS），或连接不可用。",
   "06d04df53da3c045": "此链接返回的是网页而不是媒体，请打开原始 URL。",
   "e7d81b9759fbb863": "无法将文件保存到此电脑。请检查可用磁盘空间。",
@@ -7471,6 +7474,7 @@
   "25fa8592a887a29b": "无法将 {term, select, mr {merge request} cr {change request} other {pull request}} 检出命令复制到剪贴板。",
   "ff49cda2006d155a": "无法检查堆叠归属",
   "be49947d8fca9505": "正在检查堆叠归属…",
+  "36525692ac54f77c": "合并前请解决所有讨论",
   "a2e58d83bc5daf36": "自动合并",
   "6a2b21500ebf1305": "折叠 {term, select, mr {MR} cr {change request} other {PR}} 面板",
   "9f07c0e2e791c6b0": "{count, plural, other {{formatted} 个已更改的文件}}",
@@ -9729,7 +9733,7 @@
   "13e86eb5d8287a71": "Claude 或 Codex 完成一轮回复后，在空输入框中预测下一条消息。按 Tab 使用它。每次预测都会在你的套餐上产生一次额外的缓存请求。需要 Codex 0.165+。Claude 会话在重启后更新。",
   "d4b2a2ec812aafb0": "建议下一条提示词",
   "298c7150a7621c80": "Simlock 设备主机",
-  "aaad7c3cd99e2184": "在 Mac 上，从缓存在数据文件夹中的工作副本克隆新的工作树，无需逐个写入每个文件。无法使用时改为 Git 的常规检出。关闭后会删除缓存。",
+  "b9d45dd6085f0569": "在 Windows 和 Linux 上，在你输入时准备新会话的工作树。如果没有发送，五分钟后会将其删除。在 Mac 上，从缓存的检出克隆新的工作树，关闭此选项时删除该缓存。",
   "f9904f78d3003f58": "快速创建工作树",
   "12955cd20ffa8d31": [
     "与访客共享会话，访客可在浏览器中实时观看并发送需经你批准的消息。需要 Remote Connect：请登录并在",
@@ -11729,6 +11733,7 @@
   "54b188d65247e42f": "实验功能",
   "f41ea186c275b56e": "关于",
   "af4b7734da1d5ce7": "语音",
+  "9ccae4cb1d9ce5a8": "归档",
   "4ec62c39ca3192bf": "版本控制与 issue",
   "f2bf529f85e05494": "共享与访问",
   "7cf24feddad00a5e": "偏好设置",
@@ -11846,6 +11851,7 @@
   "32fb83554cfd85b4": "转写模型",
   "27a24333bf51a1fe": "语音 stt 下载 whisper parakeet canary moonshine 准确率 速度 基准 语言",
   "5d6fa21b6ed066a0": "转写硬件与模型内存释放",
+  "56b256e3715d01ef": "立即卸载",
   "f0b3e874fb5ae828": "语音 stt 高级 gpu cpu 加速 内存 卸载 空闲",
   "293c586d85558297": "流式转写",
   "848afef9f3d49f15": "语音 stt 高级 原生 实时预览 批量 停止后 慢 延迟",
@@ -11892,6 +11898,7 @@
   "07f0bfc5be460f49": "Default side chat model",
   "1917751a6daa8585": "When closing the window",
   "7212752d4ed1be76": "minimize taskbar close button running work active turn workflow scheduled task",
+  "6fc9dfa5010916e3": "系统托盘 后台 隐藏 继续运行 代理 远程",
   "df36b033597a8ca0": "Delete one-time tasks after success",
   "d2d48ea548e45bb0": "automation scheduled once run at remove delete finished completed succeeded",
   "a8a6da6439b8333e": "生成 会话标题 版本控制 内容 默认 提供方",
@@ -12696,6 +12703,8 @@
   "9ce087e5fa7c2c9e": "Ask",
   "34083729fc64217f": "Always close",
   "336b30a025b43d10": "Always minimize",
+  "ca797e3478050c7b": "保留在托盘",
+  "a023642d38cd4127": "关闭主窗口后，{appName} 始终会继续在系统托盘中运行，保持代理和远程连接正常工作。可通过托盘图标打开或退出。如果桌面没有系统托盘，则改为最小化窗口。",
   "16c77f8b490d2bbf": "Reset window close behavior to default",
   "15603742f62cc5cb": "Use this model when available. Otherwise, inherit the parent chat's model.",
   "152e324ed50eaad2": "正在显示 {environment} 的模型。",
@@ -12704,6 +12713,7 @@
   "fd98d83e4153203f": "Delete a one-time task once its run finishes successfully. A run that fails, is interrupted, or is postponed keeps the task so you can check the result.",
   "98fae6cbc1c61710": "Reset delete one-time tasks after success to default",
   "532864d41d0080f7": "When work is running or a scheduled task is pending, choose what happens when you close the main window.",
+  "7263725d90c38e3d": "开启通知",
   "e3fc97c936217577": "These settings are only available in the desktop app.",
   "c0fce4a3555c5c17": "连接",
   "0d1eba54ff075d77": "使用",
@@ -14824,5 +14834,48 @@
   "145a343680336790": "Could not send \"{reply}\"",
   "ce7d78e07d8c4785": "Suggested replies",
   "90e121a5c829d347": "Sending in {seconds}s",
-  "050b3ddfc248144b": "Dismiss suggested replies"
+  "050b3ddfc248144b": "Dismiss suggested replies",
+  "7e93979b8ae08e42": "移除 {name} 的覆盖",
+  "de81492d0ed87b4d": "{host} 上 {owner} 使用的 {label} 账户",
+  "3298555b9da2bb9e": "{host} 上 {repository} 使用的 {label} 账户",
+  "acd62b9f0eceeb0d": "{repository} 使用的 {label} 账户",
+  "1637e0632f4a8e6e": "{label} 账户 · {environment}",
+  "d346daa1bd35bb57": "{label} 账户",
+  "f2dec6ddcf3f80d1": "为 {repository} 选择的账户未在服务器上登录，因此无法读取或更改其拉取请求和议题。请选择其他账户。",
+  "b6022babe526bacf": "此应用读取和更改 {repository} 的拉取请求与议题时使用的账户。默认值遵循版本控制设置中 {owner} 所有者的设置。智能体、终端以及 Git 推送和拉取不受影响。",
+  "ee6b90e6f14ca6b5": [
+    "默认（",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    "）"
+  ],
+  "affaa9baf4210546": "默认",
+  "41326c544d3e9910": [
+    "此账户未在服务器上登录，因此无法读取或更改 ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "。请选择其他账户或移除覆盖。"
+  ],
+  "1c62629150f90c20": "此所有者的所有仓库",
+  "d474542c17ada902": "添加覆盖",
+  "8c55d525001ecbb6": "仓库所有者",
+  "4e15e440ba9dc3f5": "仓库",
+  "a53fb5c2c4ea1862": "默认账户",
+  "db7510b9fd01d062": "覆盖",
+  "46e22b36c46dcc3b": "覆盖用于为某个所有者或仓库选择此应用读取和更改拉取请求与议题时使用的账户。即使保存了令牌，那里也只使用该账户。智能体、终端以及 Git 推送和拉取不受影响。",
+  "5aa7c9b16c032d0f": "所有仓库都使用默认账户。",
+  "188d016a1c464760": [
+    "服务器上设置了 ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "，在取消设置前它会代替默认账户。覆盖项仍使用各自的账户。"
+  ]
 }

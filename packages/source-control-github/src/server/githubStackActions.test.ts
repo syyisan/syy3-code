@@ -104,6 +104,7 @@ const runGitHubStackAction = (
                   }),
                 saved: () => Effect.succeedNone,
                 fingerprint: (host, token) => Effect.succeed(`${host}:${token}`),
+                chosenAccount: () => Effect.succeedNone,
                 invalidate: () => Effect.void,
               }),
               GitHubQuota.layer,

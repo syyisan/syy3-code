@@ -614,3 +614,35 @@ it("keeps the scheduled tasks page, and an open editor's draft, while its machin
     .toContain("Reconnect Away to change its settings.");
   expect(screen.getByText("Page content").query()).toBeNull();
 });
+
+it("keeps syy3code in the tray and offers notifications while they are off", async () => {
+  const previous = getClientSettings();
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => __setClientSettingsForTests(previous));
+  cleanup.use(vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32"));
+  cleanup.use(vi.spyOn(Notification, "requestPermission").mockResolvedValue("granted"));
+  __setClientSettingsForTests({ ...previous, notificationMode: "sound" });
+  await using screen = await renderPanel({});
+  const turnOn = screen.getByRole("button", { name: "Turn on notifications" });
+  await expect.element(turnOn).not.toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("combobox", { name: "When closing the window" }));
+  await userEvent.click(page.getByRole("option", { name: "Keep in tray" }));
+  await vi.waitFor(() => expect(getClientSettings().windowCloseBehavior).toBe("tray"));
+  await expect.element(screen.getByText(/minimized instead/)).toBeVisible();
+
+  await userEvent.click(turnOn);
+  await vi.waitFor(() =>
+    expect(getClientSettings().notificationMode).toBe("notifications-and-sound"),
+  );
+  await expect.element(turnOn).not.toBeInTheDocument();
+});
+
+it("does not offer the tray on macOS", async () => {
+  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  await using screen = await renderPanel({});
+
+  await userEvent.click(screen.getByRole("combobox", { name: "When closing the window" }));
+  await expect.element(page.getByRole("option", { name: "Always minimize" })).toBeVisible();
+  await expect.element(page.getByRole("option", { name: "Keep in tray" })).not.toBeInTheDocument();
+});

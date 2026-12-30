@@ -351,6 +351,7 @@ function removeDatabaseValueOnConnection(
   database: IDBDatabase,
   storeName: string,
   key: IDBValidKey,
+  shouldRemove?: (value: unknown) => boolean,
 ) {
   return Effect.callback<void, ConnectionTransientError>((resume) => {
     try {
@@ -365,7 +366,15 @@ function removeDatabaseValueOnConnection(
       transaction.addEventListener("complete", () => {
         resume(Effect.void);
       });
-      transaction.objectStore(storeName).delete(key);
+      const store = transaction.objectStore(storeName);
+      if (shouldRemove === undefined) {
+        store.delete(key);
+      } else {
+        const request = store.get(key);
+        request.addEventListener("success", () => {
+          if (shouldRemove(request.result)) store.delete(key);
+        });
+      }
     } catch (cause) {
       resume(Effect.fail(catalogError("remove", cause)));
     }
@@ -502,9 +511,14 @@ function writeDatabaseValue(
   );
 }
 
-function removeDatabaseValue(database: DatabaseHandle, storeName: string, key: IDBValidKey) {
+function removeDatabaseValue(
+  database: DatabaseHandle,
+  storeName: string,
+  key: IDBValidKey,
+  shouldRemove?: (value: unknown) => boolean,
+) {
   return withDatabase(database, (opened) =>
-    removeDatabaseValueOnConnection(opened, storeName, key),
+    removeDatabaseValueOnConnection(opened, storeName, key, shouldRemove),
   );
 }
 
@@ -551,6 +565,32 @@ const packThread = Effect.fn("web.connectionStorage.packThread")(function* (text
 
 function threadCacheKey(environmentId: EnvironmentId, threadId: ThreadId) {
   return `${environmentId}:${threadId}`;
+}
+
+const isThreadCacheHeader = Schema.is(
+  Schema.Struct({
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+    snapshot: Schema.Struct({
+      snapshotSequence: Schema.Int,
+      eventLogId: Schema.optionalKey(Schema.String),
+    }),
+  }),
+);
+
+function threadCacheHeader(value: unknown) {
+  const head =
+    typeof value === "string"
+      ? value.slice(0, value.indexOf('"projection":'))
+      : isPackedThread(value)
+        ? value.head
+        : "";
+  try {
+    const header: unknown = JSON.parse(`${head.trimEnd().replace(/,$/, "")}}}`);
+    return isThreadCacheHeader(header) ? header : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function queryCacheKey(environmentId: EnvironmentId, key: string) {
@@ -1089,7 +1129,7 @@ export const layer = Layer.effectContext(
         function* (environmentId, snapshot) {
           const threadId = snapshot.projection.thread.id;
           const key = threadCacheKey(environmentId, threadId);
-          yield* threadWriteOrder.save(environmentId, threadId, (isLatest) =>
+          yield* threadWriteOrder.save(environmentId, threadId, snapshot, (isLatest) =>
             Effect.gen(function* () {
               const encoded = yield* encodeStoredThreadSnapshot({
                 environmentId,
@@ -1180,12 +1220,23 @@ export const layer = Layer.effectContext(
         },
       ),
       removeThread: Effect.fn("Persistence.EnvironmentCacheStore.removeThread")(
-        function (environmentId, threadId) {
-          threadWriteOrder.removeThread(environmentId, threadId);
+        function (environmentId, threadId, deletedAt) {
+          threadWriteOrder.removeThread(environmentId, threadId, deletedAt);
           return removeDatabaseValue(
             database,
             THREAD_STORE_NAME,
             threadCacheKey(environmentId, threadId),
+            deletedAt === undefined
+              ? undefined
+              : (value) => {
+                  const header = threadCacheHeader(value);
+                  return (
+                    header !== undefined &&
+                    header.environmentId === environmentId &&
+                    header.threadId === threadId &&
+                    Persistence.threadCopyPredates(header.snapshot, deletedAt)
+                  );
+                },
           ).pipe(Effect.mapError((cause) => persistenceError("remove-thread", cause)));
         },
       ),

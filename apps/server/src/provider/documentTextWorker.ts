@@ -3,6 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeStreamConsumers from "node:stream/consumers";
 import * as NodeUtil from "node:util";
+import { rtfStyleFlag, symbolGlyph, type RtfCharacterStyle } from "@t3tools/shared/rtf";
 import { characterEntities } from "character-entities";
 import { SaxesParser } from "saxes";
 import * as Yauzl from "yauzl";
@@ -230,6 +231,18 @@ function* xstringText(node: XmlNode): Generator<string, void> {
         literal ? `_${literal}` : String.fromCharCode(Number.parseInt(hex!, 16)),
     );
 }
+// Walks the tree, not text(): nested headings in text boxes would double the work at every level.
+function hasVisibleText(node: XmlNode): boolean {
+  if (HIDDEN.has(node.name)) return false;
+  return (
+    node.name === "noBreakHyphen" ||
+    node.children.some((child) =>
+      typeof child === "string"
+        ? /[^\s\p{Cc}\p{Default_Ignorable_Code_Point}]/u.test(child)
+        : hasVisibleText(child),
+    )
+  );
+}
 function* paragraphs(node: XmlNode): Generator<TextPart, void> {
   if (HIDDEN.has(node.name)) return;
   for (const child of node.children) {
@@ -245,7 +258,7 @@ function* paragraphs(node: XmlNode): Generator<TextPart, void> {
           : /^h[1-6]$/.test(child.name)
             ? Number(child.name[1])
             : Number(style.match(/^Heading([1-6])$/i)?.[1]) || 0;
-      if (level) yield `${"#".repeat(Math.min(6, level))} `;
+      if (level && hasVisibleText(child)) yield `${"#".repeat(Math.min(6, level))} `;
       yield* text(child);
       yield "\n";
     } else {
@@ -479,28 +492,87 @@ const RTF_CODE_PAGES = new Map([
   [65001, "utf-8"],
 ]);
 
-const rtfCodePage = (value: number) =>
-  RTF_CODE_PAGES.get(value) ?? (value >= 1250 && value <= 1258 ? `windows-${value}` : undefined);
+type RtfDecoder = { readonly decode: (bytes: Uint8Array) => string };
+
+// TextDecoder has no IBM437 or IBM850 label. Bytes below 0x80 are ASCII in both;
+// the upper halves come from unicode.org/Public/MAPPINGS/VENDORS/MICSFT/PC/.
+const DOS_US =
+  "ÇüéâäàåçêëèïîìÄÅ" +
+  "ÉæÆôöòûùÿÖÜ¢£¥₧ƒ" +
+  "áíóúñÑªº¿⌐¬½¼¡«»" +
+  "░▒▓│┤╡╢╖╕╣║╗╝╜╛┐" +
+  "└┴┬├─┼╞╟╚╔╩╦╠═╬╧" +
+  "╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀" +
+  "αßΓπΣσµτΦΘΩδ∞φε∩" +
+  "≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0";
+const DOS_MULTILINGUAL =
+  "ÇüéâäàåçêëèïîìÄÅ" +
+  "ÉæÆôöòûùÿÖÜø£Ø×ƒ" +
+  "áíóúñÑªº¿®¬½¼¡«»" +
+  "░▒▓│┤ÁÂÀ©╣║╗╝¢¥┐" +
+  "└┴┬├─┼ãÃ╚╔╩╦╠═╬¤" +
+  "ðÐÊËÈıÍÎÏ┘┌█▄¦Ì▀" +
+  "ÓßÔÒõÕµþÞÚÛÙýÝ¯´" +
+  "\u00ad±‗¾¶§÷¸°¨·¹³²■\u00a0";
+
+function dosRtfDecoder(high: string): RtfDecoder {
+  return {
+    decode: (bytes) => {
+      let text = "";
+      for (const byte of bytes)
+        text += byte < 0x80 ? String.fromCharCode(byte) : high.charAt(byte - 0x80);
+      return text;
+    },
+  };
+}
+const dosUsDecoder = dosRtfDecoder(DOS_US);
+const dosMultilingualDecoder = dosRtfDecoder(DOS_MULTILINGUAL);
+
+function rtfCodePageDecoder(value: number): RtfDecoder | undefined {
+  if (value === 437) return dosUsDecoder;
+  if (value === 850) return dosMultilingualDecoder;
+  const label =
+    RTF_CODE_PAGES.get(value) ?? (value >= 1250 && value <= 1258 ? `windows-${value}` : undefined);
+  return label ? new TextDecoder(label) : undefined;
+}
+
+// \pmartabq* and \pindtabq* are Word's margin- and indent-relative position tabs.
+const RTF_TAB = /^(?:tab|p(?:mar|ind)tabq[lcr])$/;
 
 function* rtf(source: string): Generator<string, void> {
   if (!source.startsWith("{\\rtf")) throw new Error("Invalid RTF document");
   let state = {
     skip: false,
-    deleted: false,
-    hiddenText: false,
+    deleted: undefined as boolean | undefined,
+    hiddenText: undefined as boolean | undefined,
+    styleHidden: false,
+    styleDeleted: false,
+    inheritedHidden: false,
+    inheritedDeleted: false,
     uc: 1,
     font: 0,
     fontTable: false,
     fontFile: false,
-    decoder: new TextDecoder("windows-1252"),
+    stylesheet: false,
+    definedStyle: undefined as RtfCharacterStyle | undefined,
+    decoder: new TextDecoder("windows-1252") as RtfDecoder,
   };
   const stack: Array<typeof state> = [];
   // A font's \cpg, else its \fcharset, not the document code page, encodes the bytes written in
   // that font. A \cpg inside \fontfile encodes the font's file name instead.
-  const fonts = new Map<number, typeof state.decoder>();
+  const fonts = new Map<number, RtfDecoder>();
+  // LibreOffice writes Symbol-font text as U+F020 to U+F0FF, as Word and Writer store it.
+  const symbolFonts = new Set<number>();
+  const characterStyles = new Map<number, RtfCharacterStyle>();
+  const characterStyle = /\*[\r\n]*\\cs-?\d/y;
+  // Read ordinary printable ASCII as one span, but leave RTF syntax and encoded bytes
+  // to the decoder. A multibyte code page may use an ASCII byte as its trailing byte.
+  const plainAscii = /[\u0020-\u005b\u005d-\u007a|~]+/y;
+  const hiddenRun = /[^\\{}]+/y;
   let defaultFont = 0;
   const decoder = () => fonts.get(state.font) ?? state.decoder;
-  const hidden = () => state.skip || state.deleted || state.hiddenText;
+  const hidden = () =>
+    state.skip || (state.deleted ?? state.styleDeleted) || (state.hiddenText ?? state.styleHidden);
   let encoded: Uint8Array | undefined;
   let encodedLength = 0;
   function* flushBytes(): Generator<string, void> {
@@ -548,6 +620,9 @@ function* rtf(source: string): Generator<string, void> {
     }
     if (char === "{") {
       stack.push({ ...state });
+      state.definedStyle = undefined;
+      state.inheritedHidden = state.styleHidden;
+      state.inheritedDeleted = state.styleDeleted;
       if (stack.length > 128) throw new Truncation("RTF depth limit");
     } else if (char === "}") state = stack.pop() ?? state;
     else if (char === "\\") {
@@ -592,42 +667,72 @@ function* rtf(source: string): Generator<string, void> {
           ].includes(control)
         )
           state.skip = true;
+        if (control === "stylesheet") state.stylesheet = true;
+        else if (control === "cs" && Number.isSafeInteger(value)) {
+          if (state.stylesheet) {
+            state.definedStyle = {};
+            characterStyles.set(value, state.definedStyle);
+          } else {
+            state.styleHidden =
+              rtfStyleFlag(characterStyles, value, "hiddenText") ?? state.inheritedHidden;
+            state.styleDeleted =
+              rtfStyleFlag(characterStyles, value, "deleted") ?? state.inheritedDeleted;
+          }
+        } else if (state.definedStyle && control === "sbasedon" && Number.isSafeInteger(value))
+          state.definedStyle.basedOn = value;
         if (control === "fonttbl") state.fontTable = true;
         else if (control === "fontfile") state.fontFile = true;
         else if (control === "deff") state.font = defaultFont = value;
         else if (control === "f") {
           state.font = value;
-          if (state.fontTable) fonts.delete(value);
+          if (state.fontTable) {
+            fonts.delete(value);
+            // The entry's name is its own text before ";", outside groups such as {\*\panose}.
+            const entry = /^(?:\{[^{}]*\}|[^{};])*;/.exec(source.slice(i + 1, i + 400))?.[0] ?? "";
+            const name = entry.replaceAll(/\{[^{}]*\}|\\[a-z]+-?\d* ?/gi, "").trim();
+            if (name.toLowerCase() === "symbol;") symbolFonts.add(value);
+            else symbolFonts.delete(value);
+          }
         } else if (control === "fcharset" && state.fontTable) {
           const codePage = FONT_CODE_PAGES.get(value);
           if (value === 1) fonts.delete(state.font);
           else if (codePage) fonts.set(state.font, new TextDecoder(codePage));
         } else if (control === "cpg" && state.fontTable && !state.fontFile) {
-          const codePage = rtfCodePage(value);
-          if (codePage) fonts.set(state.font, new TextDecoder(codePage));
+          const codePage = rtfCodePageDecoder(value);
+          if (codePage) fonts.set(state.font, codePage);
         }
-        if (control === "deleted") state.deleted = value !== 0;
-        else if (control === "v") state.hiddenText = value !== 0;
+        const visibility = state.definedStyle ?? state;
+        if (control === "deleted") visibility.deleted = value !== 0;
+        else if (control === "v") visibility.hiddenText = value !== 0;
         else if (control === "plain") {
-          state.deleted = false;
-          state.hiddenText = false;
+          if (state.definedStyle) {
+            state.definedStyle.deleted = false;
+            state.definedStyle.hiddenText = false;
+          }
+          state.deleted = state.hiddenText = undefined;
+          state.styleDeleted = state.inheritedDeleted = false;
+          state.styleHidden = state.inheritedHidden = false;
           state.font = defaultFont;
         }
         if (control === "mac") state.decoder = new TextDecoder("macintosh");
+        else if (control === "pc") state.decoder = dosUsDecoder;
+        else if (control === "pca") state.decoder = dosMultilingualDecoder;
         else if (control === "ansicpg") {
-          const label = rtfCodePage(value);
-          if (!label) throw new Error("Unsupported RTF code page");
-          state.decoder = new TextDecoder(label);
+          const documentDecoder = rtfCodePageDecoder(value);
+          if (!documentDecoder) throw new Error("Unsupported RTF code page");
+          state.decoder = documentDecoder;
         } else if (control === "uc") {
           if (!Number.isSafeInteger(value) || value < 0)
             throw new Error("Invalid RTF fallback count");
           state.uc = value;
         } else if (control === "u") {
-          if (!hidden()) yield String.fromCharCode(value < 0 ? value + 65536 : value);
+          const code = value < 0 ? value + 65536 : value;
+          const glyph = symbolFonts.has(state.font) && symbolGlyph(code);
+          if (!hidden()) yield glyph || String.fromCharCode(code);
           fallback = state.uc;
         } else if (!hidden() && ["par", "line", "sect", "page", "column"].includes(control))
           yield "\n";
-        else if (!hidden() && control === "tab") yield "\t";
+        else if (!hidden() && RTF_TAB.test(control)) yield "\t";
         // Table structure survives tracked deletions; only the deleted cell text is dropped.
         else if (!state.skip && control === "row") yield "\n";
         else if (!state.skip && control === "cell") yield "\t";
@@ -639,7 +744,9 @@ function* rtf(source: string): Generator<string, void> {
           yield* emitByte(rest[0]!.charCodeAt(0));
         else {
           yield* flushBytes();
-          if (rest[0] === "*") state.skip = true;
+          // OpenOffice stars character styles in body runs; their text stays.
+          characterStyle.lastIndex = i;
+          if (rest[0] === "*" && !characterStyle.test(source)) state.skip = true;
           // A backslash before a line break is \par; TextEdit ends paragraphs this way.
           else if (!hidden() && (rest[0] === "\n" || rest[0] === "\r")) yield "\n";
           else if (!hidden() && symbols.has(rest[0]!)) yield symbols.get(rest[0]!)!;
@@ -647,7 +754,17 @@ function* rtf(source: string): Generator<string, void> {
       }
     } else if (char !== "\n" && char !== "\r") {
       if (fallback) fallback--;
-      else if (!hidden()) yield* emitByte(char.charCodeAt(0));
+      else if (!hidden()) {
+        plainAscii.lastIndex = i;
+        const run = encodedLength ? null : plainAscii.exec(source);
+        if (run) {
+          yield run[0];
+          i = plainAscii.lastIndex - 1;
+        } else yield* emitByte(char.charCodeAt(0));
+      } else {
+        hiddenRun.lastIndex = i;
+        if (hiddenRun.test(source)) i = hiddenRun.lastIndex - 1;
+      }
     }
   }
   yield* flushBytes();
@@ -891,26 +1008,30 @@ async function* document(path: string, extension: string): AsyncGenerator<TextPa
       } catch {}
       const packageXml = read(rootfile);
       const items = new Map(
-        [...all(packageXml, "item")].map((item) => [item.attrs.id, item.attrs]),
+        [...all(packageXml, "item")].flatMap((item) => {
+          const id = item.attrs.id?.trim();
+          return id ? [[id, item.attrs] as const] : [];
+        }),
       );
       let index = 0;
       for (const item of all(packageXml, "itemref")) {
         yield `\n\n## Chapter ${++index}\n`;
-        let source = items.get(item.attrs.idref);
+        let source = items.get(item.attrs.idref?.trim() ?? "");
         const seen = new Set<string>();
         let isTextDocument = false;
         while (source) {
           const mime = source["media-type"]?.trim().toLowerCase();
           isTextDocument = EPUB_TEXT_MEDIA_TYPES.has(mime ?? "");
-          if (!source.fallback || (source.href && (!mime || isTextDocument))) break;
-          if (seen.has(source.fallback)) {
+          const fallback = source.fallback?.trim();
+          if (!fallback || (source.href && (!mime || isTextDocument))) break;
+          if (seen.has(fallback)) {
             source = undefined;
             break;
           }
-          seen.add(source.fallback);
-          source = items.get(source.fallback);
+          seen.add(fallback);
+          source = items.get(fallback);
         }
-        const href = source?.href;
+        const href = source?.href?.trim();
         if (!href) {
           skip(`chapter ${index}`);
           continue;

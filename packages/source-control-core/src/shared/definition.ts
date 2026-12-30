@@ -212,6 +212,11 @@ export interface SourceControlHostCredentials {
   readonly newTokenUrl: (host: string) => string;
   /** Signing in through the forge's own app instead of a token or CLI login. */
   readonly appSignIn?: SourceControlAppSignIn;
+  /**
+   * The CLI holds several logins per host and the server reads each repository as the one
+   * `hostAccountRuleFor` picks, so Settings can choose a login per owner and per repository.
+   */
+  readonly accountRules?: boolean;
 }
 
 /**
@@ -233,11 +238,48 @@ export const SourceControlHostName = TrimmedNonEmptyString.pipe(
   Schema.decodeTo(Schema.String, SchemaTransformation.toLowerCase()),
 );
 
+/** An owner, or an `owner/name` repository, lowercased on decode: forges treat case as one. */
+const AccountRuleKey = TrimmedNonEmptyString.pipe(
+  Schema.decodeTo(Schema.String, SchemaTransformation.toLowerCase()),
+);
+
 export const HostAccountChoice = Schema.Struct({
   account: Schema.optionalKey(TrimmedNonEmptyString),
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** The login each owner's repositories are read as, instead of `account`. */
+  owners: Schema.optionalKey(Schema.Record(AccountRuleKey, TrimmedNonEmptyString)),
+  /** The login one `owner/name` repository is read as, instead of its owner's. */
+  repositories: Schema.optionalKey(Schema.Record(AccountRuleKey, TrimmedNonEmptyString)),
 });
+
 export type HostAccountChoice = typeof HostAccountChoice.Type;
+
+/**
+ * The one login Settings choose for a repository: its own rule, else its owner's. `repository` is
+ * `owner/name`, a URL or remote ending in one, or just an owner. Undefined means nothing was
+ * chosen for it. A rule never gives way to another login, so this names one and not a list.
+ */
+export function hostAccountRuleFor(
+  choice: Pick<HostAccountChoice, "owners" | "repositories"> | undefined,
+  repository: string | null | undefined,
+): string | undefined {
+  if (choice === undefined || !repository) return undefined;
+  const segments = repository
+    .trim()
+    .toLowerCase()
+    .replace(/\.git\/*$/, "")
+    .split(/[/:]/)
+    .filter((segment) => segment.length > 0)
+    .slice(-2);
+  const owner = segments[0];
+  if (owner === undefined) return undefined;
+  const key = segments.join("/");
+  const { owners, repositories } = choice;
+  if (segments.length === 2 && repositories && Object.hasOwn(repositories, key)) {
+    return repositories[key];
+  }
+  return owners && Object.hasOwn(owners, owner) ? owners[owner] : undefined;
+}
 
 /** Per-hostname settings of a host with `credentials`, keyed by lower-case hostname. */
 export const hostCredentialSettingsFields = {

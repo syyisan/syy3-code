@@ -42,6 +42,7 @@ import { createGitEnvironmentAtoms } from "./git.ts";
 import {
   commitVcsRefsRefresh,
   createVcsEnvironmentAtoms,
+  createWorktreeWhileTyping,
   makeCachedVcsRefsChanges,
   resolveQuickAction,
 } from "./vcs.ts";
@@ -1231,4 +1232,68 @@ describe("resolveQuickAction", () => {
       ),
     ).toEqual(commit);
   });
+});
+
+describe("createWorktreeWhileTyping", () => {
+  it.effect("asks once while typing, and only a machine that prepares worktrees", () =>
+    Effect.gen(function* () {
+      const requests = yield* Queue.unbounded<unknown>();
+      const client = {
+        [WS_METHODS.vcsCreateWorktree]: (input: unknown) =>
+          Queue.offer(requests, input).pipe(Effect.andThen(Effect.never)),
+      } as unknown as WsRpcProtocolClient;
+      const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+        target: TARGET,
+        state: yield* SubscriptionRef.make(CONNECTED_CONNECTION_STATE),
+        session: yield* SubscriptionRef.make(Option.some(session(client))),
+        prepared: yield* SubscriptionRef.make(Option.none<PreparedConnection>()),
+        connect: Effect.void,
+        disconnect: Effect.void,
+        retryNow: Effect.void,
+      });
+      const environmentRegistry = {
+        run: (_environmentId: EnvironmentId, effect: Effect.Effect<unknown>) =>
+          Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"];
+      const atoms = createVcsEnvironmentAtoms(
+        Atom.runtime(
+          Layer.merge(
+            Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+            Layer.succeed(Persistence.EnvironmentCacheStore, cacheWithRefs(Option.none())),
+          ),
+        ),
+      );
+      const registry = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (value) =>
+        Effect.sync(() => value.dispose()),
+      );
+      const type = (refName: string, enabled: boolean, supported: boolean) =>
+        createWorktreeWhileTyping(
+          registry,
+          atoms,
+          {
+            settings: { fastWorktreeCheckout: enabled },
+            environment: { capabilities: { createWorktreeAhead: supported } },
+          } as unknown as ServerConfig,
+          { environmentId: TARGET.environmentId, workspaceRoot: "/repo" },
+          refName,
+          false,
+        );
+      type("off", false, true);
+      type("old-server", true, false);
+      type("main", true, true);
+      type("main", true, true);
+      type("release", true, true);
+      const asked = [yield* Queue.take(requests), yield* Queue.take(requests)];
+      expect(asked).toEqual(
+        ["main", "release"].map((refName) => ({
+          cwd: "/repo",
+          refName,
+          startFromOrigin: false,
+          path: null,
+          ahead: true,
+        })),
+      );
+      expect(yield* Queue.size(requests)).toBe(0);
+    }),
+  );
 });

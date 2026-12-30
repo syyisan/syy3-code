@@ -15,13 +15,10 @@ export function useEnvironmentDisconnectDelay(unavailableEnvironmentId: Environm
  * new delay, so leaving and returning to an id restarts it.
  */
 export function useEnvironmentStateHeldFor(environmentId: EnvironmentId | null, delayMs: number) {
-  const [held, setHeld] = useState(() => ({
-    environmentId,
-    deadline: deadlineAfter(delayMs),
-  }));
-  if (held.environmentId !== environmentId) {
-    setHeld({ environmentId, deadline: deadlineAfter(delayMs) });
-  }
+  const hold = () => ({ environmentId, deadline: deadlineAfter(delayMs) });
+  const [held, setHeld] = useState(hold);
+  // An updater, so the compiler cannot reuse the first deadline (see useNowAfter).
+  if (held.environmentId !== environmentId) setHeld(hold);
   const elapsed = useDeadlinePassed(held.environmentId === null ? null : held.deadline);
   return environmentId !== null && held.environmentId === environmentId && elapsed;
 }

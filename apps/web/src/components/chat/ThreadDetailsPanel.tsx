@@ -115,12 +115,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const gt = useGT();
   // The card remounts its content between inline and popover; a commit being written must survive.
   const checkout = `${props.environmentId}:${props.gitCwd ?? ""}`;
-  const [commitDrafts, setCommitDrafts] = useState(() => ({
-    checkout,
-    drafts: createCommitDialogDrafts(),
-  }));
-  if (commitDrafts.checkout !== checkout)
-    setCommitDrafts({ checkout, drafts: createCommitDialogDrafts() });
+  const startCommitDrafts = () => ({ checkout, drafts: createCommitDialogDrafts() });
+  const [commitDrafts, setCommitDrafts] = useState(startCommitDrafts);
+  // An updater, so the compiler cannot reuse the first store (see useNowAfter).
+  if (commitDrafts.checkout !== checkout) setCommitDrafts(startCommitDrafts);
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
   const t3File = useT3ProjectFileState(
     props.environmentId,

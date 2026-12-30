@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   sent: [] as PreviewStreamInput[],
   access: { url: "ws://preview.test", token: "test" },
   painted: null as (() => void) | null,
+  framePainted: null as (() => void) | null,
   upload: vi.fn<() => Promise<void>>(),
 }));
 
@@ -25,7 +26,12 @@ vi.mock(import("@t3tools/client-runtime/preview/server-browser-stream"), async (
   uploadPreviewStreamFiles: mocks.upload,
   createPreviewFramePainter: (_canvas, onPainted) => {
     mocks.painted = onPainted ?? null;
-    return { paint: () => undefined, stop: () => undefined };
+    return {
+      paint: (_jpeg, onFramePainted) => {
+        mocks.framePainted = onFramePainted ?? null;
+      },
+      stop: () => undefined,
+    };
   },
 }));
 
@@ -39,6 +45,7 @@ import { ServerBrowserSurface } from "./ServerBrowserSurface";
 function setup() {
   mocks.sent.length = 0;
   mocks.painted = null;
+  mocks.framePainted = null;
   mocks.setFrameCap.mockReset().mockReturnValue(true);
   mocks.stopClient.mockReset();
   mocks.createClient.mockReset().mockImplementation(() => ({
@@ -403,6 +410,42 @@ describe("ServerBrowserSurface page copies without the async clipboard", () => {
 });
 
 describe("ServerBrowserSurface frames", () => {
+  it("sends the painted frame number while the next image is still decoding", async () => {
+    setup();
+    const { screen, canvas } = await renderSurface("you");
+    await using _screen = screen;
+    canvas.width = 400;
+    canvas.height = 300;
+    canvas.setPointerCapture = () => undefined;
+    const handlers = mocks.createClient.mock.calls.at(-1)![1];
+    await act(() => {
+      handlers.onViewport({ width: 400, height: 300 });
+      handlers.onFrame(new ArrayBuffer(1), 1);
+      mocks.framePainted?.();
+      mocks.painted?.();
+      handlers.onFrame(new ArrayBuffer(1), 2);
+    });
+    const { left, top, width, height } = canvas.getBoundingClientRect();
+    canvas.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        button: 0,
+        buttons: 1,
+        clientX: left + width / 2,
+        clientY: top + height / 2,
+        pointerType: "mouse",
+        bubbles: true,
+      }),
+    );
+    expect(mocks.sent).toContainEqual(
+      expect.objectContaining({
+        type: "mouse",
+        action: "down",
+        paintedFrame: 1,
+        viewport: { width: 400, height: 300 },
+      }),
+    );
+  });
+
   it("reports a connected stream that never delivers a frame until one arrives", async () => {
     setup();
     const onNoFrames = vi.fn();

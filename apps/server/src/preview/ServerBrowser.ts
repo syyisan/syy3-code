@@ -346,6 +346,7 @@ export class ServerBrowserTabNotFoundError extends Schema.TaggedError<ServerBrow
 }
 
 const isTabNotFound = Schema.is(ServerBrowserTabNotFoundError);
+const isBrowserControlInterrupted = Schema.is(BrowserControlInterrupted);
 const isHostSetupError = Schema.is(
   Schema.Union([
     PreviewBrowserHost.PreviewBrowserSandboxError,
@@ -377,6 +378,8 @@ export type ServerBrowserViewerOutput =
       readonly _tag: "frame";
       readonly data: Uint8Array;
       readonly ack: Effect.Effect<void>;
+      /** Called once the viewer has the frame, unlike `ack`, which a fast link runs early. */
+      readonly onReceived?: (frameNumber?: number) => void;
     }
   | { readonly _tag: "viewport"; readonly width: number; readonly height: number }
   | {
@@ -478,6 +481,21 @@ export class ServerBrowser extends Context.Service<
     readonly profileReporter: Effect.Effect<ProfileReporter, never, Scope.Scope>;
   }
 >()("t3/preview/ServerBrowser") {}
+
+interface PageSize {
+  readonly width: number;
+  readonly height: number;
+}
+
+/** An unknown size differs from nothing. */
+const sizesDiffer = (left: PageSize | null | undefined, right: PageSize | null | undefined) =>
+  !!left && !!right && (left.width !== right.width || left.height !== right.height);
+
+interface SentFrame {
+  readonly size: PageSize | null;
+  /** The first frame of a new page size. */
+  readonly resized: boolean;
+}
 
 interface ViewerState {
   readonly id: string;
@@ -586,6 +604,8 @@ interface ServerTab {
   desktopSetting: PreviewViewportSetting;
   colorScheme: PreviewAppearancePreference;
   zoomFactor: number;
+  /** Set once a resize is done, unlike Playwright's size, which changes before the page does. */
+  announcedSize: PageSize | null;
   /** Last usable CSS size measured on the desktop. */
   desktopViewport: { readonly width: number; readonly height: number } | null;
   desktopViewportRead: Promise<ServerTab["desktopViewport"]>;
@@ -1000,6 +1020,14 @@ const make = Effect.gen(function* () {
     ]);
   };
 
+  /** Chromium holds input until an open dialog is answered, so waiting on it ends at a dialog. */
+  const settleOnDialog = (tab: ServerTab, work: Promise<unknown>) =>
+    ServerBrowserPage.orDialog(
+      tab.page,
+      tab.dialog ? Promise.race([work, undefined]) : work,
+      constVoid,
+    );
+
   // A tab's page starts on about:blank; going back there shows a blank page under the old URL.
   const canGoBack = (history: { currentIndex: number; entries: Array<{ url: string }> } | null) =>
     history !== null &&
@@ -1162,6 +1190,22 @@ const make = Effect.gen(function* () {
       return (tab.desktopViewportRead = readDesktopViewport(tab));
     }));
 
+  /** The size last measured; null while a desktop page's new size is still unread. */
+  const currentPageSize = (tab: ServerTab): PageSize | null => {
+    if (tab.desktop) {
+      return tab.desktopViewportMeasuredChanges === tab.desktopViewportChanges
+        ? tab.desktopViewport
+        : null;
+    }
+    const size = tab.page.viewportSize();
+    return (
+      size && {
+        width: Math.max(1, Math.round(size.width / tab.zoomFactor)),
+        height: Math.max(1, Math.round(size.height / tab.zoomFactor)),
+      }
+    );
+  };
+
   const layoutSize = async (tab: ServerTab) => {
     // A dialog blocks page script; its close measures again.
     if (tab.desktop) {
@@ -1169,12 +1213,7 @@ const make = Effect.gen(function* () {
         ? tab.desktopViewport
         : ((await measureDesktopViewport(tab)) ?? tab.desktopViewport);
     }
-    const size = tab.page.viewportSize();
-    if (!size) return size;
-    return {
-      width: Math.max(1, Math.round(size.width / tab.zoomFactor)),
-      height: Math.max(1, Math.round(size.height / tab.zoomFactor)),
-    };
+    return currentPageSize(tab);
   };
 
   // Page resizes and loads mark the size stale; only then does status read the page. One
@@ -1188,13 +1227,9 @@ const make = Effect.gen(function* () {
 
   const applyZoom = async (tab: ServerTab) => {
     if (tab.desktop) return;
-    const size = tab.page.viewportSize();
-    if (!size) return;
-    if (tab.zoomFactor === 1) {
-      await tab.page.setViewportSize(size);
-      return;
-    }
-    const layout = (await layoutSize(tab))!;
+    const layout = currentPageSize(tab);
+    if (!layout) return;
+    // Also for a return to 100%: Playwright skips a size it already set, so it would stay zoomed.
     await tab.cdp.send("Emulation.setDeviceMetricsOverride", {
       width: layout.width,
       height: layout.height,
@@ -1206,6 +1241,7 @@ const make = Effect.gen(function* () {
   const broadcastViewport = async (tab: ServerTab) => {
     const size = await layoutSize(tab);
     if (!size || tab.closing) return;
+    tab.announcedSize = size;
     for (const viewer of tab.viewers) viewer.push({ _tag: "viewport", ...size });
   };
 
@@ -1235,7 +1271,7 @@ const make = Effect.gen(function* () {
     }
     const size = fixedViewportSize(setting) ?? latest ?? UNATTACHED_FILL_VIEWPORT;
     await tab.page.setViewportSize({ width: size.width, height: size.height });
-    await applyZoom(tab);
+    if (tab.zoomFactor !== 1) await applyZoom(tab);
     await broadcastViewport(tab);
   };
 
@@ -1486,6 +1522,7 @@ const make = Effect.gen(function* () {
       desktopSetting: snapshot.viewport ?? FILL_PREVIEW_VIEWPORT,
       colorScheme: "system",
       zoomFactor: 1,
+      announcedSize: null,
       desktopViewport: null,
       desktopViewportRead: Promise.resolve(null),
       desktopViewportNext: null,
@@ -2609,6 +2646,11 @@ const make = Effect.gen(function* () {
     // Chromium would still open the page, although the agent hears that it did not.
     if (performance.now() - startedAt >= timeout)
       throw new DOMException("This navigation expired before it could start.", "TimeoutError");
+    if (tab.dialog)
+      throw new BrowserControlInterrupted({
+        message: "A browser dialog is pending. Read preview_status and use preview_dialog first.",
+        reason: "dialogPending",
+      });
     const navigation = settleOnAuth(tab, () =>
       tab.page.goto(url, { timeout: remaining(), waitUntil: "commit" }),
     );
@@ -2625,7 +2667,7 @@ const make = Effect.gen(function* () {
         .catch((cause: unknown) => {
           if (!(cause instanceof Error && cause.name === "TimeoutError")) throw cause;
         });
-    await navigation
+    const loaded = navigation
       .then(() => {
         if (tab.dialog?.type !== "auth") return settleOnAuth(tab, ready);
       })
@@ -2645,6 +2687,7 @@ const make = Effect.gen(function* () {
         }
         throw ServerBrowserPage.toOperationError(cause, timeout);
       });
+    await ServerBrowserPage.orDialog(tab.page, loaded, constVoid);
     assertNavigationSucceeded(tab);
   };
 
@@ -3195,8 +3238,8 @@ const make = Effect.gen(function* () {
         return tab.control.agent(
           request.agentSessionId,
           async () => {
-            // A new tab's first page may already be asking for sign-in; report it.
-            if (tab.dialog && (existing || tab.dialog.type !== "auth"))
+            // A new tab's first page may already show a dialog; report it.
+            if (tab.dialog && existing)
               throw new BrowserControlInterrupted({
                 message:
                   "A browser dialog is pending. Read preview_status and use preview_dialog first.",
@@ -3208,10 +3251,11 @@ const make = Effect.gen(function* () {
               // A failed open returns no tabId; a leftover hidden tab would block later reuse.
               await Promise.resolve(tab.initialNavigation)
                 .then(async () => {
-                  if (url && tab.dialog?.type !== "auth") {
-                    await settleOnAuth(tab, () =>
+                  if (url && !tab.dialog) {
+                    const loaded = settleOnAuth(tab, () =>
                       tab.page.waitForLoadState("load", { timeout: navigationTimeout }),
-                    ).catch(constVoid);
+                    );
+                    await ServerBrowserPage.orDialog(tab.page, loaded, constVoid).catch(constVoid);
                   }
                   assertNavigationSucceeded(tab);
                 })
@@ -3523,6 +3567,7 @@ const make = Effect.gen(function* () {
         );
       case "evaluate":
         return ServerBrowserPage.evaluate(
+          tab.page,
           tab.cdp,
           input as PreviewAutomationEvaluateInput,
           timeoutMs,
@@ -3811,7 +3856,7 @@ const make = Effect.gen(function* () {
         const current = tab.page.viewportSize();
         if (current?.width === width && current.height === height) return;
         await tab.page.setViewportSize({ width, height });
-        await applyZoom(tab);
+        if (tab.zoomFactor !== 1) await applyZoom(tab);
         await broadcastViewport(tab);
         return;
       }
@@ -3944,6 +3989,22 @@ const make = Effect.gen(function* () {
     let mayHaveDropped = false;
     let motion = false;
     const recentFrames: Array<number> = [];
+    let lastFrame: SentFrame | null = null;
+    let receivedFrame: SentFrame | null = null;
+    const receivedFrames = new Map<number, SentFrame>();
+    const pushFrame = (data: Buffer, size: PageSize | null, ack: Effect.Effect<void>) => {
+      const sent = { size, resized: sizesDiffer(size, lastFrame?.size) };
+      const onReceived = (frameNumber?: number) => {
+        receivedFrame = sent;
+        if (frameNumber === undefined) return;
+        receivedFrames.set(frameNumber, sent);
+        // The canvas can lag the transport by several frames while it decodes.
+        receivedFrames.delete(frameNumber - 32);
+      };
+      if (Queue.offerUnsafe(output, { _tag: "frame", data, ack, onReceived })) lastFrame = sent;
+      // Dropped frames must still release Chromium.
+      else runFork(ack);
+    };
     let screencastParams = Promise.resolve();
     let screencastScale = 1;
     let maxWidth = Math.max(1, Math.round(input.maxWidth));
@@ -3972,7 +4033,6 @@ const make = Effect.gen(function* () {
       selectPress: null,
       selectMenu: null,
       push: (next) => {
-        // Dropped frames must still release Chromium.
         if (Queue.offerUnsafe(output, next)) return;
         if (next._tag === "frame") runFork(next.ack);
         // State a stalled viewer cannot miss compacts its backlog. It runs
@@ -4027,7 +4087,15 @@ const make = Effect.gen(function* () {
           () =>
             (inputReleased = (async () => {
               tab.viewers.delete(viewer);
-              await tab.control.disconnect(viewer.id, () => releaseViewerInput(viewer, session));
+              const leaving = tab.control.disconnect(viewer.id, () =>
+                releaseViewerInput(viewer, session),
+              );
+              // This cleanup waits for the answer, so the viewers who can give it hear first.
+              if (tab.dialog) {
+                broadcastControl(tab);
+                reportLiveTabs();
+              }
+              await leaving;
               if (tab.desktop && !tab.closing) await applySetting(tab, tab.setting);
               syncPainting(tab);
               broadcastControl(tab);
@@ -4036,12 +4104,20 @@ const make = Effect.gen(function* () {
         ),
     );
     if (input.canOperate && tab.control.agentId === null && tab.control.controller === null) {
-      yield* Effect.promise(() => tab.control.take(viewer.id));
+      yield* Effect.tryPromise({
+        try: () => settleOnDialog(tab, tab.control.take(viewer.id)),
+        catch: (cause) =>
+          isBrowserControlInterrupted(cause) && cause.reason === "closed"
+            ? new ServerBrowserTabNotFoundError({ threadId: tab.threadId, tabId: tab.tabId })
+            : new ServerBrowserLaunchError({ cause }),
+      });
     }
     broadcastControl(tab);
     pushFileChooser(tab);
     const pushStill = async () => {
+      let size: PageSize | null = null;
       const data = await withCaptureLock(tab, async () => {
+        size = tab.desktop ? currentPageSize(tab) : tab.announcedSize;
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           return await Promise.race([
@@ -4054,7 +4130,54 @@ const make = Effect.gen(function* () {
           clearTimeout(timer);
         }
       }).catch(() => null);
-      if (data) viewer.push({ _tag: "frame", data: Buffer.from(data, "base64"), ack: Effect.void });
+      if (data) pushFrame(Buffer.from(data, "base64"), size, Effect.void);
+    };
+    const refusedButtons = new Set<"left" | "middle" | "right">();
+    let recovering = false;
+    // A press aimed at a picture of another page size would land on something else. Its release
+    // is refused with it, and moves and scrolls still pass, since they can make the page repaint.
+    const refusesPress = (message: Record<string, unknown>, aimedAt: SentFrame | null) => {
+      if (message.type !== "mouse") return false;
+      const button = message.button;
+      if (button !== "left" && button !== "middle" && button !== "right") return false;
+      if (message.action === "up") return refusedButtons.delete(button);
+      if (message.action !== "down") return false;
+      const current = currentPageSize(tab);
+      // Chromium can draw the old content once at the new size, then always draws again.
+      const transitional = aimedAt?.resized === true && aimedAt !== lastFrame;
+      const desktopSizePending = tab.desktop && tab.desktopViewport !== null && current === null;
+      const paintedSizeUnknown = message.paintedFrame !== undefined && (!aimedAt?.size || !current);
+      const viewport = asRecord(message.viewport);
+      const coordinatesStale =
+        viewport &&
+        current &&
+        (viewport.width !== current.width || viewport.height !== current.height);
+      if (
+        !transitional &&
+        !desktopSizePending &&
+        !paintedSizeUnknown &&
+        !coordinatesStale &&
+        !sizesDiffer(aimedAt?.size, current)
+      ) {
+        refusedButtons.delete(button);
+        return false;
+      }
+      refusedButtons.add(button);
+      // Chromium can draw no frame after a resize, and an idle page never sends another.
+      if (
+        !recovering &&
+        (desktopSizePending || !lastFrame?.size || sizesDiffer(lastFrame.size, current))
+      ) {
+        recovering = true;
+        const measured = desktopSizePending ? broadcastViewport(tab) : Promise.resolve();
+        void measured
+          .then(pushStill)
+          .catch(constVoid)
+          .finally(() => {
+            recovering = false;
+          });
+      }
+      return true;
     };
     let settleTimer: ReturnType<typeof setTimeout> | null = null;
     yield* Effect.addFinalizer(() =>
@@ -4094,10 +4217,17 @@ const make = Effect.gen(function* () {
         }
         void pushStill();
       }, SCREENCAST_SETTLE_MS);
-      viewer.push({
-        _tag: "frame",
-        data: Buffer.from(frame.data, "base64"),
-        ack: Effect.promise(() =>
+      const { deviceWidth, deviceHeight } = frame.metadata;
+      // A desktop's metadata ignores its page zoom, so its frames take the size last measured.
+      const size = tab.desktop
+        ? currentPageSize(tab)
+        : deviceWidth && deviceHeight
+          ? { width: deviceWidth, height: deviceHeight }
+          : null;
+      pushFrame(
+        Buffer.from(frame.data, "base64"),
+        size,
+        Effect.promise(() =>
           ackTurn().then(() => {
             framesInFlight -= 1;
             return session
@@ -4105,7 +4235,7 @@ const make = Effect.gen(function* () {
               .catch(constVoid);
           }),
         ),
-      });
+      );
     });
     void broadcastViewport(tab).catch(constVoid);
     yield* Effect.promise(() => startScreencast(1));
@@ -4128,11 +4258,16 @@ const make = Effect.gen(function* () {
     return {
       output,
       setFrameCap,
-      input: (raw: unknown) =>
-        Effect.promise(async () => {
-          if (!viewer.canOperate) return;
-          const message = asRecord(raw);
-          if (!message) return;
+      input: (raw: unknown) => {
+        // Read before the input queues, while it is still the picture the viewer aimed at.
+        const message = asRecord(raw);
+        const paintedFrame = message?.paintedFrame;
+        const aimedAt =
+          typeof paintedFrame === "number"
+            ? (receivedFrames.get(paintedFrame) ?? null)
+            : receivedFrame;
+        return Effect.promise(async () => {
+          if (!viewer.canOperate || !message) return;
           try {
             if (message.type === "takeControl") {
               const taking = tab.control.take(viewer.id);
@@ -4193,8 +4328,10 @@ const make = Effect.gen(function* () {
                   }),
                 );
               } else {
-                const copyRead = await tab.control.human(viewer.id, () =>
-                  dispatchViewerInput(tab, session, viewer, message),
+                const copyRead = await tab.control.human(viewer.id, async () =>
+                  refusesPress(message, aimedAt)
+                    ? undefined
+                    : dispatchViewerInput(tab, session, viewer, message),
                 );
                 await copyRead?.();
               }
@@ -4202,7 +4339,8 @@ const make = Effect.gen(function* () {
           } catch {
             broadcastControl(tab);
           }
-        }),
+        });
+      },
     } satisfies ServerBrowserViewer;
   });
 

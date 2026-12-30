@@ -22,6 +22,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -476,6 +477,37 @@ it.effect("sql: the resuming message time counts MCP sends and ignores agent not
       DateTime.formatIso(shellThread!.latestUserAuthoredMessageAt!),
       DateTime.formatIso(written),
     );
+  }).pipe(Effect.provide(layerSql)),
+);
+
+it.effect("sql: the resuming and authored message times skip agent notices through an index", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = yield* createThread("resuming-plan");
+    yield* createRun(threadId);
+    const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+    yield* Effect.all([store.getSettlementCandidates(threadId), store.getShellSnapshot()]).pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) => {
+        statements.push(statement.compile());
+        return Effect.succeed(statement);
+      }),
+    );
+    for (const column of ["latest_resuming_message_at", "latest_user_authored_message_at"]) {
+      const found = statements.find(([query]) => query.includes(`AS ${column}`));
+      assert.isDefined(found, column);
+      const plan = (yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${found[0]}`,
+        found[1],
+      ))
+        .map((row) => row.detail)
+        .join("\n");
+      assert.include(
+        plan,
+        "SEARCH message USING INDEX orchestration_v2_projection_messages_resuming_idx (thread_id=?",
+        column,
+      );
+    }
   }).pipe(Effect.provide(layerSql)),
 );
 

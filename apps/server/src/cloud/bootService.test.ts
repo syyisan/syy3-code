@@ -1294,6 +1294,48 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
     }),
   );
 
+  posixOnly("leaves the installed service running when selection is already pending", () =>
+    Effect.gen(function* () {
+      const { service, fs, statePath, commands } = yield* makeHarness();
+      yield* service.install();
+      yield* fs.writeFileString(
+        statePath,
+        JSON.stringify({
+          protocol: SERVICE_LAUNCHER_PROTOCOL,
+          activeVersion: "1.2.3",
+          update: {
+            id: "late-update",
+            fromVersion: "1.2.3",
+            targetVersion: "1.2.4",
+            dbPath: "/tmp/state.sqlite",
+            status: "pending",
+          },
+        }),
+      );
+      commands.length = 0;
+
+      expect(yield* service.install().pipe(Effect.flip)).toMatchObject({
+        _tag: "BootServiceUpdatePendingError",
+      });
+      expect(commands).not.toContain("systemctl --user stop syy3code.service");
+      expect(commands).not.toContain("systemctl --user restart syy3code.service");
+    }),
+  );
+
+  posixOnly("recovers the running service if stopping it reports a failure", () =>
+    Effect.gen(function* () {
+      const { service, control } = yield* makeHarness();
+      yield* service.install();
+      control.failCommand = "systemctl --user stop syy3code.service";
+
+      expect(yield* service.install().pipe(Effect.flip)).toMatchObject({
+        _tag: "BootServiceCommandError",
+        step: "stopping the installed service",
+      });
+      expect(control.active).toBe(true);
+    }),
+  );
+
   // regression: #5302 prevent accidental service downgrades
   posixOnly("allows an explicit downgrade", () =>
     Effect.gen(function* () {
@@ -1852,11 +1894,12 @@ process.disconnect();
     }),
   );
 
-  posixOnly("restarts without overwriting a pending remote update", () =>
+  posixOnly("restarts without overwriting a remote update that becomes pending during stop", () =>
     Effect.gen(function* () {
-      const { service, fs, statePath, commands } = yield* makeHarness();
+      const { service, fs, statePath, commands, control } = yield* makeHarness();
       yield* service.install();
-      const pendingState = JSON.stringify({
+      const installedState = yield* fs.readFileString(statePath);
+      control.stateAfterStop = JSON.stringify({
         protocol: SERVICE_LAUNCHER_PROTOCOL - 1,
         activeVersion: "1.2.3",
         update: {
@@ -1866,8 +1909,8 @@ process.disconnect();
           status: "pending",
         },
       });
-      yield* fs.writeFileString(statePath, pendingState);
       for (const allowDowngrade of [false, true]) {
+        yield* fs.writeFileString(statePath, installedState);
         commands.length = 0;
 
         expect((yield* service.install({ allowDowngrade }).pipe(Effect.flip))._tag).toBe(

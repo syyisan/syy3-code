@@ -4230,11 +4230,12 @@ describe("v2 run and attempt history", () => {
     // The turn runs until its stop lands; a background command that finished later adds nothing.
     [false, "completed", 9, "You stopped after 5s"],
     // A restart cancels the command without a stop event.
-    [false, "cancelled", 7, "Worked for 7s"],
+    [false, "cancelled", 7.6, "Worked for 7s"],
   ] as const)(
     "folds a stopped turn once a newer turn has run after it (stop requested first: %s, last work %s)",
     (requestedFirst, lastWorkStatus, lastWorkEnd, expectedLabel) => {
-      const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+      const time = (second: number) =>
+        new Date(Date.UTC(2026, 0, 1) + second * 1_000).toISOString();
       const work = (id: string, runId: string, second: number, endedSecond?: number) => ({
         id,
         kind: "work" as const,

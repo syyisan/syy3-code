@@ -175,10 +175,14 @@ export const make = Effect.gen(function* () {
       : ("not-covered" as const);
   });
 
-  const reach: GitHubAppAccess["Service"]["reach"] = (host, repository) =>
-    coverageFor(host, repository).pipe(
-      Effect.map((answer) => (answer === "unknown" ? "covered" : answer)),
-    );
+  const reach: GitHubAppAccess["Service"]["reach"] = Effect.fnUntraced(
+    function* (host, repository) {
+      // A repository with an account of its own never uses the app, so there is nothing to install.
+      if ((yield* api.credentialScope(host, repository)) !== "") return "signed-out";
+      const answer = yield* coverageFor(host, repository);
+      return answer === "unknown" ? "covered" : answer;
+    },
+  );
 
   const viewer: GitHubAppAccess["Service"]["viewer"] = Effect.fn("GitHubAppAccess.viewer")(
     function* (rawHost) {
@@ -204,10 +208,12 @@ export const make = Effect.gen(function* () {
     "GitHubAppAccess.credentialFor",
   )(function* (host, repository) {
     // Pinned work cannot be handed on, so only confirmed app access keeps the app credential.
-    if ((yield* coverageFor(host, repository)) === "covered") return yield* api.credential(host);
+    if ((yield* coverageFor(host, repository)) === "covered") {
+      return yield* api.credential(host, { repository });
+    }
     return yield* api
-      .credential(host, { personal: true })
-      .pipe(Effect.catch(() => api.credential(host)));
+      .credential(host, { personal: true, repository })
+      .pipe(Effect.catch(() => api.credential(host, { repository })));
   });
 
   return GitHubAppAccess.of({ reach, viewer, credentialFor });

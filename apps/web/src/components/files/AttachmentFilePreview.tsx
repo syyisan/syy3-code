@@ -145,6 +145,7 @@ export function AttachmentFilePreview(props: {
    * host keeps this preview hidden.
    */
   actionsTarget?: HTMLElement | null | undefined;
+  hideSave?: boolean | undefined;
 }) {
   const embedded = props.actionsTarget !== undefined;
   const kind = filePreviewKind(props);
@@ -617,7 +618,7 @@ export function AttachmentFilePreview(props: {
           {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
         </FileSurfaceAction>
       ) : null}
-      {url ? (
+      {url && !props.hideSave ? (
         <FileSurfaceAction
           label={saving ? gt("Preparing file…") : gt("Save file")}
           disabled={saving}

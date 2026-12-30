@@ -1769,8 +1769,8 @@
   "2d707aa220f213ec": "{attempt, plural, one {Nutzungslimit nach {progress} Versuchen erreicht} other {Nutzungslimit nach {progress} Versuchen erreicht}}",
   "7988500254403038": "{attempt, plural, one {Anbieterfehler nach {progress} Versuchen} other {Anbieterfehler nach {progress} Versuchen}}",
   "ed8b45cc0303e955": "Wiederholung beim Anbieter gestoppt ({progress})",
-  "1578f868b0020f5f": "Neuer Versuch in {delay} ms.",
-  "4c9a0b64f128da3a": "Neuer Versuch in {delay} s.",
+  "5db2656f7bd928fe": "Wartet {delay} ms vor dem nächsten Versuch.",
+  "66d80f2a0e82a2df": "Wartet {delay} s vor dem nächsten Versuch.",
   "5de030e595796117": "Thread erstellt",
   "c392becd445ecdba": "Denkt nach",
   "c01f9d3f3624c903": "Befehl",
@@ -6219,6 +6219,7 @@
   "d01b4e0c6eb73eed": "Dateien aktualisieren",
   "67e51fb7f3d0c0c0": "Dateien durchsuchen",
   "d454bfdeea6f1129": "Vorschau öffnen",
+  "d26ed962ad96bf84": "{count, plural, one {{count} Datei herunterladen} other {{count} Dateien herunterladen}}",
   "cd70aabc7dad56a8": "Erwähnung kopieren",
   "3c3e2a86f7fb439d": "Erwähnung konnte nicht kopiert werden",
   "b3a779a7cf9fccab": "Öffne einen Chat für dieses Projekt und versuche es erneut.",
@@ -6242,6 +6243,7 @@
   "37cbd2ecc659a007": "Datei",
   "b5188f172f59ca79": "Diese Verbindung kann keine Host-Dateien lesen.",
   "c3c5d36466ad2191": "Datei im Vorschaubrowser öffnen",
+  "7977a8783ca92d4c": "{count, plural, one {{count} Datei speichern} other {{count} Dateien speichern}}",
   "97fedb7c865fd062": "Datei-Explorer ausblenden",
   "c0eb8ecc00293d2d": "Datei-Explorer anzeigen",
   "fe8fa0a7343cb0fa": "{count, plural, one {Vorschau auf das erste 1 MB einer {formatted} Byte großen Datei beschränkt.} other {Vorschau auf das erste 1 MB einer {formatted} Byte großen Datei beschränkt.}}",
@@ -6752,6 +6754,7 @@
   "84f7c359e5f050b1": "Die Datei konnte nicht abgerufen werden (HTTP {status}).",
   "5f58193bbba499d4": "Die Datei konnte nicht abgerufen werden. Prüfe die Verbindung und versuche es erneut.",
   "a17524e4dbec1aed": "Datei kopiert",
+  "3a4181f515528bac": "{count, plural, one {{count} Datei wird heruntergeladen…} other {{count} Dateien werden heruntergeladen…}}",
   "8fd1c8cc9fcf582e": "Die Datei konnte nicht abgerufen werden. Der Host blockiert möglicherweise den Browserzugriff (CORS), oder die Verbindung ist nicht verfügbar.",
   "06d04df53da3c045": "Dieser Link hat eine Webseite statt eines Mediums zurückgegeben. Öffne die ursprüngliche URL.",
   "e7d81b9759fbb863": "Die Datei konnte nicht auf diesem Computer gespeichert werden. Prüfe den freien Speicherplatz.",
@@ -7463,6 +7466,7 @@
   "25fa8592a887a29b": "{term, select, mr {Der Merge-Request-Checkout-Befehl konnte nicht in die Zwischenablage kopiert werden.} cr {Der Änderungsanfrage-Checkout-Befehl konnte nicht in die Zwischenablage kopiert werden.} other {Der Pull-Request-Checkout-Befehl konnte nicht in die Zwischenablage kopiert werden.}}",
   "ff49cda2006d155a": "Zugehörigkeit zum Stack konnte nicht geprüft werden",
   "be49947d8fca9505": "Zugehörigkeit zum Stack wird geprüft…",
+  "36525692ac54f77c": "Löse alle Diskussionen vor dem Mergen",
   "a2e58d83bc5daf36": "Auto-Merge",
   "6a2b21500ebf1305": "{term, select, mr {Merge-Request-Bereich einklappen} cr {Änderungsanfrage-Bereich einklappen} other {Pull-Request-Bereich einklappen}}",
   "9f07c0e2e791c6b0": "{count, plural, one {{formatted} geänderte Datei} other {{formatted} geänderte Dateien}}",
@@ -9716,7 +9720,7 @@
   "13e86eb5d8287a71": "Nach einer Claude- oder Codex-Runde eine vorhergesagte nächste Nachricht im leeren Eingabefeld anzeigen. Tab übernimmt sie. Jede ist eine zusätzliche gecachte Anfrage in deinem Tarif. Erfordert Codex 0.165+. Claude-Threads werden nach einem Neustart aktualisiert.",
   "d4b2a2ec812aafb0": "Nächsten Prompt vorschlagen",
   "298c7150a7621c80": "Simlock-Geräte-Hosts",
-  "aaad7c3cd99e2184": "Auf einem Mac neue Worktrees aus einem im Datenordner zwischengespeicherten Checkout klonen, statt jede Datei zu schreiben. Verwendet den normalen Git-Checkout, wenn das nicht geht. Beim Ausschalten wird der Cache gelöscht.",
+  "b9d45dd6085f0569": "Bereitet unter Windows und Linux den Worktree eines neuen Threads vor, während du tippst. Wenn du nicht sendest, wird er nach fünf Minuten gelöscht. Auf einem Mac werden neue Worktrees aus einem zwischengespeicherten Checkout geklont, der beim Deaktivieren gelöscht wird.",
   "f9904f78d3003f58": "Schneller Worktree-Checkout",
   "12955cd20ffa8d31": [
     "Teile einen Thread mit einem Gast, der ihn live im Browser verfolgt und Nachrichten sendet, die du genehmigst. Erfordert Remote Connect: Melde dich an und verknüpfe diesen Rechner unter",
@@ -11717,6 +11721,7 @@
   "54b188d65247e42f": "Labs",
   "f41ea186c275b56e": "Info",
   "af4b7734da1d5ce7": "Spracheingabe",
+  "9ccae4cb1d9ce5a8": "Archiv",
   "4ec62c39ca3192bf": "Versionskontrolle & Issues",
   "f2bf529f85e05494": "Freigabe & Zugriff",
   "7cf24feddad00a5e": "Präferenzen",
@@ -11833,6 +11838,7 @@
   "32fb83554cfd85b4": "Transkriptionsmodelle",
   "27a24333bf51a1fe": "sprache spracheingabe stt herunterladen whisper parakeet canary moonshine genauigkeit geschwindigkeit benchmark sprachen",
   "5d6fa21b6ed066a0": "Transkriptions-Hardware und Entladen des Modells",
+  "56b256e3715d01ef": "Jetzt entladen",
   "f0b3e874fb5ae828": "sprache spracheingabe stt erweitert gpu cpu beschleunigung speicher entladen inaktiv",
   "293c586d85558297": "Streaming-Transkription",
   "848afef9f3d49f15": "sprache spracheingabe stt erweitert nativ live vorschau batch nach dem stoppen langsam verzögerung",
@@ -11879,6 +11885,7 @@
   "07f0bfc5be460f49": "Default side chat model",
   "1917751a6daa8585": "When closing the window",
   "7212752d4ed1be76": "minimize taskbar close button running work active turn workflow scheduled task",
+  "6fc9dfa5010916e3": "infobereich hintergrund ausblenden weiterlaufen agenten remote",
   "df36b033597a8ca0": "Delete one-time tasks after success",
   "d2d48ea548e45bb0": "automation scheduled once run at remove delete finished completed succeeded",
   "a8a6da6439b8333e": "generierte thread-titel versionskontrolle inhalt standard anbieter",
@@ -12677,6 +12684,8 @@
   "9ce087e5fa7c2c9e": "Ask",
   "34083729fc64217f": "Always close",
   "336b30a025b43d10": "Always minimize",
+  "ca797e3478050c7b": "Im Infobereich behalten",
+  "a023642d38cd4127": "Beim Schließen des Hauptfensters läuft {appName} immer im Infobereich weiter, sodass Agenten und Remoteverbindungen aktiv bleiben. Über das Symbol können Sie es öffnen oder beenden. Wenn Ihr Desktop keinen Infobereich hat, wird das Fenster stattdessen minimiert.",
   "16c77f8b490d2bbf": "Reset window close behavior to default",
   "15603742f62cc5cb": "Use this model when available. Otherwise, inherit the parent chat's model.",
   "152e324ed50eaad2": "Modelle von {environment} werden angezeigt.",
@@ -12685,6 +12694,7 @@
   "fd98d83e4153203f": "Delete a one-time task once its run finishes successfully. A run that fails, is interrupted, or is postponed keeps the task so you can check the result.",
   "98fae6cbc1c61710": "Reset delete one-time tasks after success to default",
   "532864d41d0080f7": "When work is running or a scheduled task is pending, choose what happens when you close the main window.",
+  "7263725d90c38e3d": "Benachrichtigungen einschalten",
   "e3fc97c936217577": "These settings are only available in the desktop app.",
   "c0fce4a3555c5c17": "Verbinden",
   "0d1eba54ff075d77": "Verwenden",
@@ -14807,5 +14817,47 @@
   "145a343680336790": "Could not send \"{reply}\"",
   "ce7d78e07d8c4785": "Suggested replies",
   "90e121a5c829d347": "Sending in {seconds}s",
-  "050b3ddfc248144b": "Dismiss suggested replies"
+  "050b3ddfc248144b": "Dismiss suggested replies",
+  "7e93979b8ae08e42": "Überschreibung für {name} entfernen",
+  "de81492d0ed87b4d": "{label}-Konto für {owner} auf {host}",
+  "3298555b9da2bb9e": "{label}-Konto für {repository} auf {host}",
+  "acd62b9f0eceeb0d": "{label}-Konto für {repository}",
+  "1637e0632f4a8e6e": "{label}-Konto · {environment}",
+  "d346daa1bd35bb57": "{label}-Konto",
+  "f2dec6ddcf3f80d1": "Das für {repository} gewählte Konto ist auf dem Server nicht angemeldet. Pull Requests und Issues dort können daher weder gelesen noch geändert werden. Wähle ein anderes Konto.",
+  "b6022babe526bacf": "Das Konto, mit dem diese App Pull Requests und Issues in {repository} liest und ändert. „Standard“ folgt der Einstellung für den Besitzer {owner} in den Einstellungen zur Versionskontrolle. Agenten, Terminals sowie Git-Push und -Pull sind nicht betroffen.",
+  "ee6b90e6f14ca6b5": [
+    "Standard (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
+  "affaa9baf4210546": "Standard",
+  "41326c544d3e9910": [
+    "Dieses Konto ist auf dem Server nicht angemeldet, daher kann ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " weder gelesen noch geändert werden. Wähle ein anderes Konto oder entferne die Überschreibung."
+  ],
+  "1c62629150f90c20": "Alle Repositorys dieses Besitzers",
+  "d474542c17ada902": "Überschreibung hinzufügen",
+  "8c55d525001ecbb6": "Repository-Besitzer",
+  "4e15e440ba9dc3f5": "Repositorys",
+  "a53fb5c2c4ea1862": "Standardkonto",
+  "db7510b9fd01d062": "Überschreibungen",
+  "46e22b36c46dcc3b": "Eine Überschreibung legt für einen Besitzer oder ein Repository fest, mit welchem Konto diese App Pull Requests und Issues liest und ändert. Dort wird nur dieses Konto verwendet, auch wenn ein Token gespeichert ist. Agenten, Terminals sowie Git-Push und -Pull sind nicht betroffen.",
+  "5aa7c9b16c032d0f": "Jedes Repository verwendet das Standardkonto.",
+  "188d016a1c464760": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ist auf dem Server gesetzt und ersetzt das Standardkonto, bis die Variable entfernt wird. Überschreibungen behalten ihr eigenes Konto."
+  ]
 }

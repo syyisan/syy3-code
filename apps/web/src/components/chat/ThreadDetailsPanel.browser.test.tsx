@@ -434,6 +434,38 @@ it("keeps a commit message being written when the card switches between popover 
   await expect.element(message).toHaveValue("half-written message");
 });
 
+it("drops a commit message once another folder was shown, every time", async () => {
+  using fixture = setup({
+    workspaceRoot: "/work/first",
+    folder: "/work/first",
+    repo: { currentBranch: "feature" },
+    workingTree: { insertions: 1, deletions: 0 },
+  });
+  useRightPanelStore.getState().setThreadPanelOpen(threadRef, "popover", true);
+  await using screen = await render(<Panel fixture={fixture} isGitRepo popover />);
+  const showFolder = async (folder: string) => {
+    state.workspaceRoot = folder;
+    state.folder = folder;
+    await screen.rerender(<Panel fixture={fixture} isGitRepo popover />);
+  };
+  const message = page.getByPlaceholder("Leave empty to auto-generate");
+  const openCommit = async () => {
+    await page.getByRole("button", { name: "Git action options" }).click();
+    await page.getByRole("menuitem", { name: "Commit", exact: true }).click();
+    await expect.element(message).toBeVisible();
+  };
+
+  await showFolder("/work/second");
+  await openCommit();
+  await message.fill("message for the second folder");
+  await showFolder("/work/third");
+  await expect.element(message).not.toBeInTheDocument();
+
+  await showFolder("/work/second");
+  await openCommit();
+  await expect.element(message).toHaveValue("");
+});
+
 it("closes the commit dialog with the card, and keeps its message", async () => {
   using fixture = setup({
     workspaceRoot: "/work/repo",

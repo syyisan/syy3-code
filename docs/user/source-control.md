@@ -55,6 +55,28 @@ If `gh` is signed in to several accounts or hosts, expand **GitHub** in the same
 the account each host uses or turn a host off. A saved token or `GH_TOKEN` takes precedence
 over that choice; a host turned off stays off either way.
 
+#### Use another GitHub account for some repositories
+
+When `gh` is signed in to more than one account on a host, you can choose the one used for an owner
+or a single repository, such as a work account for your company's repositories. In
+**Settings → Source control & issues → GitHub**, choose **Add override** and pick an owner or a
+repository of your projects, then its login. A project's own settings have the same choice for its
+repository. A repository's own override comes before its owner's; everything else uses the default
+account.
+
+An override covers the pull requests and issues syy3code reads and changes for you, including when an
+agent uses syy3code's own pull request and issue tools. It does not change which account is used by
+`git` and `gh` commands that agents or terminals run, or by cloning, pushing, and pulling. Set those
+up with Git and `gh` on the server as before.
+
+The chosen login is the only one used for those repositories, even when a token is saved or
+`GH_TOKEN` is set. If it is signed out, their pull requests and issues show an error until you sign
+in with `gh auth login` again or change the override; syy3code does not switch to another account.
+This needs GitHub CLI 2.40.0 or newer. Forks are separate repositories: a pull request's fork is
+read as the account chosen for the fork, or the default account.
+
+Older servers do not offer overrides. Update the server to use them.
+
 For GitHub Enterprise, sign in with `gh auth login --hostname YOUR_HOST`. syy3code treats a
 custom server name as GitHub once it has a credential for that host.
 

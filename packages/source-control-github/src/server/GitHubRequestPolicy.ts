@@ -6,6 +6,7 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -30,6 +31,21 @@ export const PinnedGitHubCredential = Context.Reference<{
   readonly credentialFingerprint: string;
   readonly source?: GitHubCredentials.GitHubCredentialSource;
 } | null>("@t3tools/source-control-github/server/GitHubRequestPolicy/PinnedGitHubCredential", {
+  defaultValue: () => null,
+});
+
+/**
+ * The repository the requests inside are about, set by `withRepositoryAccount` only for one with
+ * an account of its own. The result includes any credential failure for requests in that scope.
+ */
+export const GitHubCredentialRepository = Context.Reference<{
+  readonly host: string;
+  readonly repository: string;
+  readonly credential: Result.Result<
+    GitHubHeldCredential,
+    GitHubCredentials.GitHubCredentialUnavailableError
+  >;
+} | null>("@t3tools/source-control-github/server/GitHubRequestPolicy/GitHubCredentialRepository", {
   defaultValue: () => null,
 });
 
@@ -237,15 +253,31 @@ export class GitHubRequestPolicy extends Context.Service<
     /**
      * The credential requests to `host` use: a token saved in Settings, else the app sign-in,
      * else `GH_TOKEN` or `gh`. `personal` skips the app, for repositories it cannot reach.
+     * An account chosen in Settings for `repository` (`owner/name`, or an owner) comes before
+     * all of these, and nothing takes its place when it is unavailable.
      */
     readonly credential: (
       host: string,
-      options?: { readonly personal?: boolean },
+      options?: { readonly personal?: boolean; readonly repository?: string | null },
     ) => Effect.Effect<GitHubHeldCredential, GitHubApiError>;
     /** The app sign-in's own credential, whatever else outranks it; none when not signed in. */
     readonly appCredential: (
       host: string,
     ) => Effect.Effect<Option.Option<GitHubHeldCredential>, GitHubAppSignIn.GitHubAppSessionError>;
+    /**
+     * Runs `effect` as the account Settings choose for `repository`. A repository without one
+     * runs as the host's own account, also inside another repository's scope, so a chosen
+     * account only ever speaks for what it was chosen for. A pinned credential still wins.
+     */
+    readonly withRepositoryAccount: <A, E, R>(
+      input: { readonly host: string; readonly repository: string | null },
+      effect: Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E, R>;
+    /**
+     * Repositories with the same scope are read with one credential. Empty means the host's own
+     * account, as for every repository nothing was chosen for.
+     */
+    readonly credentialScope: (host: string, repository: string) => Effect.Effect<string>;
     /** Whether a background read would go out now, past both quota reserves and any pause. */
     readonly admitsRead: (host: string) => Effect.Effect<boolean>;
   }
@@ -289,8 +321,8 @@ export const make = Effect.gen(function* () {
   const limits = yield* SourceControlRateLimit.SourceControlRateLimit;
   const slots = yield* Semaphore.make(CONCURRENCY);
 
-  const personalCredential = (host: string) =>
-    credentials.get(host).pipe(
+  const personalCredential = (host: string, repository?: string, account?: string) =>
+    credentials.get(host, repository, account).pipe(
       Effect.map((held): ChosenCredential => ({
         token: held.token,
         fingerprint: held.fingerprint,
@@ -311,7 +343,11 @@ export const make = Effect.gen(function* () {
     });
   });
 
-  const choose = Effect.fn("GitHubRest.credential")(function* (host: string, personal: boolean) {
+  const choose = Effect.fn("GitHubRest.credential")(function* (
+    host: string,
+    personal: boolean,
+    explicitRepository?: string | null,
+  ) {
     const pinned = yield* PinnedGitHubCredential;
     if (pinned !== null) {
       if (pinned.host !== host) {
@@ -323,6 +359,20 @@ export const make = Effect.gen(function* () {
         ...(pinned.source === undefined ? {} : { source: pinned.source }),
         fromApp: false,
       } satisfies ChosenCredential;
+    }
+    const outer = yield* GitHubCredentialRepository;
+    if (
+      outer?.host === host &&
+      (explicitRepository == null ||
+        explicitRepository.toLowerCase() === outer.repository.toLowerCase())
+    ) {
+      const held = yield* Effect.fromResult(outer.credential);
+      return { ...held, fromApp: false } satisfies ChosenCredential;
+    }
+    if (explicitRepository) {
+      const account = yield* credentials.chosenAccount(host, explicitRepository);
+      if (Option.isSome(account))
+        return yield* personalCredential(host, explicitRepository, account.value);
     }
     const saved = yield* credentials.saved(host);
     if (Option.isSome(saved)) {
@@ -344,13 +394,53 @@ export const make = Effect.gen(function* () {
   });
 
   const credential: GitHubRequestPolicy["Service"]["credential"] = (host, options) =>
-    choose(normalizeHost(host), options?.personal === true).pipe(
+    choose(normalizeHost(host), options?.personal === true, options?.repository).pipe(
       Effect.map(({ token, fingerprint, source }) => ({
         token,
         fingerprint,
         ...(source === undefined ? {} : { source }),
       })),
     );
+
+  const credentialScope: GitHubRequestPolicy["Service"]["credentialScope"] = (host, repository) =>
+    credentials.chosenAccount(normalizeHost(host), repository).pipe(
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.succeed(""),
+          onSome: (account) =>
+            credentials
+              .get(normalizeHost(host), repository, account)
+              .pipe(Effect.map((held) => held.fingerprint)),
+        }),
+      ),
+      // Alone in its scope, so its failure is never another repository's.
+      Effect.orElseSucceed(() => `unavailable:${repository.trim().toLowerCase()}`),
+    );
+
+  // Runs around every repository read, so it adds no span of its own.
+  const withRepositoryAccount: GitHubRequestPolicy["Service"]["withRepositoryAccount"] =
+    Effect.fnUntraced(function* <A, E, R>(
+      input: { readonly host: string; readonly repository: string | null },
+      effect: Effect.Effect<A, E, R>,
+    ) {
+      const { repository } = input;
+      if (!repository || (yield* PinnedGitHubCredential) !== null) return yield* effect;
+      const host = normalizeHost(input.host);
+      const chosen = yield* Effect.result(credentials.chosenAccount(host, repository));
+      const credential = Result.isFailure(chosen)
+        ? Result.fail(chosen.failure)
+        : Option.isSome(chosen.success)
+          ? yield* Effect.result(personalCredential(host, repository, chosen.success.value))
+          : null;
+      if (credential === null) {
+        return (yield* GitHubCredentialRepository) === null
+          ? yield* effect
+          : yield* effect.pipe(Effect.provideService(GitHubCredentialRepository, null));
+      }
+      return yield* effect.pipe(
+        Effect.provideService(GitHubCredentialRepository, { host, repository, credential }),
+      );
+    });
 
   // Sends nothing, so it adds no span of its own.
   const admitsRead: GitHubRequestPolicy["Service"]["admitsRead"] = Effect.fnUntraced(
@@ -384,6 +474,12 @@ export const make = Effect.gen(function* () {
       "github.host": host,
       "github.operation": input.operation,
     });
+    const repository = yield* GitHubCredentialRepository;
+    const fetchOptions = yield* Effect.serviceOption(FetchHttpClient.RequestInit);
+    const requestOptions: RequestInit | undefined =
+      repository?.host === host
+        ? { ...Option.getOrUndefined(fetchOptions), redirect: "manual" }
+        : Option.getOrUndefined(fetchOptions);
     const scope = yield* SourceControlRateLimit.CredentialScope;
     const key = { provider: SourceControlProviderKind.make("github"), host };
 
@@ -458,9 +554,14 @@ export const make = Effect.gen(function* () {
               );
             // One deadline covers the headers and the body: a host that answers headers and then
             // stalls must not hold a shared slot for undici's own five-minute body timeout.
-            const answer = yield* send(
+            const response = send(
               { ...REQUEST_HEADERS, authorization: `Bearer ${Redacted.value(held.token)}` },
               held.source,
+            );
+            const answer = yield* (
+              requestOptions === undefined
+                ? response
+                : response.pipe(Effect.provideService(FetchHttpClient.RequestInit, requestOptions))
             ).pipe(
               Effect.timeoutOrElse({
                 duration: input.timeout ?? DEFAULT_TIMEOUT,
@@ -496,7 +597,14 @@ export const make = Effect.gen(function* () {
     }
   });
 
-  return GitHubRequestPolicy.of({ request, credential, appCredential, admitsRead });
+  return GitHubRequestPolicy.of({
+    request,
+    credential,
+    appCredential,
+    withRepositoryAccount,
+    credentialScope,
+    admitsRead,
+  });
 });
 
 export const layer = Layer.effect(GitHubRequestPolicy, make);

@@ -175,6 +175,35 @@ describe("VcsProcess.run", () => {
       VcsProcess.ceilingDirectoriesEnv({ GIT_CEILING_DIRECTORIES: "D:\\work" }, "C:\\t3", "win32"),
     ).toEqual({ GIT_CEILING_DIRECTORIES: "C:\\t3;D:\\work" });
   });
+  it.effect("runs glab without usage telemetry", () =>
+    Effect.gen(function* () {
+      const environments: Array<ProcessRunner.ProcessRunInput["env"]> = [];
+      const service = yield* VcsProcess.make.pipe(
+        Effect.provideService(
+          ProcessRunner.ProcessRunner,
+          ProcessRunner.ProcessRunner.of({
+            run: (input) =>
+              Effect.sync(() => {
+                environments.push(input.env);
+                return {
+                  stdout: "",
+                  stderr: "",
+                  code: ChildProcessSpawner.ExitCode(0),
+                  timedOut: false,
+                  stdoutTruncated: false,
+                  stderrTruncated: false,
+                  stdoutInvalidUtf8: false,
+                  stderrInvalidUtf8: false,
+                };
+              }),
+          }),
+        ),
+      );
+
+      yield* service.run({ ...baseInput, command: "glab", args: ["mr", "list"] });
+      expect(environments).toEqual([expect.objectContaining({ GLAB_SEND_TELEMETRY: "false" })]);
+    }),
+  );
 
   // Without LANG, macOS Git follows the system language, as in an app launched from Finder.
   it.effect("reads Git failures in English when Git would follow the system language", () =>

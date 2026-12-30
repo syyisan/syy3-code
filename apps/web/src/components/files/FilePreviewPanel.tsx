@@ -368,6 +368,7 @@ export function WorkspaceBrowserPreview(props: {
   readonly draft: boolean;
   readonly absolutePath: string;
   readonly workspaceRoot: string;
+  readonly hideSave?: boolean;
   readonly title: string;
   readonly workspaceMutationId: string | null;
 }) {
@@ -459,11 +460,13 @@ export function WorkspaceBrowserPreview(props: {
         pdf={pdf}
         threadRef={props.threadRef}
         pdfActions={
-          <WorkspacePdfSaveAction
-            environmentId={props.environmentId}
-            resource={resource}
-            name={props.title}
-          />
+          props.hideSave ? null : (
+            <WorkspacePdfSaveAction
+              environmentId={props.environmentId}
+              resource={resource}
+              name={props.title}
+            />
+          )
         }
       />
     </PreviewPositionKey>
@@ -630,6 +633,7 @@ function WorkspaceDocumentPreview(props: {
   readonly sourceOnly: boolean;
   readonly absolutePath: string;
   readonly workspaceRoot: string;
+  readonly hideSave?: boolean;
   readonly name: string;
   readonly workspaceMutationId: string | null;
   readonly refreshRevision: number;
@@ -689,6 +693,7 @@ function WorkspaceDocumentPreview(props: {
         props.absolutePath,
       ])}
       actionsTarget={props.actionsTarget}
+      hideSave={props.hideSave}
     />
   );
 }
@@ -1764,6 +1769,8 @@ export default function FilePreviewPanel({
   // Everything preview-related keys off previewPath; a folder has no preview.
   const previewPath = isFolder ? null : relativePath;
   const [explorerOpen, setExplorerOpen] = useState(() => !dialog && initialExplorerOpen());
+  const [selectedFiles, setSelectedFiles] = useState<readonly string[]>([]);
+  const [savingFiles, setSavingFiles] = useState<readonly string[] | null>(null);
   const [documentActionsSlot, setDocumentActionsSlot] = useState<HTMLElement | null>(null);
   const showExplorer = shouldShowFileExplorer({
     relativePath: previewPath,
@@ -1958,8 +1965,11 @@ export default function FilePreviewPanel({
   const downloadFile = useFileDownload(environmentId);
   // PDFs, large text, and binary or document files render their own Save button.
   const rendersOwnSave = isPdf || showsLargeText || rendersDocumentPreview;
-  const handleSave =
-    downloadFile && previewPath !== null && absolutePath !== null && !rendersOwnSave
+  const count = selectedFiles.length;
+  const savesSelection = downloadFile !== null && count > (previewPath === null ? 0 : 1);
+  const handleSave = savesSelection
+    ? () => downloadFile(cwd, selectedFiles)
+    : downloadFile && previewPath !== null && absolutePath !== null && !rendersOwnSave
       ? () => downloadFile(cwd, absolutePath)
       : null;
   const fileLineReveal = useFileLineReveal(relativePath, revealLine, revealRequestId);
@@ -2167,6 +2177,7 @@ export default function FilePreviewPanel({
               draftCwd={draft ? cwd : null}
               name={relativePath}
               copyContents={copyLargeText}
+              hideSave={savesSelection}
             />
           ) : null}
           {canOpenInBrowser ? (
@@ -2178,7 +2189,21 @@ export default function FilePreviewPanel({
             </FileSurfaceAction>
           ) : null}
           {handleSave ? (
-            <FileSurfaceAction label={gt("Save file")} onPress={handleSave}>
+            <FileSurfaceAction
+              label={
+                savesSelection
+                  ? gt("Save {count, plural, one {{count} file} other {{count} files}}", { count })
+                  : gt("Save file")
+              }
+              disabled={savesSelection && savingFiles === selectedFiles}
+              focusableWhenDisabled
+              onPress={() => {
+                setSavingFiles(selectedFiles);
+                void handleSave().finally(() =>
+                  setSavingFiles((files) => (files === selectedFiles ? null : files)),
+                );
+              }}
+            >
               <DownloadIcon className="size-3.5" />
             </FileSurfaceAction>
           ) : null}
@@ -2287,6 +2312,7 @@ export default function FilePreviewPanel({
                     refreshRevision={revision.refreshRevision}
                     // A kept document that is hidden must not add its actions to the header.
                     actionsTarget={!showsHeader ? undefined : shown ? documentActionsSlot : null}
+                    hideSave={savesSelection}
                   />
                 )}
               </KeptWorkspaceDocument>
@@ -2361,6 +2387,7 @@ export default function FilePreviewPanel({
               workspaceRoot={cwd}
               title={relativePath}
               workspaceMutationId={withRefreshRevision(workspaceMutationId, fileRefreshRevision)}
+              hideSave={savesSelection}
             />
           ) : relativePath && absolutePath && showsLargeText ? (
             <WorkspaceLargeTextPreview
@@ -2399,6 +2426,7 @@ export default function FilePreviewPanel({
               workspaceMutationId={workspaceMutationId}
               refreshRevision={fileRefreshRevision}
               actionsTarget={showsHeader ? documentActionsSlot : undefined}
+              hideSave={savesSelection}
             />
           ) : relativePath && file.error && file.data === null ? (
             <div
@@ -2511,6 +2539,7 @@ export default function FilePreviewPanel({
               }}
             >
               <FileBrowserPanel
+                onSelectedFilesChange={setSelectedFiles}
                 key={`${environmentId}:${hostFolderPath ?? cwd}`}
                 environmentId={environmentId}
                 cwd={hostFolderPath ?? cwd}
@@ -2574,6 +2603,7 @@ function LargeFileActions(props: {
   absolutePath: string;
   draftCwd: string | null;
   name: string;
+  hideSave: boolean;
   copyContents: RefObject<(() => Promise<string>) | null>;
 }) {
   const gt = useGT();
@@ -2616,29 +2646,31 @@ function LargeFileActions(props: {
       >
         {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
       </FileSurfaceAction>
-      <FileSurfaceAction
-        label={saving ? gt("Preparing file…") : gt("Save file")}
-        disabled={saving}
-        onPress={() => {
-          setSaving(true);
-          void (async () => {
-            const url = await refreshAssetUrl();
-            if (!url) throw new Error(gt("Reconnect to the environment and try again."));
-            const response = await fetch(url);
-            if (!response.ok) throw new Error(gt("The file could not be loaded. Try again."));
-            const downloadUrl = URL.createObjectURL(await response.blob());
-            setTimeout(() => URL.revokeObjectURL(downloadUrl), 30_000);
-            const anchor = document.createElement("a");
-            anchor.href = downloadUrl;
-            anchor.download = props.name.split(/[\\/]/).at(-1) || props.name;
-            anchor.click();
-          })()
-            .catch(showError)
-            .finally(() => setSaving(false));
-        }}
-      >
-        <DownloadIcon className="size-3.5" />
-      </FileSurfaceAction>
+      {props.hideSave ? null : (
+        <FileSurfaceAction
+          label={saving ? gt("Preparing file…") : gt("Save file")}
+          disabled={saving}
+          onPress={() => {
+            setSaving(true);
+            void (async () => {
+              const url = await refreshAssetUrl();
+              if (!url) throw new Error(gt("Reconnect to the environment and try again."));
+              const response = await fetch(url);
+              if (!response.ok) throw new Error(gt("The file could not be loaded. Try again."));
+              const downloadUrl = URL.createObjectURL(await response.blob());
+              setTimeout(() => URL.revokeObjectURL(downloadUrl), 30_000);
+              const anchor = document.createElement("a");
+              anchor.href = downloadUrl;
+              anchor.download = props.name.split(/[\\/]/).at(-1) || props.name;
+              anchor.click();
+            })()
+              .catch(showError)
+              .finally(() => setSaving(false));
+          }}
+        >
+          <DownloadIcon className="size-3.5" />
+        </FileSurfaceAction>
+      )}
     </>
   );
 }

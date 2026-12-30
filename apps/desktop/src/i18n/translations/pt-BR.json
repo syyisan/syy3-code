@@ -191,5 +191,6 @@
   "4cb6a712bff71cc3": "O HTTP sem criptografia pode expor seu código e o tráfego de recarregamento a quente. Use HTTPS ou Tailscale em redes compartilhadas.",
   "c7fb9448962e20a7": "Compare esta impressão digital com a exibida no terminal do servidor. Só continue se forem iguais e você confiar na rede.",
   "75ba3051b3b4bf9d": "A identidade do servidor da interface mudou",
-  "cb8318f552ac7399": "Confiar neste servidor de interface?"
+  "cb8318f552ac7399": "Confiar neste servidor de interface?",
+  "7fba2829db0e6b71": "Abrir {appName}"
 }

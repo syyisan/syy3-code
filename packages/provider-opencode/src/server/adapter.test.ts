@@ -293,8 +293,10 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
     resume = false,
     turnKey = suffix,
     continuation?: { model?: string },
+    appContext?: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"],
   ) =>
     runtime.startTurn({
+      ...(appContext === undefined ? {} : { appContext }),
       appThread: {
         id: threadId,
         projectId: ProjectId.make(`project-opencode-${suffix}`),
@@ -3653,6 +3655,18 @@ describe("OpenCodeAdapterV2", () => {
             ),
             "the foreground prompt retains its own output",
           );
+          // Fork and rollback cut before the wake, whose output this turn shows.
+          const foreground = Array.from(events).findLast(
+            (event) =>
+              event.type === "provider_turn.updated" &&
+              event.providerTurn.id === terminal?.providerTurnId,
+          );
+          assert.equal(
+            foreground?.type === "provider_turn.updated"
+              ? foreground.providerTurn.nativeTurnRef?.nativeId
+              : undefined,
+            "msg_background_result",
+          );
         } else {
           yield* push(user("msg_background_result"));
           yield* push(status("idle"));
@@ -5181,10 +5195,18 @@ describe("OpenCodeAdapterV2", () => {
     }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
   );
 
-  it.effect("steers with the turn's agent, reasoning variant and system instructions", () =>
+  it.effect("steers with the turn's agent, variant, system instructions and unseen app notes", () =>
     Effect.gen(function* () {
       const nativeEvents = asyncEventStream();
-      const promptInputs: Array<{ agent?: string; variant?: string; system?: string }> = [];
+      interface PromptInput {
+        agent?: string;
+        variant?: string;
+        system?: string;
+        parts?: ReadonlyArray<{ text?: string }>;
+      }
+      const promptInputs: Array<PromptInput> = [];
+      const blue = { key: "mcp_app_item-1", text: "The user picked BLUE" };
+      const red = { key: "mcp_app_item-2", text: "The user picked RED" };
       const harness = yield* makeOpenCodeRuntimeHarness(
         "steer-agent",
         "root",
@@ -5194,7 +5216,7 @@ describe("OpenCodeAdapterV2", () => {
             create: async () => ({ data: { id: "root", time: { created: 1, updated: 1 } } }),
             get: async () => ({ data: { id: "root", time: { created: 1, updated: 1 } } }),
             messages: async () => ({ data: [] }),
-            promptAsync: async (input: { agent?: string; variant?: string; system?: string }) => {
+            promptAsync: async (input: PromptInput) => {
               promptInputs.push(input);
               return { data: true };
             },
@@ -5205,7 +5227,9 @@ describe("OpenCodeAdapterV2", () => {
         {},
         { options: [{ id: "variant", value: "high" }], interactionMode: "plan" },
       );
-      yield* harness.startTurn();
+      yield* harness.startTurn(undefined, undefined, undefined, undefined, undefined, undefined, [
+        blue,
+      ]);
       const turn = yield* harness.awaitLatestTurn();
       yield* harness.runtime.steerTurn({
         threadId: harness.threadId,
@@ -5219,9 +5243,20 @@ describe("OpenCodeAdapterV2", () => {
           createdBy: "user",
           creationSource: "web",
         },
+        appContext: [blue, red],
       });
 
       const [start, steer] = promptInputs;
+      assert.deepEqual(
+        promptInputs.map((prompt) => prompt.parts?.map((part) => part.text)),
+        [
+          ["<external_mcp_app_item-1>The user picked BLUE</external_mcp_app_item-1>", "hello"],
+          [
+            "<external_mcp_app_item-2>The user picked RED</external_mcp_app_item-2>",
+            "also cover the README",
+          ],
+        ],
+      );
       assert.equal(start?.agent, "plan");
       assert.equal(start?.variant, "high");
       assert.include(start?.system ?? "", "OpenCode");
