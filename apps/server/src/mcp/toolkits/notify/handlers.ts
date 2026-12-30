@@ -24,7 +24,7 @@ const STATUS = {
 } as const satisfies Record<WebhookNotifications.WebhookNotifyOutcome, keyof typeof NOTES>;
 
 export const layer = McpToolAccess.toLayer(NotifyToolkit, {
-  notify_user: McpToolAccess.actsAsCaller(({ title, message, level }) =>
+  syy3_notify_user: McpToolAccess.actsAsCaller(({ title, message, level }) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const notifications = yield* WebhookNotifications.WebhookNotifications;

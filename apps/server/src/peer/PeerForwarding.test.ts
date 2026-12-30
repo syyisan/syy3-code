@@ -46,8 +46,10 @@ import * as RemoteDelegation from "./RemoteDelegation.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import { UsageToolkit } from "../mcp/toolkits/usage/tools.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
+import * as PeerMcpClient from "./PeerMcpClient.ts";
 import * as PeerLinkRequests from "./PeerLinkRequests.ts";
 import * as ThreadImportService from "../orchestration-v2/ThreadImportService.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
@@ -968,4 +970,40 @@ it.effect("retries a newest-page read without its cursor when the peer refuses t
     expect(page).toBe("forward page");
     expect(sent).toEqual([newest, params]);
   }),
+);
+
+it.effect("calls a renamed tool by the name an older linked environment also knows", () =>
+  Effect.gen(function* () {
+    const called: Array<string> = [];
+    const context = yield* Layer.build(
+      PeerForwarding.layer.pipe(
+        Layer.provide(
+          Layer.mock(PeerMcpClient.PeerMcpClient)({
+            call: (input) =>
+              Effect.sync(() => {
+                called.push(input.tool);
+                return { providers: [] } as never;
+              }),
+          }),
+        ),
+        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({ enabled: Effect.succeed(true) })),
+        Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
+        Layer.provide(NodeCrypto.layer),
+      ),
+    );
+    yield* Context.get(context, PeerForwarding.PeerForwarding).call(
+      {
+        environmentId: laptop.environmentId,
+        requestNamespace: "client:test",
+        thread: undefined,
+        client: { sessionId: "test", label: "Test", access: "read-only" },
+        capabilities: new Set(["orchestration" as const]),
+        issuedAt: 0,
+      },
+      UsageToolkit.tools.syy3_usage_read,
+      box.environmentId,
+      {},
+    );
+    expect(called).toEqual(["t3_usage_read"]);
+  }).pipe(Effect.scoped),
 );

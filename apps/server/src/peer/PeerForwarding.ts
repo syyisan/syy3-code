@@ -10,6 +10,7 @@ import {
   OrchestratorMcpThreadWaitResult,
   type PeerLinkError,
   RuntimeMode,
+  compatibleMcpToolName,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -202,7 +203,8 @@ const make = Effect.gen(function* () {
           };
     return yield* peers.call({
       environmentId,
-      tool: toolName,
+      // An older peer knows a renamed tool only by the name before.
+      tool: compatibleMcpToolName(toolName),
       questionCursor,
       arguments: args,
       limits,

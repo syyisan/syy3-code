@@ -45,6 +45,7 @@ import {
 } from "../../provider/codexUsageLimits.ts";
 import {
   codexMcpToolApprovalKey,
+  currentMcpToolName,
   CodexSettings,
   defaultInstanceIdForDriver,
   isOrchestrationV2WorkActive,
@@ -8341,7 +8342,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ? payload.elicitationId
                 : `mcp-elicitation:${payload.serverName}`;
             const described = describeMcpElicitation(payload);
-            const tool = persistableCodexMcpTool(payload);
+            const namedTool = persistableCodexMcpTool(payload);
+            const tool = namedTool === undefined ? undefined : currentMcpToolName(namedTool);
             const server = payload.serverName;
             // Only a choice the card shows may be saved: its scope is what the permission check reads.
             const offersAlways = described.options.some(

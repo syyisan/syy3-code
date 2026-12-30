@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   AuthSettingsWriteScope,
   codexMcpToolApprovalKey,
+  currentMcpToolName,
   type CodexMcpToolApproval,
   type EnvironmentId,
   type ProjectId,
@@ -55,18 +56,19 @@ export function RememberedToolApprovals({
         const provider =
           settings.providerInstances[approval.instanceId]?.displayName ??
           (approval.instanceId === "codex" ? "Codex" : approval.instanceId);
+        const tool = currentMcpToolName(approval.tool);
         const detail = `${project?.title ?? approval.projectId} · ${provider}`;
         return (
           <SettingsRow
             key={codexMcpToolApprovalKey(approval)}
-            title={approval.tool}
+            title={tool}
             description={detail}
             control={
               <Button
                 size="sm"
                 variant="outline"
                 disabled={!canWriteSettings}
-                aria-label={`${gt("Revoke approval for {tool}", { tool: approval.tool })} · ${detail}`}
+                aria-label={`${gt("Revoke approval for {tool}", { tool })} · ${detail}`}
                 onClick={() => revoke([approval])}
               >
                 <T>Revoke</T>

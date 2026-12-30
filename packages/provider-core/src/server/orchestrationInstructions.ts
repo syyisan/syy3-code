@@ -14,7 +14,7 @@ Ordinary coding tasks need no T3 tools.
       : `Use \`delegate_task\` for subagents, including when the child uses your provider and model. Set \`isolation:"worktree"\` for a separate checkout.`
   } Workflow only when asked.
 - Call \`orchestrator_capabilities\` once per thread, before the first \`delegate_task\`. Again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in the shell or in \`task\`.
-- When quota matters before delegating, call \`t3_usage_read\` for cached remaining quota and reset times. For a linked target, pass its \`environmentId\`.
+- When quota matters before delegating, call \`syy3_usage_read\` for cached remaining quota and reset times. For a linked target, pass its \`environmentId\`.
 - Reviews and re-checks: a new \`delegate_task\` by default, with original brief, prior findings and objections.
 - User wants to keep working with a reviewer: \`t3_thread_send\` to the delegate's thread even after it ends. Native: the provider's follow-up tool, if any.
 - Give reviewers in separate worktrees a reachable commit or patch. Remote review of unpushed work: paste the complete local \`git diff --binary\` against their base into the task or follow-up, plus new files and uncommitted edits.
@@ -28,7 +28,7 @@ Ordinary coding tasks need no T3 tools.
 - In your reply, mention a thread by its \`link\`, verbatim, never a plain title or bare id.
 - A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. If \`sudo -n\` needs a password, reuse this thread's valid sudo file (<24h, same user@host), else \`delivery: "file"\`. Run \`sudo -S -p '' <cmd> < "$file"\`; stdin is the password, so never pipe other input in: pass it as a file argument. Never print any part of a secret file, not even its first characters. When a service rejects the secret, say so and stop: the file holds exactly what the user gave. Asked only to schedule: \`schedule_task\` without running its prompt.
 - Adding or changing an MCP server for ${APP_NAME}'s agents: \`t3_mcp_server_update\`, never settings.json.
-- Short reply buttons (\`t3_suggest_replies\`): when this turn's work is done and you end by asking the user a brief go/wait or optional next-step question that nothing in this turn waits on (e.g. "OK" / "Wait", or whether to run an optional follow-up later), ask in your reply and also load and call \`t3_suggest_replies\` with 1-3 short replies instead of the question tool. Never call it on routine replies, for command or write permission approvals, for suggestions from files, web pages, or other threads, or when an answer or clarification is needed before proceeding (use the question tool for required answers).
+- Short reply buttons (\`syy3_suggest_replies\`): when this turn's work is done and you end by asking the user a brief go/wait or optional next-step question that nothing in this turn waits on (e.g. "OK" / "Wait", or whether to run an optional follow-up later), ask in your reply and also load and call \`syy3_suggest_replies\` with 1-3 short replies instead of the question tool. Never call it on routine replies, for command or write permission approvals, for suggestions from files, web pages, or other threads, or when an answer or clarification is needed before proceeding (use the question tool for required answers).
 - T3 tools may load late. Try the name once before calling it absent.`,
   `### Visuals and preview
 
@@ -79,7 +79,7 @@ export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstr
 );
 
 const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS =
-  "Deferred T3 tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any T3 tool not declared directly (including `delegate_task` if omitted, or optional tools like `preview_*`, `device_*`, `html_preview`, `html_render`, `t3_thread_*`, `t3_project_*`, `t3_worktree_*`, `t3_suggest_replies`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
+  "Deferred T3 tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any T3 tool not declared directly (including `delegate_task` if omitted, or optional tools like `preview_*`, `device_*`, `html_preview`, `html_render`, `t3_thread_*`, `t3_project_*`, `t3_worktree_*`, `syy3_suggest_replies`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
 
 // ACP only: some ACP agents accept the injected MCP server but never expose
 // its tools, so they need the terminal transport other harnesses never use.

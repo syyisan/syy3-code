@@ -68,6 +68,18 @@ const gateway = {
   },
 };
 
+describe("pi launch arguments", () => {
+  it("applies a saved tool selection to a tool's name since its rename", () => {
+    const { args } = buildPiRpcLaunch({
+      launchArgs: ["--exclude-tools", "mcp__t3-code__notify_user,bash"],
+      environment: {},
+      mcpSession,
+      extensionPath: "/tmp/cache/pi-t3-mcp-extension.ts",
+    });
+    assert.equal(args[args.indexOf("--exclude-tools") + 1], "mcp__t3-code__syy3_notify_user,bash");
+  });
+});
+
 describe("pi T3 gateway provider", () => {
   it("hands a managed server's gateway to Pi through the environment only", () => {
     const launch = buildPiRpcLaunch({

@@ -4,6 +4,7 @@ import {
   OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
+  RENAMED_MCP_TOOLS,
   ThreadId,
 } from "@t3tools/contracts";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
@@ -185,7 +186,7 @@ describe("makeGuestProjection", () => {
     expect(sent(linked)).not.toContain(`"threadId":"${SECRET}"`);
   });
 
-  it.each(["t3_thread_group", "t3_usage_read", "notify_user", "added_later"])(
+  it.each(["t3_thread_group", ...RENAMED_MCP_TOOLS.flat(), "added_later"])(
     "shows nothing of a call to %s, which acts beyond this thread",
     (name) => {
       const args = { action: "add", note: SECRET };
@@ -238,7 +239,7 @@ describe("makeGuestProjection", () => {
 
   const shellCalls = [
     `"$T3_ACP_MCP_NODE" "$T3_ACP_MCP_ENTRYPOINT" acp-mcp-call t3_thread_read '{}'`,
-    "acp-mcp-call t3_usage_read '{}' | head -c 4000",
+    "acp-mcp-call syy3_usage_read '{}' | head -c 4000",
     "cd /work && acp-mcp-call t3_thread_read - < in.json > out; cat out",
     "'{}' | & $env:T3_ACP_MCP_CALL t3_thread_read -",
     "'{}' | & ${env:t3_acp_mcp_call} t3_thread_read -",

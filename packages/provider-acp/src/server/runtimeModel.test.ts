@@ -2518,6 +2518,17 @@ describe("extractMcpToolCallIdentity", () => {
     });
   });
 
+  it.each(["syy3_notify_user", "notify_user"])("reads %s whole from serverId meta", (tool) => {
+    const toolCall = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "qwen-meta-renamed",
+      title: "unrelated display title",
+      status: "pending",
+      _meta: { toolName: `mcp__t3-code__${tool}`, serverId: "t3-code" },
+    });
+    expect(extractMcpToolCallIdentity(toolCall)).toEqual({ server: "t3-code", tool });
+  });
+
   it("recovers T3 identity from qwen serverId meta regardless of prefix format", () => {
     // qwen-code 0.21.12 serverId asserts MCP origin even when tool prefixes change.
     const toolCall = toolCallFromUpdate({

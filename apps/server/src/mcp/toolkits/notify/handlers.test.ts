@@ -44,8 +44,8 @@ it.effect("sends as the calling thread and tells the agent not to retry when swi
     );
     yield* Effect.gen(function* () {
       const toolkit = yield* NotifyToolkit;
-      const call = (params: Parameters<typeof toolkit.handle<"notify_user">>[1]) =>
-        toolkit.handle("notify_user", params).pipe(
+      const call = (params: Parameters<typeof toolkit.handle<"syy3_notify_user">>[1]) =>
+        toolkit.handle("syy3_notify_user", params).pipe(
           Stream.unwrap,
           Stream.runCollect,
           Effect.map((parts) => parts.at(-1)?.result),

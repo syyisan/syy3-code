@@ -11,7 +11,7 @@ import * as WebhookNotifications from "../../../notifications/WebhookNotificatio
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
-const NotifyUserTool = Tool.make("notify_user", {
+const NotifyUserTool = Tool.make("syy3_notify_user", {
   description: `Notify the user on their phone or another device through this environment's webhook. Only when they asked to be told ("ping me when…", "let me know when the deploy is done"), or an unattended or scheduled task finds something they must act on soon. Not for progress, ordinary replies, or to say your turn ended: ${APP_NAME} already sends turn, approval and question notices as the user chose. \`disabled\`, \`not_configured\` or \`rate_limited\`: don't retry; say so once.`,
   parameters: Schema.Struct({
     title: TrimmedNonEmptyString.check(Schema.isMaxLength(200)).annotate({

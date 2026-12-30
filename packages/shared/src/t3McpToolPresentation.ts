@@ -1,3 +1,5 @@
+import { currentMcpToolName, RENAMED_MCP_TOOLS } from "@t3tools/contracts";
+
 export type T3McpToolLogo = "t3-code";
 
 export interface T3McpToolPresentation {
@@ -372,7 +374,7 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   ),
   t3_workflow: tool(["Use", "Using", "Used", "workflow runs"], "thread-send"),
   t3_submit_output: tool(["Submit", "Submitting", "Submitted", "the result"], "thread-send"),
-  t3_suggest_replies: tool(["Suggest", "Suggesting", "Suggested", "replies"], "thread-send"),
+  syy3_suggest_replies: tool(["Suggest", "Suggesting", "Suggested", "replies"], "thread-send"),
   t3_queue_list: tool(["List", "Listing", "Listed", "queued messages"], "queue-list"),
   t3_queue_read: tool(["Read", "Reading", "Read", "a queued message"], "queue-read"),
   t3_queue_edit: tool(["Edit", "Editing", "Edited", "a queued message"], "queue-edit"),
@@ -467,11 +469,18 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   html_preview: tool(["Preview", "Previewing", "Previewed", "an HTML page"], "html-preview"),
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
-  notify_user: tool(["Send", "Sending", "Sent", "a notification"], "notify-user"),
-  t3_usage_read: tool(["Check", "Checking", "Checked", "provider usage"], "usage-read"),
+  syy3_notify_user: tool(["Send", "Sending", "Sent", "a notification"], "notify-user"),
+  syy3_usage_read: tool(["Check", "Checking", "Checked", "provider usage"], "usage-read"),
 };
 
-export const T3_MCP_TOOL_NAMES: ReadonlySet<string> = new Set(Object.keys(T3_MCP_TOOLS));
+/**
+ * Every name a call may give a T3 tool, for telling whether a call is T3's. The names before a
+ * rename come last, so a suffix search finds `syy3_notify_user` before `notify_user`.
+ */
+export const T3_MCP_TOOL_NAMES: ReadonlySet<string> = new Set([
+  ...Object.keys(T3_MCP_TOOLS),
+  ...RENAMED_MCP_TOOLS.map(([before]) => before),
+]);
 
 function normalizeT3McpToolLabel(value: string): string {
   return value.replace(/\s+(?:complete|completed)\s*$/i, "").trim();
@@ -484,13 +493,18 @@ const TOOL_NAME_CACHE_LIMIT = 10_000;
 const TOOL_NAME_CACHE_MAX_KEY_LENGTH = 256;
 
 function resolveT3McpToolName(value: string): string | null {
-  if (value.length > TOOL_NAME_CACHE_MAX_KEY_LENGTH) return parseT3McpToolName(value);
+  if (value.length > TOOL_NAME_CACHE_MAX_KEY_LENGTH) return parseCurrentT3McpToolName(value);
   const cached = toolNameCache.get(value);
   if (cached !== undefined) return cached;
-  const name = parseT3McpToolName(value);
+  const name = parseCurrentT3McpToolName(value);
   if (toolNameCache.size >= TOOL_NAME_CACHE_LIMIT) toolNameCache.clear();
   toolNameCache.set(value, name);
   return name;
+}
+
+function parseCurrentT3McpToolName(value: string): string | null {
+  const name = parseT3McpToolName(value);
+  return name === null ? null : currentMcpToolName(name);
 }
 
 // ACP tool prefixes vary; match loosely but require a known display-name entry.
@@ -516,11 +530,11 @@ function parseT3McpToolName(value: string): string | null {
 
   const prefixed = /^(?:mcp[-_]{1,2})?t3[-_ ]?code(?:__|[-_.:/ ])(?<tool>.+)$/i.exec(label);
   const candidate = prefixed?.groups?.tool ?? label;
-  if (Object.hasOwn(T3_MCP_TOOLS, candidate)) return candidate;
+  if (T3_MCP_TOOL_NAMES.has(candidate)) return candidate;
   // OpenCode 2 thread prefixes can contain underscores; choose the longest known tool-name suffix.
   if (!/^t3-code-/i.test(label)) return null;
   let longest: string | null = null;
-  for (const tool of Object.keys(T3_MCP_TOOLS)) {
+  for (const tool of T3_MCP_TOOL_NAMES) {
     if (label.endsWith(`_${tool}`) && tool.length > (longest?.length ?? 0)) longest = tool;
   }
   return longest;
@@ -535,7 +549,7 @@ export function isT3McpToolName(toolName: string | null | undefined): boolean {
   const label = normalizeT3McpToolLabel(toolName).replace(/^@/, "");
   return (
     resolveT3McpToolName(label) !== null ||
-    /^(?:(?:mcp[-_]{1,2})?t3[-_ ]?code(?:__|[-_.:/ ])|t3_)/i.test(label)
+    /^(?:(?:mcp[-_]{1,2})?t3[-_ ]?code(?:__|[-_.:/ ])|(?:t3|syy3)_)/i.test(label)
   );
 }
 

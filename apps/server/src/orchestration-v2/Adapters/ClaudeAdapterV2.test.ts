@@ -841,7 +841,7 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
     assert.isFalse(overrides.allowedTools?.includes(ClaudeAdapterV2.CLAUDE_T3_MCP_TOOL_WILDCARD));
   });
 
-  it("turns off Claude's PushNotification only when T3's notify_user is there", () => {
+  it("turns off Claude's PushNotification only when T3's syy3_notify_user is there", () => {
     const disallowedTools = (mcpSession: McpProviderSession.McpProviderSessionConfig | undefined) =>
       ClaudeAdapterV2.makeClaudeQueryOptions({
         modelSelection: CLAUDE_TEST_MODEL_SELECTION,
@@ -857,6 +857,24 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
       "PushNotification",
     ]);
     assert.deepEqual(disallowedTools(undefined), ["WebSearch"]);
+  });
+
+  it("applies a launch argument's tool rule to the tool's name since its rename", () => {
+    const { extraArgs } = ClaudeAdapterV2.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "native-renamed-rule",
+      resume: false,
+      cwd: "/workspace",
+      settings: {
+        ...AUTO_COMPACT_CLAUDE_SETTINGS,
+        launchArgs:
+          "--disallowedTools mcp__t3-code__notify_user,mcp__other__notify_user,mcp__t3-code__syy3_usage_read",
+      },
+    });
+    assert.strictEqual(
+      extraArgs?.disallowedTools,
+      "mcp__t3-code__syy3_notify_user,mcp__other__notify_user,mcp__t3-code__syy3_usage_read",
+    );
   });
 
   it("invalidates live-query reuse when MCP credentials rotate or tracked folders change", () => {

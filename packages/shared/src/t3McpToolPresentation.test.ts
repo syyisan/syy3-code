@@ -1,3 +1,4 @@
+import { RENAMED_MCP_TOOLS } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -5,6 +6,7 @@ import {
   isT3McpToolName,
   resolveT3McpSummaryAction,
   resolveT3McpToolDefinition,
+  resolveT3McpToolId,
   resolveT3McpToolPresentation,
 } from "./t3McpToolPresentation.ts";
 
@@ -42,13 +44,28 @@ describe("resolveT3McpToolPresentation", () => {
   });
 });
 
+describe("renamed tools", () => {
+  it.each(RENAMED_MCP_TOOLS)("resolves %s from an old thread as %s", (before, now) => {
+    for (const prefix of ["", "mcp__t3-code__", "t3-code.", "t3-code-thread_opencode2-adapter_"]) {
+      expect(resolveT3McpToolId(`${prefix}${before}`)).toBe(now);
+      expect(resolveT3McpToolId(`${prefix}${now}`)).toBe(now);
+      expect(resolveT3McpToolDefinition(`${prefix}${before}`)).toBe(
+        resolveT3McpToolDefinition(now),
+      );
+    }
+    expect(resolveT3McpToolId(`mcp__github__${before}`)).toBeNull();
+  });
+});
+
 describe("isT3McpToolName", () => {
-  it.each(["mcp__t3-code__added_later", "@t3-code/added_later", "@mcp__t3-code__link_issue"])(
-    "knows %s by its server",
-    (name) => {
-      expect(isT3McpToolName(name)).toBe(true);
-    },
-  );
+  it.each([
+    "mcp__t3-code__added_later",
+    "@t3-code/added_later",
+    "@mcp__t3-code__link_issue",
+    "syy3_added_later",
+  ])("knows %s by its server", (name) => {
+    expect(isT3McpToolName(name)).toBe(true);
+  });
 
   it.each(["@github/link_issue", "mcp__github__link_issue", "@t3", ""])(
     "leaves %j to its own server",

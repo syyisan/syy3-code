@@ -8,7 +8,7 @@ import { Tool, Toolkit } from "effect/ai";
 
 import * as ProviderUsageService from "../../../provider/ProviderUsageService.ts";
 
-const UsageReadTool = Tool.make("t3_usage_read", {
+const UsageReadTool = Tool.make("syy3_usage_read", {
   description: "Read cached provider quota remaining and reset times before delegating.",
   parameters: Schema.Struct({ environmentId: OrchestratorMcpEnvironmentTarget }),
   success: ProviderUsageReadResult,

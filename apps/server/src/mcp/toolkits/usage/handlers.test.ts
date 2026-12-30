@@ -62,7 +62,7 @@ const layer = McpHttpServer.layerUsageRegistration.pipe(
     Layer.mock(PeerForwarding.PeerForwarding)({
       call: (_scope, tool, environmentId, input) =>
         Effect.sync(() => {
-          expect(tool).toBe(UsageToolkit.tools.t3_usage_read);
+          expect(tool).toBe(UsageToolkit.tools.syy3_usage_read);
           expect(environmentId).toBe(remote);
           expect(input).toEqual({ environmentId: remote });
           return remoteResult as never;
@@ -74,7 +74,7 @@ const layer = McpHttpServer.layerUsageRegistration.pipe(
 it.effect("registers a read-only usage tool and routes calls to the selected environment", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
-    const own = yield* server.callTool({ name: "t3_usage_read", arguments: {} });
+    const own = yield* server.callTool({ name: "syy3_usage_read", arguments: {} });
     expect(own.isError).toBe(false);
     expect(own.structuredContent).toEqual({
       providers: [
@@ -92,7 +92,7 @@ it.effect("registers a read-only usage tool and routes calls to the selected env
     });
 
     const linked = yield* server.callTool({
-      name: "t3_usage_read",
+      name: "syy3_usage_read",
       arguments: { environmentId: remote },
     });
     expect(linked.isError).toBe(false);
