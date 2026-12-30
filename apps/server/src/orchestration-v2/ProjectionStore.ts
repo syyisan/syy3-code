@@ -3550,8 +3550,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 AND provider_turn_id IS excluded.provider_turn_id
               RETURNING node_id
             `;
-              if (written.length > 0) break;
-              yield* sql`${insert}
+              if (written.length === 0) {
+                yield* sql`${insert}
               DO UPDATE SET
                 thread_id = excluded.thread_id,
                 run_id = excluded.run_id,
@@ -3565,6 +3565,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 completed_at = excluded.completed_at,
                 payload_json = excluded.payload_json
             `;
+              }
               batch?.nodeReads.set(event.payload.id, payloadJson);
               break;
             }
