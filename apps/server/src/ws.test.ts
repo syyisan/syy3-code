@@ -691,22 +691,18 @@ it.effect("shell groups read distinct threads once and keep each event's own seq
           listActiveSubagentThreadIds: () => Effect.succeed([]),
           getShellSnapshot: (options?: { readonly threadIds?: ReadonlyArray<string> }) =>
             Effect.suspend(() => {
-              shellReads.push(options?.threadIds);
-              return batchFails
+              const ids = options?.threadIds ?? [];
+              shellReads.push(ids);
+              return batchFails && ids.length > 1
                 ? Effect.fail("batch failed")
                 : Effect.succeed({
                     schemaVersion: 1,
                     snapshotSequence: Number.MAX_SAFE_INTEGER,
-                    threads: [shell("thread:active")],
-                    archivedThreads: [shell("thread:archived", now)],
+                    threads: ids.includes("thread:active") ? [shell("thread:active")] : [],
+                    archivedThreads: ids.includes("thread:archived")
+                      ? [shell("thread:archived", now)]
+                      : [],
                   });
-            }),
-          getThreadShell: (threadId: string) =>
-            Effect.sync(() => {
-              shellReads.push([`scalar:${threadId}`]);
-              return threadId === "thread:missing"
-                ? null
-                : shell(threadId, threadId === "thread:archived" ? now : null);
             }),
         } as unknown as ThreadManagement.ThreadManagementService["Service"]),
         Effect.provideService(ProjectStore.ProjectStoreV2, {
@@ -756,16 +752,16 @@ it.effect("shell groups read distinct threads once and keep each event's own seq
     assert.deepEqual(yield* collectSummary(active), [
       ["thread.removed", missing, "thread:missing"],
     ]);
-    assert.deepEqual(shellReads, [["scalar:thread:missing"]]);
+    assert.deepEqual(shellReads, [["thread:missing"]]);
 
     shellReads.length = 0;
     batchFails = true;
     assert.deepEqual(yield* collectSummary(after), expectedGroup);
     assert.deepEqual(shellReads, [
       ["thread:archived", "thread:active", "thread:missing"],
-      ["scalar:thread:archived"],
-      ["scalar:thread:active"],
-      ["scalar:thread:missing"],
+      ["thread:archived"],
+      ["thread:active"],
+      ["thread:missing"],
     ]);
 
     // Past the event replay's cap, the published-event log replays one row per changed key.
@@ -846,7 +842,13 @@ it.effect("shell resume keeps a repeated unpin receipt from a later replay batch
       ),
       Effect.provideService(ThreadManagement.ThreadManagementService, {
         listActiveSubagentThreadIds: () => Effect.succeed([]),
-        getThreadShell: () => Effect.succeed(shell),
+        getShellSnapshot: () =>
+          Effect.succeed({
+            schemaVersion: 1,
+            snapshotSequence: 0,
+            threads: [shell],
+            archivedThreads: [],
+          }),
       } as unknown as ThreadManagement.ThreadManagementService["Service"]),
       Effect.provideService(ProjectStore.ProjectStoreV2, {
         listShells: () => Effect.succeed([]),
@@ -4180,6 +4182,143 @@ const seedAcpThread = Effect.fn(function* (
   yield* sink.write({ events });
   return threadId;
 });
+
+// Shell updates batch through `Stream.groupedWithin`, whose window needs real time to close.
+it.live.each(["runs", "messages", "threads", "provider_threads"] as const)(
+  "an unreadable row in %s leaves its thread listed and the other threads updating",
+  (table) =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
+      const sink = yield* EventSink.EventSinkV2;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const start = yield* applicationEvents.latestApplicationSequence;
+      const threadIds: Array<ThreadId> = [];
+      for (const name of ["first", "damaged", "last"]) {
+        const threadId = yield* seedAcpThread(name, {
+          imported: false,
+          ran: true,
+          nativeId: name,
+        });
+        threadIds.push(threadId);
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make(`${threadId}:message`),
+              type: "message.updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                createdBy: "user",
+                creationSource: "web",
+                id: MessageId.make(`${threadId}:prompt`),
+                threadId,
+                runId: RunId.make(`${threadId}:run`),
+                nodeId: null,
+                role: "user",
+                text: name,
+                attachments: [],
+                streaming: false,
+                createdAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+      }
+      const damaged = threadIds[1]!;
+      const { threads: before } = yield* projections.getShellSnapshot();
+      const target = sql(`orchestration_v2_projection_${table}`);
+      yield* sql`
+        UPDATE ${target}
+        SET payload_json = substr(payload_json, 1, length(payload_json) / 2)
+        WHERE thread_id = ${damaged}
+      `;
+      const readDamaged = sql`SELECT * FROM ${target} WHERE thread_id = ${damaged}`;
+      const damagedRows = yield* readDamaged;
+      assert.isAbove(damagedRows.length, 0);
+
+      const changes = yield* PubSub.unbounded<never>();
+      const subscribe = (input: Parameters<typeof subscribeOrchestrationV2Shell>[0]) =>
+        subscribeOrchestrationV2Shell({ ...input, requestCompletionMarker: true }).pipe(
+          Effect.flatMap((stream) =>
+            stream.pipe(
+              Stream.takeUntil((item) => item.kind === "synchronized"),
+              Stream.runCollect,
+            ),
+          ),
+          Effect.provideService(ThreadManagement.ThreadManagementService, {
+            listActiveSubagentThreadIds: projections.listActiveSubagentThreadIds,
+            listActiveShellIndex: projections.listActiveShellIndex,
+            readShellSnapshot: projections.readShellSnapshot,
+            getShellSnapshot: projections.getShellSnapshot,
+            getThreadShell: projections.getThreadShell,
+          } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+          Effect.provideService(ProjectStore.ProjectStoreV2, {
+            listShells: () => Effect.succeed([]),
+          } as unknown as ProjectStore.ProjectStoreV2["Service"]),
+          Effect.provideService(ProjectService.ProjectService, {
+            getShell: () => Effect.succeedNone,
+          } as unknown as ProjectService.ProjectService["Service"]),
+          Effect.provideService(ProjectEnrichment.ProjectEnrichmentService, {
+            subscribeChanges: PubSub.subscribe(changes),
+          } as unknown as ProjectEnrichment.ProjectEnrichmentService["Service"]),
+        );
+
+      for (const trimmed of [false, true]) {
+        const [first] = yield* subscribe({ omitIdleSubagents: trimmed, omitOlderSettled: trimmed });
+        assert.strictEqual(first?.kind, "snapshot");
+        if (first?.kind !== "snapshot") return;
+        const listed = new Map(first.snapshot.threads.map((thread) => [thread.id, thread]));
+        assert.sameMembers([...listed.keys()], threadIds);
+        for (const thread of before) {
+          if (thread.id !== damaged) assert.deepEqual(listed.get(thread.id), thread);
+        }
+        assert.strictEqual(
+          listed.get(damaged)?.title,
+          before.find((thread) => thread.id === damaged)?.title,
+        );
+      }
+
+      const updated = (afterSequence: number) =>
+        subscribe({ afterSequence }).pipe(
+          Effect.map((items) =>
+            items.flatMap((item) =>
+              item.kind === "thread.updated"
+                ? [item.thread.id]
+                : item.kind === "thread.removed"
+                  ? [`removed:${item.threadId}`]
+                  : [],
+            ),
+          ),
+        );
+      // All three threads share one read, then the damaged one is read alone.
+      assert.sameMembers([...new Set(yield* updated(start))], threadIds);
+      const beforeDetach = yield* applicationEvents.latestApplicationSequence;
+      yield* sql`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, actor_kind, payload_json, metadata_json, application_event_version
+        ) VALUES (
+          'unreadable:detached', 'thread', ${damaged}, 1000, 'provider-session.detached',
+          '2026-10-27T00:00:00.000Z', 'server',
+          '{"providerSessionId":"session:gone","detachedAt":"2026-10-27T00:00:00.000Z"}', '{}', 2
+        )
+      `;
+      assert.deepEqual(yield* updated(beforeDetach), [damaged]);
+      assert.deepEqual(yield* readDamaged, damagedRows);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        EventSink.layer.pipe(
+          Layer.provideMerge(acpStores),
+          Layer.provideMerge(OrchestrationEventStore.layer),
+          Layer.provideMerge(SqlitePersistence.layerMemory),
+        ),
+      ),
+    ),
+);
 
 it.effect("ACP session RPCs list a thread missing its history and repair it on import", () =>
   Effect.gen(function* () {
