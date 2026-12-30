@@ -37,6 +37,7 @@ import {
   ComposerPromptEditorTiptap,
 } from "../ComposerPromptEditorTiptap";
 import { ConfirmDialogHost } from "../ConfirmDialogHost";
+import { toastManager } from "../ui/toast";
 import { readComposerImageBytes } from "./composerAttachmentFiles";
 import { MAX_COMPRESSIBLE_SOURCE_BYTES } from "../../lib/imageCompression";
 import {
@@ -154,6 +155,7 @@ it.each(["available", "full", "duplicate"] as const)(
       <>
         <Harness
           input={{
+            isPasteAsTextShortcutTaken: () => false,
             activeThreadId: threadId,
             activePendingProgress: null,
             activePendingIsResponding: false,
@@ -241,6 +243,7 @@ it("gives the last attachment slot to a readable image after an empty one", asyn
   await using _screen = await render(
     <Harness
       input={{
+        isPasteAsTextShortcutTaken: () => false,
         activeThreadId: ThreadId.make("intake-empty-image-thread"),
         activePendingProgress: null,
         activePendingIsResponding: false,
@@ -348,6 +351,7 @@ it("adds a pasted image's chip after the text being composed beside it is commit
     );
   }
   const input = {
+    isPasteAsTextShortcutTaken: () => false,
     activeThreadId: ThreadId.make("thread"),
     activePendingProgress: null,
     activePendingIsResponding: false,
@@ -436,6 +440,7 @@ it("prepares a repeated paste without a tile, and still keeps a different image"
     return ids;
   };
   const input = {
+    isPasteAsTextShortcutTaken: () => false,
     activeThreadId: ThreadId.make("thread"),
     activePendingProgress: null,
     activePendingIsResponding: false,
@@ -500,6 +505,7 @@ it("keeps a file whose bytes differ from a held file with the same name, type an
   await using _screen = await render(
     <Harness
       input={{
+        isPasteAsTextShortcutTaken: () => false,
         activeThreadId: ThreadId.make("thread"),
         activePendingProgress: null,
         activePendingIsResponding: false,
@@ -561,6 +567,7 @@ it("keeps an edited copy of a file restored after reload without its bytes", asy
   await using _screen = await render(
     <Harness
       input={{
+        isPasteAsTextShortcutTaken: () => false,
         activeThreadId: ThreadId.make("thread"),
         activePendingProgress: null,
         activePendingIsResponding: false,
@@ -631,6 +638,7 @@ it.each(["thread", "session"] as const)(
     });
 
     const input = {
+      isPasteAsTextShortcutTaken: () => false,
       activeThreadId: threadId,
       activePendingProgress: null,
       activePendingIsResponding: false,
@@ -697,6 +705,7 @@ it("names folded pastes from the draft's current files", async () => {
   let rejectNext = false;
   const added: string[] = [];
   const input = {
+    isPasteAsTextShortcutTaken: () => false,
     activeThreadId: ThreadId.make("thread"),
     activePendingProgress: null,
     activePendingIsResponding: false,
@@ -772,6 +781,23 @@ it("names folded pastes from the draft's current files", async () => {
   );
   await act(async () => void editIntake.foldPastedText(largeText, false));
   expect(added).toEqual(["pasted-text-2.txt"]);
+
+  // The toast names the Paste as Text keys only while no other command has them.
+  const toast = vi.spyOn(toastManager, "add");
+  using _toast = { [Symbol.dispose]: () => toast.mockRestore() };
+  await act(async () => void editIntake.foldPastedText(largeText, false));
+  expect(toast.mock.lastCall![0].description).toContain("to keep a large paste inline");
+  let takenIntake!: Intake;
+  await using _takenScreen = await render(
+    <Harness
+      input={{ ...input, isPasteAsTextShortcutTaken: () => true }}
+      ready={(value) => {
+        takenIntake = value;
+      }}
+    />,
+  );
+  await act(async () => void takenIntake.foldPastedText(largeText, false));
+  expect(toast.mock.lastCall![0].description).not.toContain("to keep a large paste inline");
 });
 
 function oversizedFile(name: string, sizeBytes: number, type = "application/x-7z-compressed") {
@@ -805,6 +831,7 @@ it("falls back to local file paths when files exceed attachment limits", async (
     failedEntries: [],
   }));
   const input = {
+    isPasteAsTextShortcutTaken: () => false,
     activeThreadId: threadId,
     activePendingProgress: null,
     activePendingIsResponding: false,
@@ -941,6 +968,7 @@ it("adds a file past the usual cap by its path, and uploads it when the path can
   await using _screen = await render(
     <Harness
       input={{
+        isPasteAsTextShortcutTaken: () => false,
         activeThreadId: ThreadId.make("thread"),
         activePendingProgress: null,
         activePendingIsResponding: false,
@@ -1071,6 +1099,7 @@ it.each([
   await using _screen = await render(
     <Harness
       input={{
+        isPasteAsTextShortcutTaken: () => false,
         activeThreadId: ThreadId.make("thread"),
         activePendingProgress: null,
         activePendingIsResponding: false,
@@ -1148,6 +1177,7 @@ it("adds a pasted file whose held match was removed while a path fallback ran", 
   await using _screen = await render(
     <Harness
       input={{
+        isPasteAsTextShortcutTaken: () => false,
         activeThreadId: ThreadId.make("thread"),
         activePendingProgress: null,
         activePendingIsResponding: false,
@@ -1220,6 +1250,7 @@ it("returns focus to the composer editor after confirming removal of a reference
   function RemovalHarness() {
     const [images, setImages] = useState<ComposerImageAttachment[]>([initialImage]);
     const intake = useComposerAttachmentIntake({
+      isPasteAsTextShortcutTaken: () => false,
       activeThreadId: ThreadId.make("thread"),
       activePendingProgress: null,
       activePendingIsResponding: false,
