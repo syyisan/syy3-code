@@ -605,62 +605,68 @@ it("a new draft does not load its reserved thread before the server lists it", a
   expect(threadRequests).toEqual([]);
 });
 
-it("reports a first send that stopped because the user left, and keeps the draft", async () => {
-  using _environment = installFakeEnvironment([]);
-  const workspace = Promise.withResolvers<{
-    envMode: "local" | "worktree";
-    startFromOrigin: boolean;
-  }>();
-  // A worktree launch waits for the project's layout commands.
-  using _layoutCommands = answerRpc(WS_METHODS.workspaceLayoutCommands, () =>
-    Effect.succeed({ commands: [] }),
-  );
-  const draftId = DraftId.make("draft-leave-after-send");
-  const projectRef = scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID);
-  const other = threadWithHistory("leave-after-send-other", 1);
-  useComposerDraftStore.getState().setProjectDraftThreadId(projectRef, draftId, {
-    threadId: ThreadId.make("thread-leave-after-send"),
-    envMode: "local",
-  });
-  using _refs = answerRpc(WS_METHODS.vcsListRefs, () =>
-    Effect.succeed({
-      refs: [],
-      isRepo: true,
-      hasPrimaryRemote: false,
-      nextCursor: null,
-      totalCount: 0,
-    }),
-  );
-  const launch = vi.fn(() => Effect.never);
-  using _launch = answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, launch);
-  await using app = await openApp(`/draft/${draftId}`);
-  trackPendingWorkspaceDefault(
-    draftId,
-    projectRef,
-    { envMode: "local", startFromOrigin: false },
-    workspace.promise,
-  );
-  const editor = page.getByTestId("composer-editor");
-  await expect.element(editor).toBeVisible();
-  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
-  await userEvent.click(editor);
-  await insertText("send after leaving");
-  await userEvent.keyboard("{Enter}");
-  await app.router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` });
-  await vi.waitFor(() =>
-    expect(app.router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${other.id}`),
-  );
-  workspace.resolve({ envMode: "worktree", startFromOrigin: false });
-  await expect.element(page.getByText("Message not sent")).toBeVisible();
-  await userEvent.click(page.getByRole("button", { name: "Open draft", exact: true }));
-  await expect.element(editor).toHaveTextContent("send after leaving");
-  expect(launch).not.toHaveBeenCalled();
+it.each([false, true])(
+  "reports a first send that stopped after leaving (edited: %s)",
+  async (edited) => {
+    using _environment = installFakeEnvironment([]);
+    const workspace = Promise.withResolvers<{
+      envMode: "local" | "worktree";
+      startFromOrigin: boolean;
+    }>();
+    // A worktree launch waits for the project's layout commands.
+    using _layoutCommands = answerRpc(WS_METHODS.workspaceLayoutCommands, () =>
+      Effect.succeed({ commands: [] }),
+    );
+    const draftId = DraftId.make(`draft-leave-after-send-${edited}`);
+    const projectRef = scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID);
+    const other = threadWithHistory("leave-after-send-other", 1);
+    useComposerDraftStore.getState().setProjectDraftThreadId(projectRef, draftId, {
+      threadId: ThreadId.make(`thread-leave-after-send-${edited}`),
+      envMode: "local",
+    });
+    using _refs = answerRpc(WS_METHODS.vcsListRefs, () =>
+      Effect.succeed({
+        refs: [],
+        isRepo: true,
+        hasPrimaryRemote: false,
+        nextCursor: null,
+        totalCount: 0,
+      }),
+    );
+    const launch = vi.fn(() => Effect.never);
+    using _launch = answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, launch);
+    await using app = await openApp(`/draft/${draftId}`);
+    trackPendingWorkspaceDefault(
+      draftId,
+      projectRef,
+      { envMode: "local", startFromOrigin: false },
+      workspace.promise,
+    );
+    const editor = page.getByTestId("composer-editor");
+    await expect.element(editor).toBeVisible();
+    await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+    await userEvent.click(editor);
+    await insertText("send after leaving");
+    await userEvent.keyboard("{Enter}");
+    if (edited) await insertText(" with a late edit");
+    await app.router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` });
+    await vi.waitFor(() =>
+      expect(app.router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${other.id}`),
+    );
+    workspace.resolve({ envMode: "worktree", startFromOrigin: false });
+    await expect.element(page.getByText("Message not sent")).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Open draft", exact: true }));
+    await expect
+      .element(editor)
+      .toHaveTextContent(edited ? "send after leaving with a late edit" : "send after leaving");
+    expect(launch).not.toHaveBeenCalled();
 
-  await userEvent.click(editor);
-  await userEvent.keyboard("{Enter}");
-  await vi.waitFor(() => expect(launch).toHaveBeenCalledOnce());
-  await expect.element(page.getByText("Message not sent")).not.toBeInTheDocument();
-});
+    await userEvent.click(editor);
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledOnce());
+    await expect.element(page.getByText("Message not sent")).not.toBeInTheDocument();
+  },
+);
 
 it("a waiting send follows Auto balance to another machine, but not a project switch", async () => {
   const other = EnvironmentId.make("environment-render-other");

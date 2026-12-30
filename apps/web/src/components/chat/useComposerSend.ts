@@ -2063,12 +2063,22 @@ export function useComposerSend(input: ComposerSendInput) {
   const onSendLatest = useStableCallback(onSend);
   const notSentToastId = `chat-send-draft-not-sent:${draftId}`;
   // Auto balance can move a draft to another machine, and so to another key, while it stays open.
-  const isStillOpen = () => currentRouteThreadKeyRef.current !== null;
+  const readOpenDraftId = useStableCallback(() =>
+    currentRouteThreadKeyRef.current === null ? null : draftId,
+  );
+  const reportOpenDraftChanged = useStableCallback(() => {
+    if (!activeThread) return false;
+    setThreadError(
+      activeThread.id,
+      m(msg("Draft changed while preparing this message. Review it and send again.")),
+    );
+    return true;
+  });
   const reportDraftChangedBeforeSend = () => {
     const draft = draftId && useComposerDraftStore.getState().getDraftSession(draftId);
     // A second send can start the thread while the first one still waits.
     if (!draft || draft.promotedTo) return;
-    if (!isStillOpen() || !activeThread) {
+    if (readOpenDraftId() !== draftId || !reportOpenDraftChanged()) {
       toastManager.add({
         id: notSentToastId,
         ...stackedThreadToast({
@@ -2084,12 +2094,7 @@ export function useComposerSend(input: ComposerSendInput) {
           },
         }),
       });
-      return;
     }
-    setThreadError(
-      activeThread.id,
-      m(msg("Draft changed while preparing this message. Review it and send again.")),
-    );
   };
   const waitBeforeSend = async <T>(pending: Promise<T>) => {
     const finishWatching = watchComposerSendEdits(composerDraftTarget);
@@ -2111,13 +2116,7 @@ export function useComposerSend(input: ComposerSendInput) {
         ? "edited"
         : watchedStatus;
     const sameRoute = currentRouteThreadKeyRef.current === routeThreadKey;
-    if (draftStatus === "edited" && sameRoute && activeThread) {
-      setThreadError(
-        activeThread.id,
-        m(msg("Draft changed while preparing this message. Review it and send again.")),
-      );
-    }
-    return { result, draftReady: draftStatus === "ready", sameRoute };
+    return { result, draftStatus, sameRoute };
   };
   const sendWithEnvironmentRefresh = async (...args: Parameters<typeof onSend>) => {
     const refresh =
@@ -2125,9 +2124,10 @@ export function useComposerSend(input: ComposerSendInput) {
         ? null
         : refreshBeforeSend(isGitRepo);
     if (refresh === null) return onSend(...args);
-    const { result, draftReady } = await waitBeforeSend(refresh);
-    if (!draftReady) return;
-    if (result === "changed" || !isStillOpen()) return reportDraftChangedBeforeSend();
+    const { result, draftStatus } = await waitBeforeSend(refresh);
+    if (draftStatus === "attachments-cancelled") return;
+    if (draftStatus === "edited" || result === "changed" || readOpenDraftId() !== draftId)
+      return reportDraftChangedBeforeSend();
     if (result === true) return onSendLatest(...args);
   };
   const sendWithEnvironmentRefreshLatest = useStableCallback(sendWithEnvironmentRefresh);
@@ -2137,9 +2137,9 @@ export function useComposerSend(input: ComposerSendInput) {
     const workspaceDefault =
       draftId && !sendInFlightRef.current ? readPendingWorkspaceDefault(draftId) : null;
     if (workspaceDefault === null) return sendWithEnvironmentRefresh(...args);
-    const { draftReady, sameRoute } = await waitBeforeSend(workspaceDefault);
-    if (!draftReady) return;
-    if (!sameRoute) return reportDraftChangedBeforeSend();
+    const { draftStatus, sameRoute } = await waitBeforeSend(workspaceDefault);
+    if (draftStatus === "attachments-cancelled") return;
+    if (draftStatus === "edited" || !sameRoute) return reportDraftChangedBeforeSend();
     return sendWithEnvironmentRefreshLatest(...args);
   };
   // No load-balancing refresh: it bails once the draft is no longer displayed, which is the
