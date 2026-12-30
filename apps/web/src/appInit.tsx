@@ -28,7 +28,11 @@ import { startUnsupportedSettingsToasts } from "./components/UnsupportedSettings
 import { startLegacyThreadMigrationToast } from "./components/LegacyThreadMigrationToast";
 import { startPermissionUpdateNotices } from "./components/PermissionUpdateNotice";
 import { startAgentOpenedPreviews } from "./components/preview/agentOpenedPreviews";
-import { startMainAppLocationTracking } from "./components/sidebar/mainAppLocation";
+import {
+  getAppModalReturnThreadTarget,
+  isAppModalPage,
+  startMainAppLocationTracking,
+} from "./components/sidebar/mainAppLocation";
 import { startDesktopUpdateLaunchNotice } from "./components/sidebar/updateEverythingRun";
 import { startSlowRpcRequestToasts } from "./components/SlowRpcRequestToastCoordinator";
 import { startThreadNotifications } from "./components/ThreadNotificationCoordinator";
@@ -68,7 +72,7 @@ import {
 import { isLocalEnvironmentDisabled } from "./localEnvironment";
 import { startProviderAuthDelivery } from "./providerAuthDelivery";
 import { getRouter, type AppRouter } from "./router";
-import { useThreadPopoutStore } from "./threadPopoutStore";
+import { isThreadPoppedOut, useThreadPopoutStore } from "./threadPopoutStore";
 import { appAtomRegistry } from "./rpc/atomRegistry";
 import { environmentProjects } from "./state/projects";
 import { primaryServerConfigAtom } from "./state/server";
@@ -170,6 +174,20 @@ function windowTitleThreadStatus(
   thread: Parameters<typeof resolveWindowTitleThreadStatus>[0] | null,
 ): string | null {
   return thread === null ? null : resolveWindowTitleThreadStatus(thread, m);
+}
+
+/** The thread whose chat is mounted, including an unsent draft and the one under Settings or Usage. */
+function readMountedThreadRef(router: AppRouter): ScopedThreadRef | null {
+  const { matches } = router.state;
+  const target = matches.some((match) => isAppModalPage(match.pathname))
+    ? getAppModalReturnThreadTarget()
+    : resolveThreadRouteTarget(matches.at(-1)?.params ?? {});
+  if (target?.kind !== "draft") return target?.threadRef ?? null;
+  const drafts = useComposerDraftStore.getState();
+  const draft = drafts.getDraftSession(target.draftId);
+  return draft
+    ? scopeThreadRef(draft.environmentId, draft.threadId)
+    : drafts.getPromotedDraftRedirect(target.draftId);
 }
 
 /**
@@ -340,7 +358,11 @@ export function startAppServices(): AppRouter {
   startBrowserChromeThemeSync(router);
   startDefaultThemeAdoption();
   startModelPreferencesMigration();
-  startAgentOpenedPreviews();
+  startAgentOpenedPreviews((host) => {
+    if (router.state.status !== "idle" || isThreadPoppedOut(host)) return false;
+    const mounted = readMountedThreadRef(router);
+    return mounted === null || scopedThreadKey(mounted) !== scopedThreadKey(host);
+  });
   if (isElectron) startElectronBrowserHost();
   startPreviewTitleRecording();
   startBrowserProfileReporting();
