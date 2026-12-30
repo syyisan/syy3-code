@@ -2426,12 +2426,28 @@ describe("ClaudeAdapterV2 resumeThread", () => {
           path.join(projectDir, "native-thread-saved.jsonl"),
           `{"type":"user","message":{"role":"user","content":"hello"},"sessionId":"native-thread-saved"}\n`,
         );
+        for (const other of ["-another-checkout", "-zz-checkout"]) {
+          yield* fileSystem.makeDirectory(path.join(configDir, "projects", other));
+        }
+        const lookups: Array<string> = [];
         const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
           instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
           settings: DEFAULT_CLAUDE_SETTINGS,
           environment: { CLAUDE_CONFIG_DIR: configDir },
           attachmentsDir: configDir,
-          fileSystem,
+          fileSystem: {
+            ...fileSystem,
+            exists: (file) => Effect.suspend(() => (lookups.push(file), fileSystem.exists(file))),
+            // Another checkout's folder comes first, whatever order the disk lists them in.
+            readDirectoryEntries: (directory) =>
+              fileSystem
+                .readDirectoryEntries(directory)
+                .pipe(
+                  Effect.map((entries) =>
+                    entries.toSorted((left, right) => (left.name < right.name ? -1 : 1)),
+                  ),
+                ),
+          },
           path,
           random: yield* SecureRandom.SecureRandom,
           idAllocator: yield* IdAllocator.IdAllocatorV2,
@@ -2460,17 +2476,43 @@ describe("ClaudeAdapterV2 resumeThread", () => {
         const error = yield* Effect.flip(runtime.resumeThread({ providerThread }));
         assert.equal(error._tag, "ProviderAdapterResumeThreadError");
 
-        const saved = yield* runtime.resumeThread({
-          providerThread: {
-            ...providerThread,
-            nativeThreadRef: {
-              driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
-              nativeId: "native-thread-saved",
-              strength: "strong",
-            },
+        const withNative = (nativeId: string): OrchestrationV2ProviderThread => ({
+          ...providerThread,
+          nativeThreadRef: {
+            driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+            nativeId,
+            strength: "strong",
           },
         });
+        const saved = yield* runtime.resumeThread({
+          providerThread: withNative("native-thread-saved"),
+        });
         assert.equal(saved.nativeThreadRef?.nativeId, "native-thread-saved");
+        // A copy without a conversation, or one nobody can read, does not hide a moved thread's own.
+        for (const [id, own] of [
+          ["native-thread-moved-empty", '{"type":"last-prompt"}\n'],
+          ["native-thread-moved-unreadable", undefined],
+        ] as const) {
+          const ownCopy = path.join(projectDir, `${id}.jsonl`);
+          yield* own === undefined
+            ? fileSystem.makeDirectory(ownCopy)
+            : fileSystem.writeFileString(ownCopy, own);
+          yield* fileSystem.writeFileString(
+            path.join(configDir, "projects", "-another-checkout", `${id}.jsonl`),
+            `{"type":"user","message":{"role":"user","content":"hello"},"sessionId":"${id}"}\n`,
+          );
+          // An imported session is refused when its transcript reads as unreadable.
+          const moved = yield* runtime.resumeThread({
+            providerThread: withNative(id),
+            importedNativeSession: true,
+          });
+          assert.equal(moved.nativeThreadRef?.nativeId, id);
+        }
+        // One folder per checkout: a saved session must not cost a look into every other one.
+        assert.deepEqual(
+          lookups.filter((file) => file.endsWith("native-thread-saved.jsonl")),
+          [path.join(projectDir, "native-thread-saved.jsonl")],
+        );
 
         // Another instance's home has no such conversation; its history goes to a fresh session.
         const missing = yield* Effect.flip(
@@ -25282,6 +25324,28 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       yield* harness.awaitTerminal(1);
       yield* harness.offerAndWait(wakeTurnInit);
       yield* harness.offerAndWait(wakeAssistant);
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "assistant",
+          message: {
+            id: "assistant-wake-deploy",
+            model: "claude-haiku-5-5",
+            role: "assistant",
+            stop_reason: "tool_use",
+            content: [
+              {
+                type: "tool_use",
+                id: "toolu-wake-deploy",
+                name: "Bash",
+                input: { command: "deploy" },
+              },
+            ],
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000141",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
       yield* harness.awaitContinuation(1);
 
       // Claude folds this prompt into the wake turn it already opened, so one result ends both.
@@ -25297,6 +25361,20 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         }),
       );
       yield* harness.until(() => harness.offeredMessages.length === 2);
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "user",
+          message: {
+            role: "user",
+            content: [
+              { type: "tool_result", tool_use_id: "toolu-wake-deploy", content: "deployed" },
+            ],
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000142",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
       yield* Queue.offer(
         harness.sdkMessages,
         makeResultFrame({
@@ -25321,6 +25399,12 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       );
       yield* harness.awaitTerminal(3);
       assert.equal(harness.terminalEvents()[2]?.status, "completed");
+      const command = harness.events
+        .flatMap((event) => (event.type === "turn_item.updated" ? [event.turnItem] : []))
+        .findLast((item) => item.type === "command_execution");
+      assert.equal(command?.runId, RunId.make("run-attempt-claude-wake-absorbed-3"));
+      assert.equal(command?.status, "completed");
+      assert.include(encodeJsonString(command), "deployed");
       assert.isTrue(
         harness.events.some(
           (event) => event.type === "message.updated" && event.message.text === WAKE_ASSISTANT_TEXT,

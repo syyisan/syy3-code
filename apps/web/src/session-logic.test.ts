@@ -196,14 +196,14 @@ describe("V2 session presentation", () => {
     expect(workEntryDisplayIndicatesToolFailure(recoveredEntry.entry)).toBe(false);
     expect(providerErrorPresentation(retryItem)).toEqual({
       label: "Retrying provider (2/10)",
-      detail: "Claude API overloaded. Retrying in 1.5s.",
+      detail: "Claude API overloaded. Waiting 1.5s before retry.",
     });
     try {
       setActiveLocale("de");
       expect(
         providerErrorPresentation(retryItem, ((message: string) => message) as MessageResolver)
           .detail,
-      ).toContain("Retrying in 1,5s.");
+      ).toContain("Waiting 1,5s before retry.");
     } finally {
       setActiveLocale(DEFAULT_LOCALE);
     }

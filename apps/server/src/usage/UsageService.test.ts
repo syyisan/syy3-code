@@ -3466,6 +3466,53 @@ describe("UsageService", () => {
   );
 
   it.effect(
+    "keeps Claude fork sessions distinct when the original is replaced and the cache restarts",
+    () =>
+      Effect.gen(function* () {
+        const { transcript, settings, home } = yield* setup;
+        const fork = NodePath.join(NodePath.dirname(transcript), "fork.jsonl");
+        const line = (id: number, session: string) => claudeLine(id, id, "claude-fable-5", session);
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(transcript, line(1, "original") + line(2, "original")),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* UsageService.make;
+          yield* service.readSummary(WINDOW);
+          yield* Effect.promise(() =>
+            NodeFSP.writeFile(fork, line(1, "fork") + line(2, "fork") + line(3, "fork")),
+          );
+          assert.strictEqual(totalOutputTokens(yield* service.readSummary(WINDOW)), 6);
+          yield* service.awaitPersisted;
+          yield* Effect.promise(() => NodeFSP.writeFile(transcript, line(4, "replacement")));
+          const summary = yield* service.readSummary(WINDOW);
+          assert.strictEqual(totalOutputTokens(summary), 10);
+          assert.strictEqual(summary.buckets[0]?.sessions, 2);
+          assert.strictEqual(
+            summary.sources.find((s) => s.fingerprint.provider === "claude")?.distinctSessions,
+            2,
+          );
+          assert.closeTo(summary.buckets[0]?.costUsd ?? 0, 40 * 1e-5 + 10 * 5e-5, 1e-12);
+          assert.strictEqual(
+            (yield* service.readSummary({
+              ...WINDOW,
+              resolution: "hour",
+              sinceTime: "2026-08-01T09:00:00Z",
+              untilTime: "2026-08-01T11:00:00Z",
+            })).buckets[0]?.sessions,
+            2,
+          );
+          yield* service.awaitPersisted;
+          const restored = yield* UsageService.make;
+          assert.deepStrictEqual((yield* restored.readSummary(WINDOW)).buckets, summary.buckets);
+        }).pipe(
+          Effect.provide(
+            layerService({ prefix: "usage-fork", home, settings, ratesDocument: COPY_RATES }),
+          ),
+        );
+      }),
+  );
+
+  it.effect(
     "keeps large-record totals and costs exact through append, dedupe, restart and cleanup",
     () =>
       Effect.gen(function* () {

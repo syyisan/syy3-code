@@ -58,3 +58,8 @@ one-time choice.
   message.
 - `/compact` uses Kiro's own compaction. Kiro also compacts on its own as the conversation fills its
   context.
+
+## Limits
+
+Kiro cannot write syy3code's titles, commit messages, pull request descriptions or branch names. Pick
+another agent for those in **Settings → Threads → Text generation model**.

@@ -3,6 +3,8 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   decodeScanCache,
   makeScanCacheWriter,
+  ownRecords,
+  shareClaudeRecords,
   type CachedFile,
   type ScanCache,
 } from "./usageScanCache.ts";
@@ -60,6 +62,38 @@ function cacheWith(entries: readonly [string, number, readonly UsageRecord[]][])
 }
 
 describe("scan cache round trip", () => {
+  it("shares only identical Claude usage and saves each fork's own session", () => {
+    const original = [record(), record({ dedupeKey: "second" }), record({ dedupeKey: "third" })];
+    const fork = original.map((entry, index) => ({
+      ...entry,
+      sessionId: "fork",
+      timestampMs: entry.timestampMs + (index === 2 ? 1 : 0),
+    }));
+    const saved = parse(
+      makeScanCacheWriter()(
+        cacheWith([
+          ["/a", 100, original],
+          ["/b", 200, fork],
+        ]),
+        {},
+      ),
+    );
+    const restored = decodeScanCache(saved, TEST_FORMAT_MAP);
+    const copy = restored.get("/b")!;
+    expect(
+      copy.records.map((entry, index) => entry === restored.get("/a")!.records[index]),
+    ).toEqual([true, true, false]);
+    expect(ownRecords(copy)).toEqual(fork);
+    expect(parse(makeScanCacheWriter()(restored, {}))).toEqual(saved);
+  });
+
+  it("keeps the records of a transcript that holds several sessions", () => {
+    const pool = new Map<string, UsageRecord>();
+    const mixed = [record(), record({ dedupeKey: "second", sessionId: "session-b" })];
+    shareClaudeRecords([record({ sessionId: "fork" })], [], pool);
+    expect(shareClaudeRecords(mixed, [], pool)).toEqual({ records: mixed });
+  });
+
   it("restores cached history unchanged except for synthetic rows", () => {
     const original = cacheWith([
       [
@@ -420,7 +454,7 @@ describe("scan cache round trip", () => {
     const write = makeScanCacheWriter();
     const cache = cacheWith([
       ["/a.jsonl", 100, [record()]],
-      ["/b.jsonl", 200, [record({ sessionId: "session-b" })]],
+      ["/b.jsonl", 200, [record({ sessionId: "session-b", dedupeKey: "msg_2:" })]],
     ]);
     cache.set("/b.jsonl", { ...cache.get("/b.jsonl")!, malformedRecords: [1, 2] });
     const sources = { "claude\u0000/projects": { dir: "/projects", volumeId: "1:2" } };
