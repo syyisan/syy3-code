@@ -3363,7 +3363,7 @@ it.effect("keeps a provider's stop reason on a completed run", () =>
   }),
 );
 
-it.effect("records a finished run as failed when its ownership check cannot be read", () =>
+it.effect("keeps how a finished run ended when its ownership check cannot be read", () =>
   Effect.gen(function* () {
     const { observed } = yield* captureRootRunTermination({
       key: "finalize-guard-read-failure",
@@ -3376,7 +3376,7 @@ it.effect("records a finished run as failed when its ownership check cannot be r
         ),
       events: (ids) => Stream.make(rootTerminalEvent(ids, "completed")),
     });
-    assert.include(observed, "run:failed");
+    assert.include(observed, "run:completed");
   }),
 );
 
@@ -3730,7 +3730,7 @@ it.effect("does not interrupt an ended provider when its terminal write fails", 
         }),
     });
     assert.equal(yield* Ref.get(interrupts), 0);
-    assert.deepEqual(observed, ["run:failed", "pull-requests-refreshed"]);
+    assert.deepEqual(observed, ["run:completed", "pull-requests-refreshed"]);
   }),
 );
 
@@ -5198,6 +5198,92 @@ it.effect.each([
       const observed = yield* Fiber.join(scenario);
       assert.deepEqual(observed.slice(-1), ["subagent:completed"]);
       assert.equal(attempts, 1 + stored);
+    }),
+);
+
+it.effect.each(["ended turn", "terminal", "finalization"] as const)(
+  "a completed turn stays completed when a full disk refuses its %s write for a while",
+  (refused) =>
+    Effect.gen(function* () {
+      const failed = yield* Deferred.make<void>();
+      const startedAt = yield* DateTime.now;
+      let attempts = 0;
+      const refuseOnce = Effect.suspend(() =>
+        attempts++ === 0
+          ? Effect.andThen(Deferred.succeed(failed, undefined), Effect.die(diskFull))
+          : Effect.void,
+      );
+      const run = yield* captureRootRunTermination({
+        key: `held-${refused.replace(" ", "-")}`,
+        shouldFinalizeRun: () => Effect.succeed(true),
+        events: (ids) =>
+          Stream.make(
+            {
+              type: "provider_turn.updated" as const,
+              driver,
+              threadId: ids.threadId,
+              providerTurn: {
+                id: ids.rootProviderTurnId,
+                providerThreadId: ids.providerThreadId,
+                runAttemptId: ids.attemptId,
+                ordinal: 1,
+                status: "completed",
+                completedAt: startedAt,
+              } as OrchestrationV2ProviderTurn,
+            },
+            rootTerminalEvent(ids, "completed"),
+          ),
+        ingestNormalized: ({ event }) =>
+          (event.type === "provider_turn.updated" && refused === "ended turn") ||
+          (event.type === "turn.terminal" && refused === "terminal")
+            ? Effect.as(refuseOnce, [])
+            : Effect.succeed([]),
+        beforeTerminalWrite: () =>
+          refused === "finalization" ? Effect.as(refuseOnce, true) : Effect.succeed(true),
+      }).pipe(Effect.forkChild);
+      yield* Deferred.await(failed);
+      yield* TestClock.adjust("10 seconds");
+      const { finalEvents } = yield* Fiber.join(run);
+      assert.equal(attempts, 2);
+      assert.deepEqual(
+        finalEvents.flatMap((event) =>
+          event.type === "run.updated"
+            ? [[event.payload.status, DateTime.toEpochMillis(event.payload.completedAt!)]]
+            : [],
+        ),
+        [["completed", DateTime.toEpochMillis(startedAt)]],
+      );
+      assert.isFalse(finalEvents.some((event) => event.type === "turn-item.updated"));
+    }),
+);
+
+it.effect(
+  "a refused write that ends the stream keeps the root's own failure and ends its child",
+  () =>
+    Effect.gen(function* () {
+      const { finalEvents } = yield* captureRootRunTermination({
+        key: "refused-root-terminal",
+        shouldFinalizeRun: () => Effect.succeed(true),
+        events: (ids) =>
+          Stream.make(subagentEvent(ids, "running"), {
+            ...rootTerminalEvent(ids, "failed"),
+            childTurnsContinue: true,
+          } as ProviderAdapter.ProviderAdapterV2Event),
+        ingestNormalized: ({ event }) =>
+          event.type === "turn.terminal" ? Effect.die(new Error("bad row")) : Effect.succeed([]),
+      });
+      assert.deepEqual(
+        finalEvents
+          .flatMap((event) =>
+            event.type === "run.updated" || event.type === "subagent.updated"
+              ? [`${event.type}:${event.payload.status}`]
+              : event.type === "turn-item.updated" && event.payload.type === "error"
+                ? [event.payload.failure.message]
+                : [],
+          )
+          .toSorted(),
+        ["Provider failed", "run.updated:failed", "subagent.updated:failed"],
+      );
     }),
 );
 

@@ -2826,6 +2826,80 @@ it.effect.each([
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a held end of a turn keeps when it arrived, and does not undo a Stop", () =>
+  Effect.gen(function* () {
+    const started = yield* DateTime.now;
+    const arrived = DateTime.add(started, { seconds: 5 });
+    const eventSink = yield* EventSink.EventSinkV2;
+    const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+    const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+    const idAllocator = yield* IdAllocator.IdAllocatorV2;
+    const threadEvent = yield* threadCreatedEvent(started);
+    const { threadId } = threadEvent;
+    yield* eventSink.write({ events: [threadEvent] });
+    const providerThreadId = ProviderThreadId.make("provider-thread:held-end");
+    const input = {
+      providerSessionId: yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      }),
+      providerInstanceId: modelSelection.instanceId,
+      threadId,
+      keepLaterEnd: true,
+      observedAt: arrived,
+    };
+    const update = (providerTurn: RootTurn, keepLaterEnd = true) =>
+      ingestor.ingestNormalized({
+        ...input,
+        keepLaterEnd,
+        event: { type: "provider_turn.updated", driver: CODEX_DRIVER, providerTurn },
+      });
+    const complete = (providerTurnId: ProviderTurnId) =>
+      ingestor.ingestNormalized({
+        ...input,
+        event: {
+          type: "turn.terminal",
+          driver: CODEX_DRIVER,
+          providerThreadId,
+          providerTurnId,
+          runOrdinal: 1,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        },
+      });
+    const turn = (name: string, ordinal: number): RootTurn => ({
+      id: ProviderTurnId.make(`provider-turn:${name}`),
+      providerThreadId,
+      nodeId: NodeId.make(`node:${name}`),
+      runAttemptId: RunAttemptId.make(`attempt:${name}`),
+      nativeTurnRef: { driver: CODEX_DRIVER, nativeId: name, strength: "strong" },
+      ordinal,
+      status: "running",
+      startedAt: started,
+      completedAt: null,
+    });
+    const ended = turn("held-ended", 1);
+    const stopped = turn("held-stopped", 2);
+    yield* update(ended);
+    yield* update(stopped);
+    yield* update({ ...stopped, status: "interrupted", completedAt: started }, false);
+
+    yield* complete(ended.id);
+    assert.isEmpty(yield* update({ ...stopped, status: "completed", completedAt: arrived }));
+    assert.isEmpty(yield* complete(stopped.id));
+
+    const { providerTurns } = yield* projectionStore.getThreadProjection(threadId);
+    assert.deepEqual(
+      providerTurns.map((row) => [row.id, row.status, row.completedAt]),
+      [
+        [ended.id, "completed", arrived],
+        [stopped.id, "interrupted", started],
+      ],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 const ingestCompletedProviderTurn = (
   guard: Pick<
     Parameters<ProviderEventIngestor.ProviderEventIngestorV2Shape["ingestNormalized"]>[0],
