@@ -1761,7 +1761,13 @@ function makeLocalCommandHarness(input: {
         ),
   );
   const writeIfRunCurrent = vi.fn<EventSink.EventSinkV2["Service"]["writeIfRunCurrent"]>(
-    ({ events: incoming, activeAttemptId, expectedStatus, whileProviderTurnsStopped }) =>
+    ({
+      events: incoming,
+      activeAttemptId,
+      expectedStatus,
+      keepEndedProviderTurns,
+      whileProviderTurnsStopped,
+    }) =>
       "writeFailure" in input
         ? Effect.fail(
             new EventSink.EventSinkWriteError({
@@ -1781,14 +1787,30 @@ function makeLocalCommandHarness(input: {
                   turn.status !== "cancelled" &&
                   turn.status !== "interrupted",
               );
-            if (committed) {
-              for (const event of incoming) {
-                expect(isDomainEvent(event)).toBe(true);
-                events.push(event);
-                projection = ProjectionStore.applyToProjection(projection, event);
-              }
+            if (!committed) return { committed, storedEvents: [] };
+            const stored = incoming.filter(
+              (event) =>
+                keepEndedProviderTurns !== true ||
+                event.type !== "provider-turn.updated" ||
+                projection.providerTurns.some(
+                  (turn) => turn.id === event.payload.id && turn.status === "running",
+                ),
+            );
+            for (const event of stored) {
+              expect(isDomainEvent(event)).toBe(true);
+              events.push(event);
+              projection = ProjectionStore.applyToProjection(projection, event);
             }
-            return { committed, storedEvents: [] };
+            return {
+              committed,
+              storedEvents: stored.map((event, sequence) => ({
+                sequence,
+                commandId: null,
+                causationEventId: null,
+                correlationId: null,
+                event,
+              })),
+            };
           }),
   );
   const resolveRuntimePolicy = vi.fn(
@@ -3197,6 +3219,58 @@ effectIt.effect("keeps a completion reported while a stopped turn's history is c
     expect(harness.projection().runs.at(-1)?.status).toBe("running");
     expect(harness.startRootRun).toHaveBeenCalledOnce();
   }),
+);
+
+effectIt.effect.each([
+  { status: "completed", rejected: false },
+  { status: "completed", rejected: true },
+  { status: "failed", rejected: true },
+] as const)(
+  "keeps a $status outcome while recovering an abandoned turn (interrupt rejected: $rejected)",
+  ({ status, rejected }) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        previousTurn: { runStatus: "interrupted", turnStatus: "running" },
+      });
+      const interrupt = harness.interruptTurn.getMockImplementation()!;
+      harness.interruptTurn.mockImplementation((request) =>
+        interrupt(request).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              const projection = harness.projection();
+              harness.setProjection({
+                ...projection,
+                providerTurns: projection.providerTurns.map((turn) => ({
+                  ...turn,
+                  status,
+                  completedAt: projection.updatedAt,
+                })),
+              });
+            }),
+          ),
+          Effect.tap(() =>
+            rejected
+              ? Effect.fail(
+                  new ProviderAdapter.ProviderAdapterInterruptError({
+                    driver: ProviderDriverKind.make("codex"),
+                    providerThreadId: request.providerThread.id,
+                    providerTurnId: request.providerTurnId,
+                    cause: "The turn already ended.",
+                  }),
+                )
+              : Effect.void,
+          ),
+        ),
+      );
+
+      yield* harness.start;
+
+      expect(harness.interruptTurn).toHaveBeenCalledOnce();
+      expect(harness.projection().providerTurns[0]?.status).toBe(status);
+      expect(harness.projection().runs.at(-1)?.status).toBe("running");
+      expect(harness.startRootRun).toHaveBeenCalledOnce();
+    }),
 );
 
 effectIt.effect("finds the Stop request of a run after one failed read", () =>
