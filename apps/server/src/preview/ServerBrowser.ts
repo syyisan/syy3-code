@@ -379,7 +379,7 @@ export type ServerBrowserViewerOutput =
       readonly data: Uint8Array;
       readonly ack: Effect.Effect<void>;
       /** Called once the viewer has the frame, unlike `ack`, which a fast link runs early. */
-      readonly onReceived?: () => void;
+      readonly onReceived?: (frameNumber?: number) => void;
     }
   | { readonly _tag: "viewport"; readonly width: number; readonly height: number }
   | {
@@ -3991,10 +3991,15 @@ const make = Effect.gen(function* () {
     const recentFrames: Array<number> = [];
     let lastFrame: SentFrame | null = null;
     let receivedFrame: SentFrame | null = null;
+    const receivedFrames = new Map<number, SentFrame>();
     const pushFrame = (data: Buffer, size: PageSize | null, ack: Effect.Effect<void>) => {
       const sent = { size, resized: sizesDiffer(size, lastFrame?.size) };
-      const onReceived = () => {
+      const onReceived = (frameNumber?: number) => {
         receivedFrame = sent;
+        if (frameNumber === undefined) return;
+        receivedFrames.set(frameNumber, sent);
+        // The canvas can lag the transport by several frames while it decodes.
+        receivedFrames.delete(frameNumber - 32);
       };
       if (Queue.offerUnsafe(output, { _tag: "frame", data, ack, onReceived })) lastFrame = sent;
       // Dropped frames must still release Chromium.
@@ -4112,7 +4117,7 @@ const make = Effect.gen(function* () {
     const pushStill = async () => {
       let size: PageSize | null = null;
       const data = await withCaptureLock(tab, async () => {
-        size = tab.announcedSize;
+        size = tab.desktop ? currentPageSize(tab) : tab.announcedSize;
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           return await Promise.race([
@@ -4127,28 +4132,50 @@ const make = Effect.gen(function* () {
       }).catch(() => null);
       if (data) pushFrame(Buffer.from(data, "base64"), size, Effect.void);
     };
-    const refusedButtons = new Set<unknown>();
+    const refusedButtons = new Set<"left" | "middle" | "right">();
     let recovering = false;
     // A press aimed at a picture of another page size would land on something else. Its release
     // is refused with it, and moves and scrolls still pass, since they can make the page repaint.
     const refusesPress = (message: Record<string, unknown>, aimedAt: SentFrame | null) => {
       if (message.type !== "mouse") return false;
-      if (message.action === "up") return refusedButtons.delete(message.button);
+      const button = message.button;
+      if (button !== "left" && button !== "middle" && button !== "right") return false;
+      if (message.action === "up") return refusedButtons.delete(button);
       if (message.action !== "down") return false;
       const current = currentPageSize(tab);
       // Chromium can draw the old content once at the new size, then always draws again.
       const transitional = aimedAt?.resized === true && aimedAt !== lastFrame;
-      if (!transitional && !sizesDiffer(aimedAt?.size, current)) {
-        refusedButtons.delete(message.button);
+      const desktopSizePending = tab.desktop && tab.desktopViewport !== null && current === null;
+      const paintedSizeUnknown = message.paintedFrame !== undefined && (!aimedAt?.size || !current);
+      const viewport = asRecord(message.viewport);
+      const coordinatesStale =
+        viewport &&
+        current &&
+        (viewport.width !== current.width || viewport.height !== current.height);
+      if (
+        !transitional &&
+        !desktopSizePending &&
+        !paintedSizeUnknown &&
+        !coordinatesStale &&
+        !sizesDiffer(aimedAt?.size, current)
+      ) {
+        refusedButtons.delete(button);
         return false;
       }
-      refusedButtons.add(message.button);
+      refusedButtons.add(button);
       // Chromium can draw no frame after a resize, and an idle page never sends another.
-      if (sizesDiffer(lastFrame?.size, current) && !recovering) {
+      if (
+        !recovering &&
+        (desktopSizePending || !lastFrame?.size || sizesDiffer(lastFrame.size, current))
+      ) {
         recovering = true;
-        void pushStill().finally(() => {
-          recovering = false;
-        });
+        const measured = desktopSizePending ? broadcastViewport(tab) : Promise.resolve();
+        void measured
+          .then(pushStill)
+          .catch(constVoid)
+          .finally(() => {
+            recovering = false;
+          });
       }
       return true;
     };
@@ -4233,11 +4260,14 @@ const make = Effect.gen(function* () {
       setFrameCap,
       input: (raw: unknown) => {
         // Read before the input queues, while it is still the picture the viewer aimed at.
-        const aimedAt = receivedFrame;
+        const message = asRecord(raw);
+        const paintedFrame = message?.paintedFrame;
+        const aimedAt =
+          typeof paintedFrame === "number"
+            ? (receivedFrames.get(paintedFrame) ?? null)
+            : receivedFrame;
         return Effect.promise(async () => {
-          if (!viewer.canOperate) return;
-          const message = asRecord(raw);
-          if (!message) return;
+          if (!viewer.canOperate || !message) return;
           try {
             if (message.type === "takeControl") {
               const taking = tab.control.take(viewer.id);

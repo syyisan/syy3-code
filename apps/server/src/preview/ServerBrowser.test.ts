@@ -1722,27 +1722,41 @@ it.effect("refuses a press aimed at a picture of another page size until a new o
       const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
       const session = contexts[0]!.sessions.at(-1)!;
       yield* viewer.input({ type: "takeControl" });
-      const receiveFrame = Stream.fromQueue(viewer.output).pipe(
-        Stream.filter((item) => item._tag === "frame"),
-        Stream.runHead,
-        Effect.map((frame) => Option.getOrThrow(frame).onReceived?.()),
-      );
+      const receiveFrame = (frameNumber: number) =>
+        Stream.fromQueue(viewer.output).pipe(
+          Stream.filter((item) => item._tag === "frame"),
+          Stream.runHead,
+          Effect.map((frame) => Option.getOrThrow(frame).onReceived?.(frameNumber)),
+        );
       const resize = (width: number, height: number) =>
         viewer.input({ type: "viewport", setting: { _tag: "freeform", width, height } });
-      const mouse = (action: "down" | "up" | "move") =>
-        viewer.input({ type: "mouse", action, button: "left", x: 5, y: 5, buttons: 1 });
+      const mouse = (
+        action: "down" | "up" | "move",
+        paintedFrame?: number,
+        viewport?: { width: number; height: number },
+      ) =>
+        viewer.input({
+          type: "mouse",
+          action,
+          button: "left",
+          x: 5,
+          y: 5,
+          buttons: 1,
+          paintedFrame,
+          viewport,
+        });
       const sentMouse = () =>
         session.send.mock.calls.flatMap(([method, input]) =>
           method === "Input.dispatchMouseEvent" ? [(input as { type: string }).type] : [],
         );
-      yield* receiveFrame;
+      yield* receiveFrame(1);
       yield* resize(768, 1024);
       session.emit("Page.screencastFrame", {
         data: Buffer.from("resized").toString("base64"),
         sessionId: 1,
         metadata: { deviceWidth: 768, deviceHeight: 1024 },
       });
-      yield* receiveFrame;
+      yield* receiveFrame(2);
       yield* mouse("down");
       expect(sentMouse()).toEqual(["mousePressed"]);
 
@@ -1754,8 +1768,15 @@ it.effect("refuses a press aimed at a picture of another page size until a new o
       yield* mouse("up");
       expect(sentMouse()).toEqual(["mousePressed", "mouseReleased", "mouseMoved"]);
 
-      yield* receiveFrame;
-      yield* mouse("down");
+      yield* receiveFrame(3);
+      // The transport has acknowledged the new frame, but the canvas still shows the old one.
+      yield* mouse("down", 2);
+      yield* mouse("up", 2);
+      // Conversely, a new image can paint before the updated viewport arrives.
+      yield* mouse("down", 3, { width: 768, height: 1024 });
+      yield* mouse("up", 3);
+      expect(sentMouse()).toEqual(["mousePressed", "mouseReleased", "mouseMoved"]);
+      yield* mouse("down", 3);
       expect(sentMouse().at(-1)).toBe("mousePressed");
     }),
   ).pipe(Effect.provide(layer)),
@@ -1789,6 +1810,47 @@ it.effect("a first still that never returns does not stall the tab's later captu
         Stream.runHead,
       );
       expect(Option.isSome(frame)).toBe(true);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("refuses a press while a desktop resize is still being measured", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { viewer, context, resize } = yield* openDesktopViewer;
+      yield* resize(1920, 1080);
+      const session = context.sessions.at(-1)!;
+      session.emit("Page.screencastFrame", {
+        data: Buffer.from("desktop-before-resize").toString("base64"),
+        sessionId: 1,
+        metadata: { deviceWidth: 1920, deviceHeight: 1080 },
+      });
+      const frame = yield* Stream.fromQueue(viewer.output).pipe(
+        Stream.filter(
+          (item) =>
+            item._tag === "frame" && Buffer.from(item.data).toString() === "desktop-before-resize",
+        ),
+        Stream.runHead,
+      );
+      const received = Option.getOrThrow(frame);
+      if (received._tag === "frame") received.onReceived?.();
+      const reading = Promise.withResolvers<void>();
+      const measured = Promise.withResolvers<Record<string, unknown>>();
+      desktopSizeAnswer = () => {
+        reading.resolve();
+        return measured.promise;
+      };
+      const resizing = yield* resize(1000, 600).pipe(Effect.forkScoped);
+      yield* Effect.promise(() => reading.promise);
+      const mouse = (action: "down" | "up") =>
+        viewer.input({ type: "mouse", action, button: "left", x: 5, y: 5, buttons: 1 });
+      yield* mouse("down");
+      yield* mouse("up");
+      measured.resolve({ result: { value: { width: 1000, height: 600 } } });
+      yield* Fiber.join(resizing);
+      expect(
+        session.send.mock.calls.filter(([method]) => method === "Input.dispatchMouseEvent"),
+      ).toEqual([]);
     }),
   ).pipe(Effect.provide(layer)),
 );
