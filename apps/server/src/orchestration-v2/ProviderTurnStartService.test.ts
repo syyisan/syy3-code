@@ -3249,7 +3249,7 @@ effectIt.effect.each([
               });
             }),
           ),
-          Effect.andThen(
+          Effect.tap(() =>
             rejected
               ? Effect.fail(
                   new ProviderAdapter.ProviderAdapterInterruptError({
