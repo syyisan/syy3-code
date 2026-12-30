@@ -375,8 +375,22 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1162 Windows の起動、ファイル監視、スレッド移動とマイク音量](upstream-ledger/1162.md)
 - [#1161 Linux の起動、終了、更新の修正](upstream-ledger/syy3-1161.md)
 - [#954 の組 F: 予約タスクとワークフロー](upstream-ledger/syy3-954-f.md)
+- [#954 の組 G: デバイスの案内](upstream-ledger/syy3-954-g.md)
+- [#954 の組 H: プレビュー・図・テーマ・録画](upstream-ledger/syy3-954-h.md)
+- [#954 の組 L: MCP ツールの表示と未知の引数](upstream-ledger/syy3-954-l.md)
 - [OpenCode の添付読み取りと添付の一括保存](upstream-ledger/syy3-rc6-attachments.md)
 - [#1208 0.1.18 の残り、束 C: 設定の検索、CLI、デスクトップ、ファイル表示](upstream-ledger/syy3-1208-c.md)
+- [#1164 DB の索引、検索の文字、空き領域の回収](upstream-ledger/syy3-1164.md)
+- [#1208 0.1.18 の残り、束 A: サーバーの読み取り、予約タスクとターン、委譲、Git](upstream-ledger/syy3-1208-a.md)
+- [#1166・#1168 0.1.18 の残り、停止まわり](upstream-ledger/syy3-1166-stop.md)
+- [#1208 0.1.18 の残り、束 B: プロバイダー](upstream-ledger/syy3-1208-b.md)
+- [#1208 0.1.18 の残り、束 D: GitLab・GitHub、内蔵ブラウザー、入力欄、タイムライン](upstream-ledger/syy3-1208-d.md)
+- [#1208 0.1.18 の残り、束 E: 添付ファイルの文の取り出し](upstream-ledger/syy3-1208-e.md)
+- [#1208 送信を押したときに、新しいスレッドのワークツリーができている](upstream-ledger/syy3-1208-prewarm.md)
+- [#1210 React の変換ツールの更新](upstream-ledger/syy3-1210.md)
+- [#1157 削除したスレッドの、端末に残った写しの削除](upstream-ledger/syy3-1157.md)
+- [#1193 ウィンドウを閉じても、トレイに残して動かし続ける](upstream-ledger/syy3-1193.md)
+- [#1143 使う GitHub アカウントをリポジトリごとに選ぶ](upstream-ledger/syy3-1143.md)
 
 ## 台帳の書き方
 

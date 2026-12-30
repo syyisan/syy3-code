@@ -643,6 +643,7 @@ describe("OrchestratorMcpService", () => {
       const taskId = NodeId.make("node:mcp-next-task");
       let finished = false;
       let firstRun = false;
+      let restarted = false;
       let pendingRequest: "live" | "message" | null = null;
       const parentProjection = () =>
         ({
@@ -666,7 +667,11 @@ describe("OrchestratorMcpService", () => {
       const childRun = () => ({
         id: RunId.make("run:mcp-next-child"),
         ordinal: 1,
-        status: finished && !firstRun ? ("completed" as const) : ("running" as const),
+        status: restarted
+          ? ("cancelled" as const)
+          : finished && !firstRun
+            ? ("completed" as const)
+            : ("running" as const),
         // A task's first run is untagged; the child's fork node names the task.
         ...(firstRun ? {} : { delegatedTaskId: taskId }),
       });
@@ -700,7 +705,7 @@ describe("OrchestratorMcpService", () => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
-          recoveredQuestionPending: () => Effect.succeed(false),
+          recoveredQuestionPending: () => Effect.succeed(restarted && pendingRequest === "message"),
           getThreadRecords: (threadId, parts, filter) => {
             if (threadId === parentThreadId) return Effect.succeed(parentProjection());
             // A timed-out wait asks only whether a request is still open.
@@ -762,6 +767,14 @@ describe("OrchestratorMcpService", () => {
         pendingRequest = "message";
         const working = yield* service.waitForThread(scope, { threadId: childThreadId });
         assert.equal(working.next, ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
+
+        // After a server restart nothing runs until that question is answered.
+        restarted = true;
+        const recovered = yield* service.waitForThread(scope, { threadId: childThreadId });
+        assert.equal(recovered.status, "cancelled");
+        assert.isTrue(recovered.timedOut);
+        assert.notProperty(recovered, "next");
+        restarted = false;
         pendingRequest = null;
 
         firstRun = true;

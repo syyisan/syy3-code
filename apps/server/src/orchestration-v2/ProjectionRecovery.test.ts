@@ -21,6 +21,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Cause from "effect/Cause";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { ServerActivation } from "../serverActivation.ts";
@@ -32,6 +33,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -369,6 +371,180 @@ it.effect.each([
       assert.equal(summary.terminalizedRuns, 1);
       assert.equal((yield* projections.getThreadProjection(readable)).runs[0]?.status, "cancelled");
     }).pipe(Effect.provide(layerRecoveryTest)),
+);
+
+it.effect("isolates unreadable threads only in shell reads that ask for it", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const settled = { settledOverride: "settled", settledAt: now } as const;
+    const healthy = yield* createThread("healthy", { worktreePath: "/worktrees/shared" });
+    const older = yield* createThread("older", settled);
+    const damaged = yield* createThread("damaged", settled);
+    const undecodable = yield* createThread("undecodable");
+    const archived = yield* createThread("archived", { archivedAt: now });
+    const damagedArchived = yield* createThread("damaged-archived", { archivedAt: now });
+    const deleted = yield* createThread("deleted", { deletedAt: now });
+    yield* sql`
+      UPDATE orchestration_v2_projection_threads SET payload_json = '{"id":'
+      WHERE thread_id IN (${damaged}, ${damagedArchived}, ${deleted})
+    `;
+    yield* sql`
+      UPDATE orchestration_v2_projection_threads SET payload_json = '{}'
+      WHERE thread_id = ${undecodable}
+    `;
+
+    const active = yield* projections.getShellSnapshot({
+      location: "active",
+      isolateUnreadable: true,
+    });
+    assert.sameMembers(
+      active.threads.map((thread) => thread.id),
+      [healthy, older, damaged, undecodable],
+    );
+    assert.deepEqual(active.archivedThreads, []);
+    assert.deepInclude(
+      active.threads.find((thread) => thread.id === damaged),
+      { title: "damaged", projectId: ProjectId.make("project:recovery"), deletedAt: null },
+    );
+    const archive = yield* projections.getShellSnapshot({
+      location: "archive",
+      isolateUnreadable: true,
+    });
+    assert.sameMembers(
+      archive.archivedThreads.map((thread) => thread.id),
+      [archived, damagedArchived],
+    );
+
+    // A page must neither fail nor repeat the damaged thread the active shell already lists.
+    const page = yield* projections.listOlderSettledThreads({
+      before: { settledAt: DateTime.formatIso(DateTime.add(now, { days: 1 })) },
+      limit: 10,
+    });
+    assert.deepEqual(page.threadIds, [older]);
+
+    // Callers that act on "no thread uses this" must still see the failure.
+    assert.strictEqual((yield* Effect.exit(projections.getShellSnapshot()))._tag, "Failure");
+    // Any other database failure must not turn threads into placeholders.
+    yield* sql`DROP TABLE orchestration_v2_projection_plans`;
+    const broken = yield* Effect.exit(projections.getShellSnapshot({ isolateUnreadable: true }));
+    assert.strictEqual(broken._tag, "Failure");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("decodes unreadable shells from the same read as the snapshot sequence", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const damaged = yield* createThread("damaged");
+    for (const payload of ["{}", '{"id":']) {
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET payload_json = ${payload}, title = 'before', archived_at = NULL
+        WHERE thread_id = ${damaged}
+      `;
+      const decode = yield* sql.withTransaction(
+        projections.readShellSnapshot({ location: "active", isolateUnreadable: true }),
+      );
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET title = 'after', archived_at = updated_at
+        WHERE thread_id = ${damaged}
+      `;
+      const snapshot = yield* decode;
+      assert.deepEqual(
+        snapshot.threads.map(({ id, title }) => ({ id, title })),
+        [{ id: damaged, title: "before" }],
+      );
+      assert.deepEqual(snapshot.archivedThreads, []);
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("fails the shell read when it cannot preserve an unreadable thread's entry", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const damaged = yield* createThread("damaged");
+    yield* sql`
+      UPDATE orchestration_v2_projection_threads
+      SET payload_json = '{}', runtime_mode = 'invalid'
+      WHERE thread_id = ${damaged}
+    `;
+    const result = yield* Effect.exit(
+      projections.getShellSnapshot({ threadIds: [damaged], isolateUnreadable: true }),
+    );
+    assert.strictEqual(result._tag, "Failure");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("logs an unreadable shell once across repeated reads", () => {
+  const logged: Array<unknown> = [];
+  const logger = Logger.make(({ message }) => void logged.push(message));
+  return Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const damaged = yield* createThread("damaged");
+    yield* sql`
+      UPDATE orchestration_v2_projection_threads SET payload_json = '{}'
+      WHERE thread_id = ${damaged}
+    `;
+    yield* projections.getShellSnapshot({ isolateUnreadable: true });
+    yield* projections.getShellSnapshot({ isolateUnreadable: true, threadIds: [damaged] });
+    assert.deepEqual(logged, [
+      [
+        "Listing threads with unreadable rows using their available details",
+        { threadIds: [damaged] },
+      ],
+    ]);
+  }).pipe(Effect.provide(Layer.merge(layerTest, Logger.layer([logger]))));
+});
+
+it.effect.each([
+  ["an invalid timestamp", "$.settledAt", '"invalid"'],
+  ["an invalid pull request link", "$.pullRequests", '["invalid"]'],
+])("keeps the active shell index usable with %s", ([_name, path, payload]) =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const healthy = yield* createThread("healthy");
+    const damaged = yield* createThread("damaged");
+    yield* sql`
+      UPDATE orchestration_v2_projection_threads
+      SET payload_json = json_set(payload_json, ${path}, json(${payload}))
+      WHERE thread_id = ${damaged}
+    `;
+    const index = yield* projections.listActiveShellIndex();
+    assert.sameMembers(
+      index.map((row) => row.id),
+      [healthy, damaged],
+    );
+    assert.isNull(index.find((row) => row.id === damaged)?.settledAt);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("isolates a run whose stored start time cannot be decoded", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const healthy = yield* createThread("healthy");
+    const damaged = yield* createThread("damaged");
+    const runId = yield* createRun(damaged, "running");
+    yield* sql`
+      UPDATE orchestration_v2_projection_runs
+      SET payload_json = json_set(payload_json, '$.startedAt', 'invalid')
+      WHERE run_id = ${runId}
+    `;
+    const snapshot = yield* projections.getShellSnapshot({ isolateUnreadable: true });
+    assert.sameMembers(
+      snapshot.threads.map((row) => row.id),
+      [healthy, damaged],
+    );
+    assert.isNull(snapshot.threads.find((row) => row.id === damaged)?.activeRunId);
+    const strict = yield* Effect.exit(projections.getShellSnapshot());
+    assert.isTrue(strict._tag === "Failure" && Cause.hasDies(strict.cause));
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("startup keeps other usage limits when one limited thread cannot be decoded", () =>

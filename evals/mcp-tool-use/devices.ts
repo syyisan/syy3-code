@@ -53,6 +53,7 @@ export interface DeviceWorld {
   readonly devices: ReadonlyArray<DeviceSummary>;
   /** Labels of the SSH device hosts, by id. The local host always exists. */
   readonly deviceHosts?: Readonly<Record<string, string>> | undefined;
+  readonly simlockDeviceHosts?: ReadonlyArray<string> | undefined;
   /**
    * agent-device sessions that prior turns started, by device id, with the app `open` put in
    * each. Otherwise a device's session starts at its launcher's first `open` in the sample.
@@ -569,6 +570,12 @@ const fakeHost = (
   agentEntry: string,
 ): DeviceHost.DeviceHost["Service"] => {
   const devices = world.devices.filter((device) => device.hostId === id);
+  const kind =
+    id === LOCAL_DEVICE_HOST_ID
+      ? "local"
+      : world.simlockDeviceHosts?.includes(id)
+        ? "simlock"
+        : "ssh";
   const discovery = world.deviceDiscoveryFailures?.[id];
   const booted = new Map(devices.map((device) => [device.id, device.booted]));
   const availability = (platform: DevicePlatform) =>
@@ -621,7 +628,7 @@ const fakeHost = (
     summary: Effect.sync(() => ({
       id,
       label,
-      kind: id === LOCAL_DEVICE_HOST_ID ? ("local" as const) : ("ssh" as const),
+      kind,
       platforms: [availability("ios"), availability("android")],
       hubInstalled: true,
       agentDeviceInstalled: true,
@@ -772,6 +779,13 @@ export const makeDeviceTools = Effect.fn("evaluateMcpToolUse.makeDeviceTools")(f
             }
           : undefined;
       const service = yield* makeWithHosts(hosts, undefined, configureAgent, undefined, launchers);
+      for (const { threadId, deviceId } of owners) {
+        const device = world.devices.find((candidate) => candidate.id === deviceId)!;
+        const { hostId, platform } = device;
+        const claim = { threadId: ThreadId.make(threadId), hostId, deviceId: device.id };
+        yield* service.open({ ...claim, platform });
+        yield* service.agentLauncher({ ...claim, targetArgs: [] });
+      }
       return DeviceService.DeviceService.of({
         ...service,
         // Older refs install the CLI through agentCli; makeWithHosts has none to install.

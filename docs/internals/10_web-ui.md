@@ -176,3 +176,9 @@ that calls no hook. Lint misses some bailouts, notably `try` with `finally` and
 compiles every file and fails on any skip. Async handlers rarely need `try`: an
 atom command settles into a result, so cleanup can follow the `await`. `useStableCallback` still
 marks handlers that leave a large component, as described above.
+
+The compiler also caches the argument of a conditional `setState` during render, until a variable it
+names changes. A value read on the spot, such as the clock, the focused element, or a newly created
+store, names no such variable, so the second update would get the first reading. Pass an updater that
+does the read: `setHeld(() => ({ id, deadline: deadlineAfter(delayMs) }))`. Lint catches only a
+direct `Date.now()` or `new Date()`, not a helper that reads one.

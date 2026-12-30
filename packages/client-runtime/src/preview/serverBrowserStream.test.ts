@@ -86,7 +86,7 @@ describe("preview stream control", () => {
     socket.control({ ...agent, canOperate: false });
     const frame = new ArrayBuffer(3);
     socket.message(frame);
-    expect(onFrame).toHaveBeenCalledWith(frame);
+    expect(onFrame).toHaveBeenCalledWith(frame, 1);
     expect(client.send({ type: "takeControl" })).toBe(false);
     expect(client.send({ type: "resize", width: 390, height: 844 })).toBe(false);
     expect(client.send({ type: "reload" })).toBe(false);

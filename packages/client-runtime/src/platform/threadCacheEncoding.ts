@@ -17,6 +17,7 @@ import {
   ORCHESTRATION_THREAD_CACHE_SCHEMA_VERSION,
   StoredOrchestrationThreadSnapshot,
 } from "./orchestrationCache.ts";
+import { threadCopyPredates, type ThreadCacheCursor } from "./persistence.ts";
 
 // Keep the full format for web/desktop; older clients discard compact records.
 export const COMPACT_THREAD_CACHE_SCHEMA_VERSION = 6 as const;
@@ -116,7 +117,10 @@ interface EncodedRow {
  * for the thread or environment; only in-flight saves are tracked.
  */
 export function makeThreadCacheWriteOrder() {
-  const inFlight = new Map<string, { readonly environmentId: string; current: boolean }>();
+  const inFlight = new Map<
+    string,
+    { readonly environmentId: string; readonly cursor: ThreadCacheCursor; current: boolean }
+  >();
   const threadKey = (environmentId: string, threadId: string) =>
     `${environmentId}\u0000${threadId}`;
   const supersede = (key: string) => {
@@ -129,12 +133,13 @@ export function makeThreadCacheWriteOrder() {
     save: <A, E, R>(
       environmentId: string,
       threadId: string,
+      cursor: ThreadCacheCursor,
       run: (isLatest: () => boolean) => Effect.Effect<A, E, R>,
     ) =>
       Effect.suspend(() => {
         const key = threadKey(environmentId, threadId);
         supersede(key);
-        const save = { environmentId, current: true };
+        const save = { environmentId, cursor, current: true };
         inFlight.set(key, save);
         return run(() => save.current).pipe(
           Effect.ensuring(
@@ -144,8 +149,11 @@ export function makeThreadCacheWriteOrder() {
           ),
         );
       }),
-    removeThread: (environmentId: string, threadId: string) => {
-      supersede(threadKey(environmentId, threadId));
+    removeThread: (environmentId: string, threadId: string, deletedAt?: ThreadCacheCursor) => {
+      const key = threadKey(environmentId, threadId);
+      const save = inFlight.get(key);
+      if (save && (deletedAt === undefined || threadCopyPredates(save.cursor, deletedAt)))
+        supersede(key);
     },
     clearEnvironment: (environmentId: string) => {
       for (const [key, save] of inFlight) {

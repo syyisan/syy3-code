@@ -245,6 +245,7 @@ import {
   insertInlineContextReference,
   inlineContextReferenceReplacement,
 } from "~/lib/composerContextReferences";
+import { endsWithDividerOrClosedCodeBlock } from "../../composer-rich-text-doc";
 import {
   attachmentContextRecord,
   copyableAttachmentContextRecord,
@@ -530,6 +531,8 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
+  /** Runs on each edit of the message, but not of an answer to a question. */
+  onPromptEdit: () => void;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
@@ -2123,6 +2126,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return;
     }
     onTypingGuardDraftChange();
+    if (textChanged) props.onPromptEdit();
     if (textChanged) pendingPromptHistoryRef.current = null;
     promptRef.current = nextPrompt;
     setPrompt(nextPrompt);
@@ -3621,21 +3625,28 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         : position === "end"
           ? prompt.length
           : position;
+    const continuesOnNewLine =
+      cursor === prompt.length &&
+      settings.composerRichTextEnabled &&
+      !isLiteralPendingAnswer &&
+      !/^\r?\n/.test(text) &&
+      endsWithDividerOrClosedCodeBlock(prompt);
     const needsLeadingSpace =
       (options?.ensureLeadingBoundary ?? false) &&
       cursor > 0 &&
       !/\s/.test(prompt[cursor - 1] ?? "");
+    const boundary = continuesOnNewLine ? "\n" : needsLeadingSpace ? " " : "";
     const rangeEnd = extendReplacementRangeForTrailingSpace(prompt, cursor, text);
     return applyPromptReplacement(
       cursor,
       rangeEnd,
-      needsLeadingSpace ? ` ${text}` : text,
+      `${boundary}${text}`,
       options?.citationCommentAnchor
         ? {
             citationComment: {
-              start: cursor + (needsLeadingSpace ? 1 : 0),
+              start: cursor + boundary.length,
               sourceAnchor: options.citationCommentAnchor,
-              insertedSpaces: { before: needsLeadingSpace, after: rangeEnd === cursor },
+              insertedSpaces: { before: boundary !== "", after: rangeEnd === cursor },
             },
             focusEditorAfterReplace: false,
           }

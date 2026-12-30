@@ -1293,6 +1293,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         readThreads: (threadIds) =>
           threadManagement.readShellSnapshot({
             location: "active",
+            isolateUnreadable: true,
             ...(threadIds === undefined ? {} : { threadIds }),
           }),
         listProjects: projects.listShells(),
@@ -1349,7 +1350,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       const batch =
         threadIds.length > 1
           ? yield* threadManagement
-              .getShellSnapshot({ threadIds })
+              .getShellSnapshot({ threadIds, isolateUnreadable: true })
               .pipe(Effect.orElseSucceed(() => null))
           : null;
       const batchedShells =
@@ -1370,7 +1371,13 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
             const threadId = stored.event.threadId;
             const shell =
               batchedShells === null
-                ? yield* threadManagement.getThreadShell(threadId)
+                ? yield* threadManagement
+                    .getShellSnapshot({ threadIds: [threadId], isolateUnreadable: true })
+                    .pipe(
+                      Effect.map(
+                        ({ threads, archivedThreads }) => threads[0] ?? archivedThreads[0] ?? null,
+                      ),
+                    )
                 : (batchedShells.get(threadId) ?? null);
             return shellStreamItemFromThreadShell({ stored, shell });
           }),
@@ -2239,7 +2246,10 @@ export const layerWsRpc = (
       const getOrchestrationV2ArchivedShellSnapshot = Effect.gen(function* () {
         const { threads, projects, snapshotSequence } = yield* loadShellSnapshotParts({
           sql,
-          readThreads: threadManagement.readShellSnapshot({ location: "archive" }),
+          readThreads: threadManagement.readShellSnapshot({
+            location: "archive",
+            isolateUnreadable: true,
+          }),
           listProjects: projectStore.listShells(),
           latestSequence: applicationEvents.latestApplicationSequence,
         });
@@ -2512,7 +2522,11 @@ export const layerWsRpc = (
             sql,
             listThreads: threadManagement.listOlderSettledThreads(input),
             readThreads: (threadIds) =>
-              threadManagement.readShellSnapshot({ location: "active", threadIds }),
+              threadManagement.readShellSnapshot({
+                location: "active",
+                threadIds,
+                isolateUnreadable: true,
+              }),
             latestSequence: applicationEvents.latestApplicationSequence,
           }).pipe(
             Effect.mapError(
@@ -3886,23 +3900,25 @@ export const layerWsRpc = (
           ),
         [WS_METHODS.vcsListRefs]: (input) => gitWorkflow.listRefs(input),
         [WS_METHODS.vcsCreateWorktree]: (input) =>
-          // A project that tracks repositories gets a task folder, as its new worktree threads do.
-          taskFolders.createForProjectFolder(input, { projectCommands }).pipe(
-            Effect.mapError(
-              (cause) =>
-                new GitCommandError({
-                  operation: "TaskFolders.create",
-                  command: "git worktree add",
-                  cwd: input.cwd,
-                  detail: cause.detail,
-                }),
-            ),
-            Effect.filterOrElse(
-              (created) => created !== null,
-              () => gitWorkflow.createWorktree(input),
-            ),
-            Effect.tap(() => refreshGitStatus(input.cwd)),
-          ),
+          input.ahead
+            ? gitWorkflow.createWorktree(input)
+            : // A project that tracks repositories gets a task folder, as its new worktree threads do.
+              taskFolders.createForProjectFolder(input, { projectCommands }).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new GitCommandError({
+                      operation: "TaskFolders.create",
+                      command: "git worktree add",
+                      cwd: input.cwd,
+                      detail: cause.detail,
+                    }),
+                ),
+                Effect.filterOrElse(
+                  (created) => created !== null,
+                  () => gitWorkflow.createWorktree(input),
+                ),
+                Effect.tap(() => refreshGitStatus(input.cwd)),
+              ),
         [WS_METHODS.vcsRemoveWorktree]: (input) =>
           taskFolders
             .removeWorktree({

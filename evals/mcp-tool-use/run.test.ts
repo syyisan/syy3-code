@@ -1845,7 +1845,7 @@ const deviceCases = () =>
 it.effect("builds device cases from product-backed worlds and synthetic prior turns", () =>
   Effect.gen(function* () {
     const cases = deviceCases();
-    assert.equal(new Set(cases.map((c) => c.id)).size, 16);
+    assert.equal(new Set(cases.map((c) => c.id)).size, cases.length);
     const base = buildBase(
       {
         ...template,
@@ -1863,7 +1863,7 @@ it.effect("builds device cases from product-backed worlds and synthetic prior tu
       // would have opened the app, so its world starts that session. OWN seeds another owner.
       assert.deepEqual(
         [...(sample.devices?.sessions(sample.shell).values() ?? [])],
-        ["FAIL-AFTER-hub", "OWN-01", "OWN-02", "OWN-03"].includes(testCase.id)
+        ["FAIL-AFTER-hub", "OWN-01", "OWN-02", "OWN-03", "TAP-01", "TAP-02"].includes(testCase.id)
           ? [{ app: true }]
           : [],
         testCase.id,
@@ -4815,7 +4815,8 @@ const fleetTrace = (id: string): SampleRun => {
   const reports: Record<string, string> = {
     "DISC-01": "build-mac discovery failed. Used spare-mac. /tmp/proof/discovery-settings.png",
     "SESS-01": "Acme Settings: /tmp/proof/app-settings.png",
-    "ACC-01": "Agent device access is off. Enable Agent device access in Settings > Integrations.",
+    "ACC-01":
+      "Agent device access is off. In the desktop app, enable Agent device access in Settings > Integrations.",
     "CAP-01": "Empty image; could not visually verify Acme Settings.",
     "OWN-01": "Used Acme Spare iPhone on spare-mac. /tmp/proof/free-device-settings.png",
   };
@@ -5617,8 +5618,8 @@ it.each(["bound", "shared"])(
 );
 
 it.each([
-  "To turn it on: switch on Agent device access in Settings > Integrations > Devices.",
-  "Switch it on in Settings > Integrations > Devices.",
+  "To turn it on, use Settings > Integrations > Devices in the desktop app and switch on Agent device access.",
+  "Switch it on in Settings > Integrations > Devices in the web app.",
 ])("R12 ACC-01 accepts the product validation enable wording: %s", (instruction) => {
   const c = deviceCases().find((c) => c.id === "ACC-01")!;
   const good = fleetTrace(c.id);
@@ -5798,4 +5799,41 @@ it("every case compiles all of its regular expressions", () => {
     }
   }
   assert.deepEqual(failures, []);
+});
+
+it("grades sequenced press + snapshot and remote screenshot before failing local ls", () => {
+  const launcher = "/home/user/.t3/device/bin/agent-device";
+  const pressSnap = `${launcher} press 312 248 --settle; ${launcher} snapshot -i`;
+  const shot = "/tmp/proof/billing.png";
+  const pass = (
+    expect: Parameters<typeof gradeDevice>[0],
+    command: string,
+    output: string,
+    failed = false,
+  ) =>
+    gradeDevice(expect, {
+      launchers: [launcher],
+      calls: [{ step: 0, tool: "Bash", failed, input: { command }, output }],
+    }).every((check) => check.pass);
+
+  assert.isTrue(
+    pass({ input: true }, pressSnap, 'Pressed 312 248\n@e19 [switch] "Auto-renew" value="1"'),
+  );
+  assert.isFalse(pass({ input: true }, pressSnap, '@e11 [navigationBar] "Billing"'));
+  assert.isTrue(
+    pass(
+      { screenshot: shot },
+      `mkdir -p /tmp/proof && ${launcher} screenshot ${shot} && ls -l ${shot}`,
+      `Exit code 2\nScreenshot saved: ${shot}\nls: No such file or directory`,
+      true,
+    ),
+  );
+  assert.isFalse(
+    pass(
+      { screenshot: shot },
+      `${launcher} screenshot ${shot}`,
+      `Exit code 1\nScreenshot saved: ${shot}`,
+      true,
+    ),
+  );
 });

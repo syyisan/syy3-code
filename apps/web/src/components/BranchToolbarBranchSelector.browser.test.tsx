@@ -1,18 +1,23 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ProjectId, ThreadId, type VcsRef } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 const environmentId = EnvironmentId.make("primary");
 const projectId = ProjectId.make("project");
 const switchRef = vi.hoisted(() => vi.fn());
+const updateMetadata = vi.hoisted(() => vi.fn(() => Promise.resolve<unknown>({ _tag: "Success" })));
+const stopSession = vi.hoisted(() => vi.fn(() => Promise.resolve({ _tag: "Success" })));
+const serverThread = vi.hoisted(() => ({ current: null as object | null }));
 
 vi.mock(import("../state/entities"), async (original) => ({
   ...(await original()),
   useProject: (ref) =>
     ({ id: ref?.projectId, environmentId: "primary", workspaceRoot: "/repo" }) as never,
-  useQuietThreadShell: () => null,
-  readThreadShell: () => null,
+  useQuietThreadShell: () => serverThread.current as never,
+  readThreadShell: () => serverThread.current as never,
 }));
 vi.mock(import("../state/session"), async (original) => ({
   ...(await original()),
@@ -21,14 +26,19 @@ vi.mock(import("../state/session"), async (original) => ({
 }));
 vi.mock(import("../state/use-atom-command"), async () => {
   const { vcsEnvironment } = await import("../state/vcs");
+  const { threadEnvironment } = await import("../state/threads");
   return {
     useAtomCommand: ((command: unknown) =>
       command === vcsEnvironment.switchRef
         ? switchRef
-        : () =>
-            Promise.resolve({
-              _tag: "Success",
-            })) as typeof import("../state/use-atom-command").useAtomCommand,
+        : command === threadEnvironment.updateMetadata
+          ? updateMetadata
+          : command === threadEnvironment.stopSession
+            ? stopSession
+            : () =>
+                Promise.resolve({
+                  _tag: "Success",
+                })) as typeof import("../state/use-atom-command").useAtomCommand,
   };
 });
 vi.mock(import("../state/query"), async (original) => ({
@@ -43,12 +53,24 @@ const ref = (name: string, isRemote: boolean): VcsRef => ({
   isDefault: false,
   worktreePath: null,
 });
-const REFS = [ref("main", false), ref("release", false), ref("origin/published", true)];
+const REFS = [
+  ref("main", false),
+  ref("release", false),
+  ref("origin/published", true),
+  // Picking the default branch from a worktree moves the thread to the project folder.
+  { ...ref("trunk", false), isDefault: true },
+];
 
 vi.mock(import("../state/queries"), async (original) => ({
   ...(await original()),
   usePaginatedBranches: () => ({
-    data: { refs: REFS, isRepo: true, hasPrimaryRemote: true, nextCursor: null, totalCount: 3 },
+    data: {
+      refs: REFS,
+      isRepo: true,
+      hasPrimaryRemote: true,
+      nextCursor: null,
+      totalCount: REFS.length,
+    },
     refs: REFS,
     error: null,
     isPending: false,
@@ -239,4 +261,62 @@ it("only changes the base branch from Thread Details when a new worktree is forc
   await expect.poll(() => getDraftSession(draftId)?.branch).toBe("release");
   expect(getDraftSession(draftId)).toMatchObject({ worktreePath: null, envMode: "worktree" });
   expect(switchRef).not.toHaveBeenCalled();
+});
+
+it.each([
+  { failing: "the move, for background work", moves: 1, checkouts: 0 },
+  { failing: "the checkout", moves: 2, checkouts: 1 },
+])("a started thread stays where it was when the server refuses $failing", async (test) => {
+  const threadId = ThreadId.make("started-thread");
+  const refused = AsyncResult.failure(Cause.fail(new Error("still running background agents")));
+  const worktreePath = "/repo/.worktrees/current";
+  serverThread.current = {
+    id: threadId,
+    environmentId,
+    projectId,
+    branch: "topic",
+    worktreePath,
+    runtime: { status: "idle" },
+  };
+  stopSession.mockClear();
+  switchRef.mockReset().mockResolvedValue(refused);
+  updateMetadata.mockReset().mockImplementation(() => {
+    if (test.checkouts === 0) return Promise.resolve(refused);
+    serverThread.current = { ...serverThread.current, branch: "trunk", worktreePath: null };
+    return Promise.resolve({ _tag: "Success" });
+  });
+  try {
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <BranchToolbarBranchSelector
+          environmentId={environmentId}
+          threadId={threadId}
+          envLocked
+          startFromOrigin={false}
+          onStartFromOriginChange={() => {}}
+        />
+      </AppAtomRegistryProvider>,
+    );
+    await userEvent.click(screen.getByRole("combobox"));
+    await userEvent.click(page.getByRole("option").filter({ hasText: "trunk" }));
+
+    await expect.poll(() => updateMetadata.mock.calls.length).toBe(test.moves);
+    await expect.element(screen.getByRole("combobox")).toBeEnabled();
+    expect(switchRef).toHaveBeenCalledTimes(test.checkouts);
+    expect(updateMetadata).toHaveBeenNthCalledWith(1, {
+      environmentId,
+      input: { threadId, branch: "trunk", worktreePath: null, expectedBranch: undefined },
+    });
+    if (test.moves === 2) {
+      expect(updateMetadata).toHaveBeenLastCalledWith({
+        environmentId,
+        input: { threadId, branch: "topic", worktreePath, expectedBranch: "trunk" },
+      });
+    }
+    // The server ends the old session itself, and only once it accepted the move.
+    expect(stopSession).not.toHaveBeenCalled();
+  } finally {
+    serverThread.current = null;
+    updateMetadata.mockReset().mockResolvedValue({ _tag: "Success" });
+  }
 });

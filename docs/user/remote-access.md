@@ -21,7 +21,13 @@ again to change your choice, and `syy3code status` to see it.
 
 Instead of the background service, you can keep the desktop app running with
 its local environment enabled. Closing the desktop app's last window stops its
-local server.
+local server. On Windows and Linux, choose **Keep in tray** for **Settings → syy3code
+→ When closing the window** to keep it running in the system tray until you choose
+**Quit** from the tray icon.
+
+On a Linux desktop with no system tray, the window is minimized instead. GNOME needs
+an extension that shows tray icons, such as AppIndicator. If the icon goes away while
+the window is hidden, open syy3code again from your launcher to bring the window back.
 
 ### Name your environments
 

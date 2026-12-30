@@ -1766,8 +1766,8 @@
   "2d707aa220f213ec": "{attempt, plural, other {재시도 {progress}회 후 사용량 한도에 도달함}}",
   "7988500254403038": "{attempt, plural, other {재시도 {progress}회 후 제공자 오류}}",
   "ed8b45cc0303e955": "제공자 재시도 중지됨({progress})",
-  "1578f868b0020f5f": "{delay}ms 후 다시 시도합니다.",
-  "4c9a0b64f128da3a": "{delay}초 후 다시 시도합니다.",
+  "5db2656f7bd928fe": "재시도 전 {delay}ms 대기합니다.",
+  "66d80f2a0e82a2df": "재시도 전 {delay}초 대기합니다.",
   "5de030e595796117": "스레드 만듦",
   "c392becd445ecdba": "생각 중",
   "c01f9d3f3624c903": "명령",
@@ -7444,6 +7444,7 @@
   "25fa8592a887a29b": "{term, select, mr {병합 요청} cr {변경 요청} other {풀 리퀘스트}} 체크아웃 명령을 클립보드에 복사하지 못했습니다.",
   "ff49cda2006d155a": "스택 포함 여부를 확인할 수 없습니다",
   "be49947d8fca9505": "스택 포함 여부 확인 중…",
+  "36525692ac54f77c": "병합하기 전에 모든 토론을 해결하세요",
   "a2e58d83bc5daf36": "자동 병합",
   "6a2b21500ebf1305": "{term, select, mr {병합 요청} cr {변경 요청} other {풀 리퀘스트}} 패널 접기",
   "9f07c0e2e791c6b0": "{count, plural, other {변경된 파일 {formatted}개}}",
@@ -9684,7 +9685,7 @@
   "13e86eb5d8287a71": "Claude 또는 Codex 턴이 끝난 뒤 빈 입력창에 예상되는 다음 메시지를 표시합니다. Tab을 누르면 사용합니다. 제안마다 요금제에서 캐시된 요청이 하나 더 발생합니다. Codex 0.165 이상이 필요합니다. Claude 스레드는 다시 시작하면 업데이트됩니다.",
   "d4b2a2ec812aafb0": "다음 프롬프트 제안",
   "298c7150a7621c80": "Simlock 기기 호스트",
-  "aaad7c3cd99e2184": "Mac에서 모든 파일을 쓰는 대신 데이터 폴더에 캐시된 체크아웃에서 새 워크트리를 복제합니다. 불가능하면 Git의 일반 체크아웃을 사용합니다. 끄면 캐시가 삭제됩니다.",
+  "b9d45dd6085f0569": "Windows와 Linux에서는 입력하는 동안 새 스레드의 워크트리를 준비합니다. 보내지 않으면 5분 후 삭제됩니다. Mac에서는 캐시된 체크아웃에서 새 워크트리를 복제하며, 이 설정을 끄면 캐시가 삭제됩니다.",
   "f9904f78d3003f58": "빠른 워크트리 체크아웃",
   "12955cd20ffa8d31": [
     "브라우저에서 실시간으로 지켜보고 승인한 메시지를 보낼 수 있는 게스트와 스레드를 공유합니다. Remote Connect가 필요합니다. 로그인한 뒤",
@@ -11844,6 +11845,7 @@
   "07f0bfc5be460f49": "Default side chat model",
   "1917751a6daa8585": "When closing the window",
   "7212752d4ed1be76": "minimize taskbar close button running work active turn workflow scheduled task",
+  "6fc9dfa5010916e3": "시스템 트레이 백그라운드 숨기기 계속 실행 에이전트 원격",
   "df36b033597a8ca0": "Delete one-time tasks after success",
   "d2d48ea548e45bb0": "automation scheduled once run at remove delete finished completed succeeded",
   "a8a6da6439b8333e": "생성된 스레드 제목 소스 제어 콘텐츠 기본 제공자",
@@ -12638,6 +12640,8 @@
   "9ce087e5fa7c2c9e": "Ask",
   "34083729fc64217f": "Always close",
   "336b30a025b43d10": "Always minimize",
+  "ca797e3478050c7b": "트레이에 유지",
+  "a023642d38cd4127": "기본 창을 닫아도 {appName}이(가) 항상 시스템 트레이에서 계속 실행되어 에이전트와 원격 연결이 유지됩니다. 트레이 아이콘에서 열거나 종료할 수 있습니다. 데스크톱에 시스템 트레이가 없으면 창을 최소화합니다.",
   "16c77f8b490d2bbf": "Reset window close behavior to default",
   "15603742f62cc5cb": "Use this model when available. Otherwise, inherit the parent chat's model.",
   "152e324ed50eaad2": "{environment}의 모델을 표시하고 있습니다.",
@@ -12646,6 +12650,7 @@
   "fd98d83e4153203f": "Delete a one-time task once its run finishes successfully. A run that fails, is interrupted, or is postponed keeps the task so you can check the result.",
   "98fae6cbc1c61710": "Reset delete one-time tasks after success to default",
   "532864d41d0080f7": "When work is running or a scheduled task is pending, choose what happens when you close the main window.",
+  "7263725d90c38e3d": "알림 켜기",
   "e3fc97c936217577": "These settings are only available in the desktop app.",
   "c0fce4a3555c5c17": "연결",
   "0d1eba54ff075d77": "사용",
@@ -14754,5 +14759,48 @@
   "145a343680336790": "Could not send \"{reply}\"",
   "ce7d78e07d8c4785": "Suggested replies",
   "90e121a5c829d347": "Sending in {seconds}s",
-  "050b3ddfc248144b": "Dismiss suggested replies"
+  "050b3ddfc248144b": "Dismiss suggested replies",
+  "7e93979b8ae08e42": "{name}의 재정의 해제",
+  "de81492d0ed87b4d": "{host}의 {owner}에 대한 {label} 계정",
+  "3298555b9da2bb9e": "{host}의 {repository}에 대한 {label} 계정",
+  "acd62b9f0eceeb0d": "{repository}에 대한 {label} 계정",
+  "1637e0632f4a8e6e": "{label} 계정 · {environment}",
+  "d346daa1bd35bb57": "{label} 계정",
+  "f2dec6ddcf3f80d1": "{repository}에 선택한 계정이 서버에 로그인되어 있지 않아 풀 리퀘스트와 이슈를 읽거나 변경할 수 없습니다. 다른 계정을 선택하세요.",
+  "b6022babe526bacf": "이 앱이 {repository}의 풀 리퀘스트와 이슈를 읽고 변경할 때 사용하는 계정입니다. 기본값은 소스 제어 설정의 {owner} 소유자 설정을 따릅니다. 에이전트, 터미널, Git 푸시와 풀에는 영향을 주지 않습니다.",
+  "ee6b90e6f14ca6b5": [
+    "기본값(",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
+  "affaa9baf4210546": "기본값",
+  "41326c544d3e9910": [
+    "이 계정이 서버에 로그인되어 있지 않아 ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "을(를) 읽거나 변경할 수 없습니다. 다른 계정을 선택하거나 재정의를 해제하세요."
+  ],
+  "1c62629150f90c20": "이 소유자의 모든 저장소",
+  "d474542c17ada902": "재정의 추가",
+  "8c55d525001ecbb6": "저장소 소유자",
+  "4e15e440ba9dc3f5": "저장소",
+  "a53fb5c2c4ea1862": "기본 계정",
+  "db7510b9fd01d062": "재정의",
+  "46e22b36c46dcc3b": "재정의는 소유자나 저장소별로 이 앱이 풀 리퀘스트와 이슈를 읽고 변경할 때 사용할 계정을 정합니다. 저장된 토큰이 있어도 그곳에서는 이 계정만 사용합니다. 에이전트, 터미널, Git 푸시와 풀에는 영향을 주지 않습니다.",
+  "5aa7c9b16c032d0f": "모든 저장소가 기본 계정을 사용합니다.",
+  "188d016a1c464760": [
+    "서버에 ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "이(가) 설정되어 있어 해제할 때까지 기본 계정을 대신합니다. 재정의는 각자의 계정을 그대로 사용합니다."
+  ]
 }

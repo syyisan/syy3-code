@@ -1259,6 +1259,152 @@ it.effect("reads the project's own repository when the server inherited GIT_DIR"
   ).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("hands a worktree created ahead to the next thread, or deletes it", () =>
+  Effect.gen(function* () {
+    const cwd = yield* makeTmpDir();
+    const options = { worktreesDirectory: yield* makeTmpDir() };
+    const { initialBranch: refName } = yield* initRepoWithCommit(cwd);
+    const driver = yield* GitVcsDriver.GitVcsDriver;
+    const hookLog = NodePath.join(cwd, ".git", "hook-log");
+    const leftover = Effect.fnUntraced(function* (name: string, hoursOld: number, file?: string) {
+      const folder = NodePath.join(options.worktreesDirectory, NodePath.basename(cwd), name);
+      yield* git(cwd, ["worktree", "add", "--detach", folder]);
+      if (name === ".early-unreferenced") {
+        yield* git(folder, ["commit", "--allow-empty", "-m", "Only held by this checkout"]);
+      }
+      if (name !== ".early-manual") {
+        const admin = yield* git(folder, ["rev-parse", "--absolute-git-dir"]);
+        const original = yield* git(folder, ["rev-parse", "HEAD"]);
+        yield* writeTextFile(admin, "t3-early", `${name}\n${original}`);
+        if (name === ".early-busy") yield* writeTextFile(admin, "HEAD.lock", "in use\n");
+      }
+      if (name === ".early-adopted") yield* git(folder, ["switch", "-c", "mine"]);
+      if (file) yield* writeTextFile(folder, file, "keep\n");
+      if (name === ".early-masked") {
+        yield* git(folder, ["update-index", "--assume-unchanged", "README.md"]);
+        yield* writeTextFile(folder, "README.md", "keep\n");
+      }
+      if (name === ".early-reset") {
+        yield* git(folder, ["commit", "--allow-empty", "-m", "Held by its reflog"]);
+        yield* git(folder, ["reset", "--hard", "HEAD^"]);
+      }
+      if (name === ".early-committed") {
+        yield* git(folder, ["add", "."]);
+        yield* git(folder, ["commit", "-m", "Keep"]);
+      }
+      const modified = (yield* Clock.currentTimeMillis) / 1000 - hoursOld * 3600;
+      NodeFS.utimesSync(folder, modified, modified);
+      return folder;
+    });
+    yield* TestClock.setTime(NodeFS.statSync(cwd).mtimeMs);
+    const abandoned = yield* leftover(".early-abandoned", 2);
+    yield* writeTextFile(cwd, ".git/info/exclude", "ignored.txt\n");
+    const kept = [
+      yield* leftover(".early-unreferenced", 2),
+      yield* leftover(".early-busy", 2),
+      yield* leftover(".early-manual", 2),
+      yield* leftover(".early-adopted", 2),
+      yield* leftover(".early-changed", 2, "notes.txt"),
+      yield* leftover(".early-ignored", 2, "ignored.txt"),
+      yield* leftover(".early-masked", 2),
+      yield* leftover(".early-reset", 2),
+      yield* leftover(".early-committed", 2, "notes.txt"),
+      yield* leftover(".early-recent", 0),
+    ];
+    yield* writeTextFile(
+      cwd,
+      ".git/hooks/post-checkout",
+      '#!/bin/sh\necho "$(git branch --show-current) $(basename "$PWD") $(cut -d- -f1,2 "$(git rev-parse --git-dir)/locked")" >> "$(git rev-parse --git-common-dir)/hook-log"\n',
+    );
+    NodeFS.chmodSync(NodePath.join(cwd, ".git/hooks/post-checkout"), 0o755);
+    const createAhead = Effect.gen(function* () {
+      const ready = yield* Deferred.make<string>();
+      const progress = { onWorktreeClaimed: (path: string) => Deferred.succeed(ready, path) };
+      const fiber = yield* driver
+        .createWorktree({ cwd, refName, path: null, ahead: true }, { ...options, progress })
+        .pipe(Effect.forkChild);
+      return { fiber, path: yield* Deferred.await(ready) };
+    });
+    const used = yield* createAhead;
+    assert.isFalse(NodeFS.existsSync(hookLog));
+    const input = { cwd, refName, newRefName: "topic", path: null };
+    const { worktree } = yield* driver.createWorktree(input, options);
+    assert.isFalse(NodeFS.existsSync(used.path));
+    assert.equal(yield* git(worktree.path, ["status", "--porcelain", "--branch"]), "## topic");
+    assert.equal(
+      NodeFS.readFileSync(hookLog, "utf8"),
+      `topic ${NodePath.basename(worktree.path)} t3-create\n`,
+    );
+    const admin = yield* git(worktree.path, ["rev-parse", "--absolute-git-dir"]);
+    assert.isFalse(NodeFS.existsSync(NodePath.join(admin, "locked")));
+    assert.isFalse(NodeFS.existsSync(NodePath.join(admin, "t3-early")));
+    yield* Fiber.join(used.fiber);
+    assert.isFalse(NodeFS.existsSync(abandoned));
+    assert.deepEqual(
+      kept.filter((folder) => !NodeFS.existsSync(folder)),
+      [],
+    );
+
+    const unused = yield* createAhead;
+    yield* Fiber.interrupt(unused.fiber);
+    assert.isFalse(NodeFS.existsSync(unused.path));
+
+    const edited = yield* createAhead;
+    yield* writeTextFile(edited.path, "ignored.txt", "keep\n");
+    yield* Fiber.interrupt(edited.fiber);
+    assert.isTrue(NodeFS.existsSync(NodePath.join(edited.path, "ignored.txt")));
+
+    const adopted = yield* createAhead;
+    yield* git(adopted.path, ["switch", "-c", "outside"]);
+    yield* git(adopted.path, ["commit", "--allow-empty", "-m", "Keep this commit"]);
+    const outsideCommit = yield* git(adopted.path, ["rev-parse", "HEAD"]);
+    const { worktree: next } = yield* driver.createWorktree(
+      { ...input, newRefName: "another-topic" },
+      options,
+    );
+    yield* Fiber.interrupt(adopted.fiber);
+    assert.isTrue(NodeFS.existsSync(adopted.path));
+    assert.equal(yield* git(adopted.path, ["rev-parse", "HEAD"]), outsideCommit);
+    assert.equal(yield* git(adopted.path, ["branch", "--show-current"]), "outside");
+    assert.equal(yield* git(next.path, ["branch", "--show-current"]), "another-topic");
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("does not prepare a worktree when Git uses reftable refs", () =>
+  Effect.gen(function* () {
+    const cwd = yield* makeTmpDir();
+    if (gitHasReftable) yield* commitInitialRepo(cwd, ["--ref-format=reftable"]);
+    else {
+      yield* initRepoWithCommit(cwd);
+      yield* git(cwd, ["config", "extensions.refStorage", "reftable"]);
+    }
+    const refName = yield* git(cwd, ["branch", "--show-current"]);
+    const driver = yield* GitVcsDriver.GitVcsDriver;
+    const clock = yield* Clock.Clock;
+    const result = yield* driver
+      .createWorktree(
+        { cwd, refName, path: null, ahead: true },
+        { worktreesDirectory: yield* makeTmpDir() },
+      )
+      .pipe(
+        Effect.provideService(
+          Clock.Clock,
+          Object.assign(Object.create(clock) as Clock.Clock, {
+            sleep: (duration: Duration.Duration) =>
+              Duration.toMillis(duration) === 300_000 ? Effect.void : clock.sleep(duration),
+          }),
+        ),
+        Effect.result,
+      );
+    assert.isTrue(Result.isFailure(result));
+    if (Result.isFailure(result)) assert.include(result.failure.detail, "reftable");
+    assert.lengthOf(
+      (yield* git(cwd, ["worktree", "list", "--porcelain"])).match(/^worktree /gm) ?? [],
+      1,
+    );
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
 it.effect("starts a worktree from a branch that shares its name with a tag", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -12583,7 +12729,13 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         "warning: unable to access '.git/config': Permission denied\n" +
         "fatal: unknown error occurred while reading the configuration files\n";
 
-      const makeDriverRefusingWorktreeAdd = (stderr: string, refusals: number) =>
+      // `git worktree add` starts `git reset --hard`, which names the config by its full path.
+      const checkoutConfigReadDenied =
+        "Preparing worktree (checking out 'feature/refused')\n" +
+        "warning: unable to access 'D:/it's/repo/.git/config': Permission denied\n".repeat(3) +
+        "fatal: unknown error occurred while reading the configuration files\n";
+
+      const makeDriverRefusingWorktreeAdd = (stderr: string, refusals: number, stdout = "") =>
         Effect.gen(function* () {
           const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
           let attempts = 0;
@@ -12597,6 +12749,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
               ? Effect.succeed(
                   ChildProcessSpawner.makeHandle({
                     ...makeNonRepositoryHandle(),
+                    stdout: Stream.encodeText(Stream.make(stdout)),
                     stderr: Stream.encodeText(Stream.make(stderr)),
                   }),
                 )
@@ -12609,7 +12762,20 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           return { driver, attempts: () => attempts };
         });
 
-      it.effect("retries a worktree add that was refused before it started", () =>
+      it.effect.each([
+        { name: "was refused before it started", stderr: configReadDenied },
+        {
+          name: "was refused three times before it started",
+          stderr: configReadDenied.replace(/^warning: .*\n/, (warning) => warning.repeat(3)),
+        },
+        { name: "was refused as its checkout started", stderr: checkoutConfigReadDenied },
+        {
+          name: "kept meeting unfinished worktrees",
+          stderr:
+            "Preparing worktree (checking out 'feature/refused')\n" +
+            "fatal: failed to read .git/worktrees/other/commondir: No error\n",
+        },
+      ])("retries a worktree add that $name", ({ stderr }) =>
         Effect.gen(function* () {
           const cwd = yield* makeTmpDir();
           const { initialBranch } = yield* initRepoWithCommit(cwd);
@@ -12617,7 +12783,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             yield* makeTmpDir("git-worktrees-"),
             "refused",
           );
-          const { driver, attempts } = yield* makeDriverRefusingWorktreeAdd(configReadDenied, 3);
+          const { driver, attempts } = yield* makeDriverRefusingWorktreeAdd(stderr, 3);
 
           yield* TestClock.withLive(
             driver.createWorktree({
@@ -12633,7 +12799,10 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
       );
 
-      it.effect("gives up on a config file that stays refused and leaves no branch behind", () =>
+      it.effect.each([
+        { name: "worktree add", stderr: configReadDenied },
+        { name: "checkout", stderr: checkoutConfigReadDenied },
+      ])("gives up on a $name that stays refused and leaves no branch behind", ({ stderr }) =>
         Effect.gen(function* () {
           const cwd = yield* makeTmpDir();
           const { initialBranch } = yield* initRepoWithCommit(cwd);
@@ -12642,7 +12811,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             "refused",
           );
           const { driver, attempts } = yield* makeDriverRefusingWorktreeAdd(
-            configReadDenied,
+            stderr,
             Number.POSITIVE_INFINITY,
           );
 
@@ -12659,13 +12828,24 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
 
           assert.equal(error._tag, "GitCommandError");
           assert.equal(error.exitCode, 128);
-          assert.equal(error.stderrLength, configReadDenied.length);
+          assert.equal(error.stderrLength, stderr.length);
           assert.equal(attempts(), 11);
           assert.equal(yield* git(cwd, ["branch", "--list", "feature/refused"]), "");
         }),
       );
 
-      it.effect("does not repeat a failure that printed more than the refusal", () =>
+      it.effect.each([
+        {
+          name: "printed more than the refusal",
+          stderr: `${checkoutConfigReadDenied}error: hook failed\n`,
+          stdout: "",
+        },
+        {
+          name: "came after the checkout",
+          stderr: checkoutConfigReadDenied,
+          stdout: "HEAD is now at 1234567 initial\n",
+        },
+      ])("does not repeat a failure that $name", ({ stderr, stdout }) =>
         Effect.gen(function* () {
           const cwd = yield* makeTmpDir();
           const { initialBranch } = yield* initRepoWithCommit(cwd);
@@ -12674,8 +12854,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             "refused",
           );
           const { driver, attempts } = yield* makeDriverRefusingWorktreeAdd(
-            `Preparing worktree (new branch 'feature/refused')\n${configReadDenied}`,
+            stderr,
             Number.POSITIVE_INFINITY,
+            stdout,
           );
 
           const error = yield* driver
@@ -12709,6 +12890,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         // overlaps another fails, and a branch can then be left without its worktree.
         let configWriters = 0;
         let peakConfigWriters = 0;
+        // GitCommandError leaves Git's text out because it can hold credentials; this repository has none.
+        const worktreeAddOutput: string[] = [];
         const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
         const countingSpawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
@@ -12718,6 +12901,19 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
               (args[0] === "branch" &&
                 (args[1] === "-m" || args[1]?.startsWith("--set-upstream-to"))) ||
               (args[0] === "config" && !args[1]?.startsWith("-"));
+            if (args.includes("worktree") && args.includes("add") && args.includes("--")) {
+              const handle = yield* delegate.spawn(command);
+              const decoder = new TextDecoder();
+              const index = worktreeAddOutput.push(`git ${args.join(" ")}\n`) - 1;
+              return ChildProcessSpawner.makeHandle({
+                ...handle,
+                stderr: Stream.tap(handle.stderr, (chunk) =>
+                  Effect.sync(() => {
+                    worktreeAddOutput[index] += decoder.decode(chunk, { stream: true });
+                  }),
+                ),
+              });
+            }
             if (!writesConfig) return yield* delegate.spawn(command);
             configWriters += 1;
             peakConfigWriters = Math.max(peakConfigWriters, configWriters);
@@ -12747,6 +12943,10 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
               baseRefName: `origin/${initialBranch}`,
             }),
           { concurrency: "unbounded" },
+        ).pipe(
+          Effect.catch((cause) =>
+            Effect.die(new Error(`${cause.message}\n${worktreeAddOutput.join("\n")}`, { cause })),
+          ),
         );
         // Launches rename their temporary branch from inside the new worktree.
         yield* Effect.forEach(

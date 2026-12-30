@@ -9,6 +9,7 @@ import {
   IssueTrackerKind,
   EventId,
   MessageId,
+  ProjectId,
   NodeId,
   ORCHESTRATION_V2_WS_METHODS,
   ProviderDriverKind,
@@ -26,6 +27,12 @@ import {
   type ThreadIssueLink,
   type VcsListRefsResult,
 } from "@t3tools/contracts";
+import {
+  BearerConnectionCredential,
+  BearerConnectionProfile,
+  BearerConnectionRegistration,
+  BearerConnectionTarget,
+} from "@t3tools/client-runtime/connection";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
@@ -54,6 +61,8 @@ import {
   useComposerDraftStore,
 } from "~/composerDraftStore";
 import { resetConfirmDialogForTests } from "~/confirmDialog";
+import { environmentCatalog } from "~/connection/catalog";
+import { trackPendingWorkspaceDefault } from "~/lib/draftWorkspaceDefaults";
 import { isMacPlatform } from "~/lib/utils";
 import { selectThreadDiffPanelSelection, useDiffPanelStore } from "~/diffPanelStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
@@ -141,6 +150,18 @@ function holdRpc<Input>(method: string, end: Effect.Effect<never, Error>) {
     return Effect.promise(() => held).pipe(Effect.andThen(end));
   });
   return { calls, release, [Symbol.dispose]: () => answer[Symbol.dispose]() };
+}
+
+/** Boots the whole app at `path`, with onboarding done. Install the fake environment first. */
+async function openApp(path: string) {
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(createMemoryHistory({ initialEntries: [path] }));
+  await router.load();
+  // AppRoot brings its own router.
+  return { ...(await render(<AppRoot router={router} />, { router: false })), router };
 }
 
 // The socket is the only fake layer; see test/appScenarios.renders.tsx.
@@ -584,8 +605,200 @@ it("a new draft does not load its reserved thread before the server lists it", a
   expect(threadRequests).toEqual([]);
 });
 
+it.each([false, true])(
+  "reports a first send that stopped after leaving (edited: %s)",
+  async (edited) => {
+    using _environment = installFakeEnvironment([]);
+    const workspace = Promise.withResolvers<{
+      envMode: "local" | "worktree";
+      startFromOrigin: boolean;
+    }>();
+    // A worktree launch waits for the project's layout commands.
+    using _layoutCommands = answerRpc(WS_METHODS.workspaceLayoutCommands, () =>
+      Effect.succeed({ commands: [] }),
+    );
+    const draftId = DraftId.make(`draft-leave-after-send-${edited}`);
+    const projectRef = scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID);
+    const other = threadWithHistory("leave-after-send-other", 1);
+    useComposerDraftStore.getState().setProjectDraftThreadId(projectRef, draftId, {
+      threadId: ThreadId.make(`thread-leave-after-send-${edited}`),
+      envMode: "local",
+    });
+    using _refs = answerRpc(WS_METHODS.vcsListRefs, () =>
+      Effect.succeed({
+        refs: [],
+        isRepo: true,
+        hasPrimaryRemote: false,
+        nextCursor: null,
+        totalCount: 0,
+      }),
+    );
+    const launch = vi.fn(() => Effect.never);
+    using _launch = answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, launch);
+    await using app = await openApp(`/draft/${draftId}`);
+    trackPendingWorkspaceDefault(
+      draftId,
+      projectRef,
+      { envMode: "local", startFromOrigin: false },
+      workspace.promise,
+    );
+    const editor = page.getByTestId("composer-editor");
+    await expect.element(editor).toBeVisible();
+    await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+    await userEvent.click(editor);
+    await insertText("send after leaving");
+    await userEvent.keyboard("{Enter}");
+    if (edited) await insertText(" with a late edit");
+    await app.router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` });
+    await vi.waitFor(() =>
+      expect(app.router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${other.id}`),
+    );
+    workspace.resolve({ envMode: "worktree", startFromOrigin: false });
+    await expect.element(page.getByText("Message not sent")).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Open draft", exact: true }));
+    await expect
+      .element(editor)
+      .toHaveTextContent(edited ? "send after leaving with a late edit" : "send after leaving");
+    expect(launch).not.toHaveBeenCalled();
+
+    await userEvent.click(editor);
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledOnce());
+    await expect.element(page.getByText("Message not sent")).not.toBeInTheDocument();
+  },
+);
+
+it("a waiting send follows Auto balance to another machine, but not a project switch", async () => {
+  const other = EnvironmentId.make("environment-render-other");
+  using _environment = installFakeEnvironment([], {
+    extraProjects: [{ id: ProjectId.make("project-docs"), title: "docs" }],
+    repositoryIdentity: {
+      canonicalKey: "github.com/render/render",
+      locator: {
+        source: "git-remote",
+        remoteName: "origin",
+        remoteUrl: "https://github.com/render/render",
+      },
+    },
+  });
+  let busy = other;
+  let reading: Promise<unknown> = Promise.resolve();
+  using _resources = answerRpc(WS_METHODS.serverGetHostResources, (_input, environmentId) =>
+    Effect.promise(() => reading).pipe(
+      Effect.as({
+        sampledAt: 0,
+        cpuUtilization: environmentId === busy ? 0.9 : 0.1,
+        cpuCount: 8,
+        availableMemoryBytes: 8_000,
+        totalMemoryBytes: 16_000,
+      }),
+    ),
+  );
+  const launchedOn: EnvironmentId[] = [];
+  using _launch = answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, (_input, environmentId) => {
+    launchedOn.push(environmentId);
+    return Effect.never;
+  });
+  const draftId = DraftId.make("draft-auto-moves");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+      threadId: ThreadId.make("thread-auto-moves"),
+      envMode: "local",
+      workspaceExplicit: true,
+    });
+  await using cleanup = new AsyncDisposableStack();
+  cleanup.defer(async () => {
+    await runAtomCommand(appAtomRegistry, environmentCatalog.remove, other);
+  });
+  await using app = await openApp(`/draft/${draftId}`);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    loadBalancingEnabled: true,
+  });
+  const connectionId = "bearer:other";
+  await runAtomCommand(
+    appAtomRegistry,
+    environmentCatalog.register,
+    new BearerConnectionRegistration({
+      target: new BearerConnectionTarget({ environmentId: other, label: "Other", connectionId }),
+      profile: new BearerConnectionProfile({
+        connectionId,
+        environmentId: other,
+        label: "Other",
+        httpBaseUrl: "http://other.test",
+        wsBaseUrl: "ws://other.test",
+      }),
+      credential: new BearerConnectionCredential({ token: "token" }),
+    }),
+  );
+  const draft = () => useComposerDraftStore.getState().getDraftSession(draftId);
+  await vi.waitFor(() => expect(draft()?.loadBalancedEnvironmentId).toBe(ENVIRONMENT_ID));
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await insertText("run where there is room");
+  busy = ENVIRONMENT_ID;
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(launchedOn).toEqual([other]));
+  expect(page.getByText("Message not sent").query()).toBeNull();
+
+  using _files = answerRpc(WS_METHODS.projectsReadFile, () =>
+    Effect.succeed({
+      relativePath: "t3.json",
+      contents: "",
+      byteLength: 0,
+      truncated: false,
+      exists: false,
+    }),
+  );
+  const projectRef = scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID);
+  const store = useComposerDraftStore.getState();
+  const changedNotice = page.getByText(/^Draft changed while preparing this message/);
+  for (const wait of ["pick", "base"] as const) {
+    const switched = DraftId.make(`draft-project-switch-${wait}`);
+    const loaded = Promise.withResolvers<void>();
+    store.setProjectDraftThreadId(projectRef, switched, {
+      threadId: ThreadId.make(`thread-project-switch-${wait}`),
+      envMode: "worktree",
+      workspaceExplicit: true,
+      environmentSelection: "auto",
+      loadBalancedEnvironmentId: ENVIRONMENT_ID,
+    });
+    // A model picked by hand moves along, so the switch itself is no edit.
+    store.setModelSelection(
+      switched,
+      { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
+      { explicit: true },
+    );
+    const listRefs = vi.fn((_input: never, _environmentId: EnvironmentId) =>
+      Effect.promise(() => loaded.promise).pipe(Effect.as({ refs: [] })),
+    );
+    using _refs = answerRpc(WS_METHODS.vcsListRefs, listRefs);
+    if (wait === "pick") reading = loaded.promise;
+    await app.router.navigate({ to: "/draft/$draftId", params: { draftId: switched } });
+    await expect.element(editor).toHaveTextContent("");
+    await userEvent.click(editor);
+    await insertText("start in the right place");
+    await userEvent.keyboard("{Enter}");
+    if (wait === "base")
+      await vi.waitFor(() => expect(listRefs).toHaveBeenCalledWith(expect.anything(), other));
+    await userEvent.click(page.getByRole("combobox", { name: "render" }));
+    await userEvent.click(page.getByRole("option", { name: /docs\s*On / }));
+    await vi.waitFor(() => expect(store.getDraftSession(switched)?.environmentId).toBe(other));
+    loaded.resolve();
+    // The message was meant for the first project, so nothing may start in the picked one.
+    await expect.element(changedNotice).toBeVisible();
+    expect(launchedOn).toEqual([other]);
+  }
+});
+
 it("sends a first worktree message once with the default ref after the branch list arrives", async () => {
-  using _environment = installFakeEnvironment([]);
+  // Its own project, since the branch list of the shared one may already be cached.
+  const projectId = ProjectId.make("project-first-worktree");
+  using _environment = installFakeEnvironment([], {
+    extraProjects: [{ id: projectId, title: "first-worktree" }],
+  });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -593,7 +806,7 @@ it("sends a first worktree message once with the default ref after the branch li
   const draftId = DraftId.make("draft-first-worktree-send");
   useComposerDraftStore
     .getState()
-    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, projectId), draftId, {
       envMode: "worktree",
       environmentSelection: "manual",
     });
@@ -3223,6 +3436,26 @@ it("folds large logs containing thread links in both focused and redirected past
   pasteLog(document.body, "unavailable");
   await expect.element(editor.getByText("pasted-text-2.txt")).toBeVisible();
   expect(editor.element().textContent).not.toContain("retrying build job");
+});
+
+it("text pasted while the composer is unfocused starts below a divider at its end", async () => {
+  const thread = threadWithHistory("paste-below-divider", 1);
+  using _environment = installFakeEnvironment([thread]);
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  useComposerDraftStore.getState().setPrompt(threadRef, "above\n---");
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(editor).toHaveTextContent("above");
+  (editor.element() as HTMLElement).blur();
+  const clipboardData = new DataTransfer();
+  clipboardData.setData("text/plain", "below");
+  document.body.dispatchEvent(
+    new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+  );
+  await expect.element(editor).toHaveTextContent("abovebelow");
+  expect(useComposerDraftStore.getState().getComposerDraft(threadRef)?.prompt).toBe(
+    "above\n---\nbelow",
+  );
 });
 
 // ChatView calls this once per render, so its calls count the screen's renders.

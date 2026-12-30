@@ -83,6 +83,9 @@ export type PreviewStreamInput =
       readonly buttons: number;
       readonly clickCount: number;
       readonly modifiers: number;
+      /** Connection-local image number and the CSS viewport used to map a press. */
+      readonly paintedFrame?: number;
+      readonly viewport?: PreviewStreamViewport;
     }
   | {
       readonly type: "wheel";
@@ -224,7 +227,7 @@ export interface PreviewStreamTarget {
 }
 
 export interface PreviewStreamEvents {
-  readonly onFrame: (jpeg: ArrayBuffer) => void;
+  readonly onFrame: (jpeg: ArrayBuffer, frameNumber: number) => void;
   readonly onViewport: (viewport: PreviewStreamViewport) => void;
   readonly onProbe?: (probe: PreviewStreamProbe) => void;
   readonly onPointer?: (pointer: PreviewStreamPointer) => void;
@@ -300,6 +303,7 @@ export function createPreviewStreamClient(
     ws.binaryType = "arraybuffer";
     socket = ws;
     let opened = false;
+    let frameNumber = 0;
     let unavailable: string | null = null;
     let hostSetup: PreviewStreamHostSetup | null = null;
     ws.addEventListener("open", () => {
@@ -313,7 +317,7 @@ export function createPreviewStreamClient(
         failures = 0;
         ws.send(ACK_MESSAGE);
         // An empty message is the server timing the link by its ack.
-        if (event.data.byteLength > 0) events.onFrame(event.data);
+        if (event.data.byteLength > 0) events.onFrame(event.data, ++frameNumber);
         return;
       }
       if (typeof event.data !== "string") return;
@@ -506,7 +510,7 @@ export function createPreviewStreamClient(
 }
 
 export interface PreviewFramePainter {
-  readonly paint: (jpeg: ArrayBuffer) => void;
+  readonly paint: (jpeg: ArrayBuffer, onFramePainted?: () => void) => void;
   readonly stop: () => void;
 }
 
@@ -518,8 +522,11 @@ export function createPreviewFramePainter(
   const context = canvas.getContext("2d");
   let stopped = false;
   let decoding = false;
-  let waiting: ArrayBuffer | null = null;
-  const draw = (jpeg: ArrayBuffer) => {
+  let waiting: {
+    readonly jpeg: ArrayBuffer;
+    readonly onFramePainted: (() => void) | undefined;
+  } | null = null;
+  const draw = (jpeg: ArrayBuffer, onFramePainted?: () => void) => {
     decoding = true;
     void createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }))
       .then((bitmap) => {
@@ -533,6 +540,7 @@ export function createPreviewFramePainter(
         }
         context.drawImage(bitmap, 0, 0);
         bitmap.close();
+        onFramePainted?.();
         onPainted?.();
       })
       .catch(() => undefined)
@@ -540,14 +548,14 @@ export function createPreviewFramePainter(
         decoding = false;
         const next = waiting;
         waiting = null;
-        if (next && !stopped) draw(next);
+        if (next && !stopped) draw(next.jpeg, next.onFramePainted);
       });
   };
   return {
-    paint: (jpeg) => {
+    paint: (jpeg, onFramePainted) => {
       if (stopped) return;
-      if (decoding) waiting = jpeg;
-      else draw(jpeg);
+      if (decoding) waiting = { jpeg, onFramePainted };
+      else draw(jpeg, onFramePainted);
     },
     stop: () => {
       stopped = true;

@@ -597,6 +597,7 @@ export interface ThreadManagementServiceShape {
       | "activityCandidatesOnly"
       | "worktreePath"
       | "threadIds"
+      | "isolateUnreadable"
     >,
   ) => Effect.Effect<OrchestrationV2ThreadShellSnapshot, Orchestrator.OrchestratorV2Error>;
   readonly listActiveSubagentThreadIds: Orchestrator.OrchestratorV2["Service"]["listActiveSubagentThreadIds"];
@@ -604,7 +605,10 @@ export interface ThreadManagementServiceShape {
   readonly listActiveShellIndex: Orchestrator.OrchestratorV2["Service"]["listActiveShellIndex"];
   readonly listOlderSettledThreads: Orchestrator.OrchestratorV2["Service"]["listOlderSettledThreads"];
   readonly readShellSnapshot: (
-    options?: Pick<ShellSnapshotOptions, "location" | "familyOf" | "worktreePath" | "threadIds">,
+    options?: Pick<
+      ShellSnapshotOptions,
+      "location" | "familyOf" | "worktreePath" | "threadIds" | "isolateUnreadable"
+    >,
   ) => Effect.Effect<
     Effect.Effect<OrchestrationV2ThreadShellSnapshot, Orchestrator.OrchestratorV2Error>,
     Orchestrator.OrchestratorV2Error
@@ -1266,13 +1270,15 @@ const make = Effect.gen(function* () {
   const steerQueuedRun: ThreadManagementServiceShape["steerQueuedRun"] = Effect.fn(
     "ThreadManagementService.steerQueuedRun",
   )(function* (input) {
-    const target = yield* orchestrator.getThreadRecords(input.threadId, [
-      "runs",
-      "providerTurns",
-      "runtimeRequests",
-      "providerThreads",
-      "providerSessions",
-    ]);
+    const target = yield* orchestrator.getThreadRecords(
+      input.threadId,
+      ["runs", "providerTurns", "runtimeRequests", "providerThreads", "providerSessions"],
+      {
+        runStatuses: ["running"],
+        runningProviderTurnsOnly: true,
+        runtimeRequestStatuses: ["pending"],
+      },
+    );
     const steerableRun = latestSteerableRun(target);
     // Early exits only; the orchestrator decides again under the thread lock.
     if (steerableRun === undefined) return false;

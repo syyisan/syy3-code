@@ -111,7 +111,7 @@ export const withMachineLock = <A, E, R>(
     ),
   );
 
-const holdLock = (lockKey: string, file: string) =>
+const acquireLock = (file: string) =>
   Effect.acquireRelease(
     Effect.tryPromise({
       try: async () => {
@@ -136,15 +136,38 @@ const holdLock = (lockKey: string, file: string) =>
     }),
     // A compromised lease rejects on release; the update has already finished by then.
     (release) => Effect.promise(() => release().catch(() => undefined)),
-  ).pipe(
-    // oxlint-disable-next-line t3code/no-unbounded-retry -- lock wait: retries only while another server holds the update lock; ends when it is released or its lease goes stale
+  );
+
+const warnLockUnusable = (lockKey: string, error: MachineLockError) =>
+  Effect.logWarning("Could not lock provider update across servers", {
+    lockKey,
+    cause: String(error.cause),
+  });
+
+const holdLock = (lockKey: string, file: string) =>
+  acquireLock(file).pipe(
+    // oxlint-disable-next-line t3code/no-unbounded-retry -- lock wait: retries only while another server or an update check holds the update lock; ends when it is released or its lease goes stale
     Effect.retry({ while: (error) => error.held, schedule: Schedule.spaced("1 second") }),
+    Effect.catch((error) => warnLockUnusable(lockKey, error)),
+  );
+
+/**
+ * Holds off provider updates that take `lockKey` while `run` works, and skips `run` while the lock
+ * is held: an update check would otherwise wait for the whole installer. Returns whether it ran.
+ */
+export const runUnlessUpdating = <E, R>(
+  lockKey: string,
+  run: Effect.Effect<void, E, R>,
+  directory = lockDirectory(),
+): Effect.Effect<boolean, E, R> =>
+  Effect.promise(() => NodeFSP.mkdir(directory, { recursive: true }).catch(() => undefined)).pipe(
+    Effect.andThen(acquireLock(machineLockFile(lockKey, directory))),
+    Effect.as(true),
     Effect.catch((error) =>
-      Effect.logWarning("Could not lock provider update across servers", {
-        lockKey,
-        cause: String(error.cause),
-      }),
+      error.held ? Effect.succeed(false) : warnLockUnusable(lockKey, error).pipe(Effect.as(true)),
     ),
+    Effect.tap((available) => (available ? run : Effect.void)),
+    Effect.scoped,
   );
 
 const WORK_LEASE_PREFIX = "work-";

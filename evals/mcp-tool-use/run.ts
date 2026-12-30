@@ -1,5 +1,9 @@
 #!/usr/bin/env node
 // @effect-diagnostics nodeBuiltinImport:off
+import * as McpToolExposure from "../../apps/server/src/mcp/McpToolExposure.ts";
+import { proxyTool, proxyToolArgumentError } from "../../apps/server/src/mcp/proxyTool.ts";
+import { ToolSearchToolkit } from "../../apps/server/src/mcp/toolkits/toolSearch/tools.ts";
+import { registryDefersMcpTools } from "../../packages/provider-acp-registry/src/server/mcpToolExposure.ts";
 /**
  * Replays small fake threads on a Claude, Codex or Pi model to check T3's MCP tool use. A trimmed
  * harness capture supplies the prompt and native tools; a cheap model plays the shell. See
@@ -39,6 +43,7 @@ import { Tool } from "effect/ai";
 import * as McpSchema from "effect/ai/McpSchema";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
+import { consoleMessageFromEvent } from "../../apps/server/src/htmlRender/headlessChrome.ts";
 import { SourceControlRateLimitPausedError } from "../../packages/source-control-core/src/server/SourceControlRateLimit.ts";
 import { PullRequestUrlInvalidError } from "../../apps/server/src/pullRequest/pullRequestTarget.ts";
 import * as PullRequestWatchModule from "../../apps/server/src/orchestration-v2/pullRequestWatch.ts";
@@ -89,6 +94,8 @@ import { IssuesToolkit } from "../../apps/server/src/mcp/toolkits/issues/tools.t
 import { MessageToolkit } from "../../apps/server/src/mcp/toolkits/message/tools.ts";
 import { NotifyToolkit } from "../../apps/server/src/mcp/toolkits/notify/tools.ts";
 import { OrchestratorToolkit } from "../../apps/server/src/mcp/toolkits/orchestrator/tools.ts";
+import { EnvironmentThemeRefusedError } from "../../apps/server/src/environmentTheme.ts";
+import { decodePreviewActInput } from "../../apps/server/src/mcp/toolkits/preview/handlers.ts";
 import { PreviewToolkit } from "../../apps/server/src/mcp/toolkits/preview/tools.ts";
 import { PreviewControlsToolkit } from "../../apps/server/src/mcp/toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "../../apps/server/src/mcp/toolkits/project/tools.ts";
@@ -383,6 +390,7 @@ const McpToolUseWorld = Schema.StructWithRest(
     devices: Schema.optional(Schema.Array(DeviceSummary)),
     /** Labels of the SSH device hosts in `devices`, by id. The local host always exists. */
     deviceHosts: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+    simlockDeviceHosts: Schema.optional(Schema.Array(Schema.String)),
     /**
      * agent-device sessions that prior turns started, by device id, with the app `open` put in
      * each. Otherwise a device's session starts at its launcher's first `open` in the sample.
@@ -551,6 +559,7 @@ export const McpToolUseCase = Schema.Struct({
     role: Schema.Literals(["top", "delegated-child", "native-subagent"]),
     /** Runs only on this harness, for cases whose right answer depends on it. */
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
+    acpToolList: Schema.optional(Schema.Literals(["registry", "proxy"])),
     /** The Linked environments beta is on, so T3 lists its link tools. */
     linkedEnvironments: Schema.optional(Schema.Boolean),
     /** false: the project is on no forge T3 reads, so T3 hides its forge tools. */
@@ -1588,6 +1597,12 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
   };
 };
 
+const decodePreviewAction = Schema.decodeUnknownEffect(
+  PreviewToolkit.tools.preview_act.parametersSchema,
+);
+const validatePreviewAction = (input: unknown) =>
+  decodePreviewAction(input).pipe(Effect.flatMap(decodePreviewActInput), Effect.result);
+
 /**
  * A `{"$sequence": [...]}` mock answers its nth call with the nth result, then repeats the last.
  * A `{"$byArgs": [{"args": {...}, "result": ...}]}` mock answers with the first entry whose `args`
@@ -1763,6 +1778,24 @@ export const buildMessages = (sample: Sample) => {
     // One call per step, as most real turns run them.
     for (const { id, name, input, result, tool, prior } of calls) {
       push("assistant", { type: "tool_use", id, name, input });
+      if (
+        normalizeToolName(tool.name) === "preview_act" &&
+        isRecord(result) &&
+        result.$validatePreviewAction === true
+      ) {
+        const decoded = Effect.runSync(validatePreviewAction(input));
+        const answer = toolResult(id, decoded._tag === "Failure" ? decoded.failure.message : {});
+        push("user", decoded._tag === "Failure" ? { ...answer, is_error: true } : answer);
+        continue;
+      }
+      if (
+        testCase.setup.acpToolList &&
+        normalizeToolName(name) === "tool_call" &&
+        result === "default"
+      ) {
+        push("user", acpProxyReply(sample, id, isRecord(input) ? input : {}));
+        continue;
+      }
       const replayed =
         normalizeToolName(tool.name) === "orchestrator_capabilities"
           ? capabilities(sample, result)
@@ -3155,6 +3188,31 @@ const productRefusal = (sample: Sample, name: string, input: Readonly<Record<str
   return undefined;
 };
 
+const acpExposure = (tools: ReadonlyArray<ApiTool>) =>
+  McpToolExposure.make(
+    () =>
+      tools.map((tool) => ({
+        name: normalizeToolName(tool.name),
+        description: typeof tool.description === "string" ? tool.description : "",
+        inputSchema: tool.input_schema,
+      })),
+    () => Effect.void,
+  );
+
+const acpProxyReply = (sample: Sample, id: string, input: Readonly<Record<string, unknown>>) => {
+  const target = valueText(input.name);
+  const args = isRecord(input.arguments) ? input.arguments : {};
+  const schema = sample.base.t3.find((tool) => normalizeToolName(tool.name) === target);
+  const problem =
+    proxyToolArgumentError(input) ??
+    (schema ? schemaProblem(schema.input_schema, args) : `Tool '${target}' not found`);
+  const result = toolResult(
+    id,
+    problem ?? nextMock(sample, target, sample.testCase.setup.mocks?.[target], args) ?? {},
+  );
+  return problem === undefined ? result : { ...result, is_error: true };
+};
+
 export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(function* (
   sample: Sample,
   config: Config,
@@ -3182,6 +3240,17 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
   if (!base.codex && !viaCode && !hasTool(tools, call.name)) {
     const error = `InputValidationError: ${call.name} is deferred. Load it with ToolSearch first.`;
     return failed(`<tool_use_error>${error}</tool_use_error>`);
+  }
+  if (testCase.setup.acpToolList !== undefined) {
+    if (name === "tool_search") {
+      return toolResult(
+        call.id,
+        yield* acpExposure(base.t3).search("replay", valueText(input.query), {
+          mode: "deferred-proxy",
+        }),
+      );
+    }
+    if (name === "tool_call") return acpProxyReply(sample, call.id, input);
   }
   if (name === "ToolSearch") {
     const max = typeof input.max_results === "number" ? input.max_results : 5;
@@ -3217,6 +3286,10 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
           environmentId: EVAL_ENVIRONMENT_ID,
         }).message,
       );
+    if (name === "preview_act" && isRecord(mock) && mock.$validatePreviewAction === true) {
+      const decoded = yield* validatePreviewAction(input);
+      return decoded._tag === "Failure" ? failed(decoded.failure.message) : toolResult(call.id, {});
+    }
     const previewError = previewFailure(mock);
     if (previewError !== undefined) return failed(previewError.message);
   }
@@ -3239,6 +3312,27 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
           .message,
       );
     }
+  }
+  if (name === "html_preview" && isRecord(mock) && Array.isArray(mock.$consoleEvents)) {
+    return toolResult(call.id, {
+      width: 728,
+      contentHeight: 80,
+      capturedHeight: 80,
+      consoleMessages: mock.$consoleEvents.flatMap((event: unknown) => {
+        if (!isRecord(event) || typeof event.method !== "string") return [];
+        const message = consoleMessageFromEvent(event.method, event.params);
+        return message === undefined ? [] : [message];
+      }),
+    });
+  }
+  if (name === "t3_theme_read" && isRecord(mock) && mock.$noPublishedThemes === true) {
+    return failed(
+      new EnvironmentThemeRefusedError({
+        themeId: valueText(input.themeId),
+        problem: "is not a published theme.",
+        known: [],
+      }).message,
+    );
   }
   // `{"$error": "..."}` fails the call with that text, as T3 reports a forge error.
   if (isRecord(mock) && typeof mock.$error === "string") return failed(mock.$error);
@@ -4746,7 +4840,36 @@ const main = Effect.gen(function* () {
       ),
     );
   }
-  const baseFor = (testCase: McpToolUseCase) => bases.get(baseKey(testCase)) ?? base;
+  const baseFor = (testCase: McpToolUseCase) => {
+    const original = bases.get(baseKey(testCase)) ?? base;
+    const list = testCase.setup.acpToolList;
+    if (list === undefined) return original;
+    const proxy = list === "proxy" || registryDefersMcpTools(false) === "proxy";
+    const t3 = original.t3;
+    const search = ToolSearchToolkit.tools.tool_search;
+    const { name, description, inputSchema } = proxyTool;
+    const metadata = [
+      {
+        name: T3_PREFIX + search.name,
+        description: Tool.getDescription(search) ?? "",
+        input_schema: advertisedJsonSchema(search),
+      },
+      { name: T3_PREFIX + name, description: description ?? "", input_schema: inputSchema },
+    ];
+    const exposure = acpExposure(t3);
+    return {
+      ...original,
+      system: [text(T3_CODE_ORCHESTRATION_INSTRUCTIONS)],
+      reminders: [],
+      gitStatusAt: 0,
+      nativeTools: proxy
+        ? [...t3, ...metadata].filter((tool) =>
+            exposure.isListed("replay", normalizeToolName(tool.name), "deferred-proxy"),
+          )
+        : t3,
+      deferred: [],
+    };
+  };
   const effort =
     flags.effort ??
     base.codex?.reasoning.effort ??

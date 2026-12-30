@@ -1770,8 +1770,8 @@
   "2d707aa220f213ec": "{attempt, plural, one {Usage limit reached after {progress} retries} other {Usage limit reached after {progress} retries}}",
   "7988500254403038": "{attempt, plural, one {Provider error after {progress} retries} other {Provider error after {progress} retries}}",
   "ed8b45cc0303e955": "Provider retry stopped ({progress})",
-  "1578f868b0020f5f": "Retrying in {delay}ms.",
-  "4c9a0b64f128da3a": "Retrying in {delay}s.",
+  "5db2656f7bd928fe": "Waiting {delay}ms before retry.",
+  "66d80f2a0e82a2df": "Waiting {delay}s before retry.",
   "5de030e595796117": "Created thread",
   "c392becd445ecdba": "Thinking",
   "c01f9d3f3624c903": "Command",
@@ -7473,6 +7473,7 @@
   "25fa8592a887a29b": "Failed to copy {term, select, mr {merge request} cr {change request} other {pull request}} checkout command to the clipboard.",
   "ff49cda2006d155a": "Couldn't check stack membership",
   "be49947d8fca9505": "Checking stack membership…",
+  "36525692ac54f77c": "Resolve all threads before merging",
   "a2e58d83bc5daf36": "Auto-merge",
   "6a2b21500ebf1305": "Collapse {term, select, mr {merge request} cr {change request} other {pull request}} panel",
   "9f07c0e2e791c6b0": "{count, plural, one {{formatted} changed file} other {{formatted} changed files}}",
@@ -9727,7 +9728,7 @@
   "13e86eb5d8287a71": "Show a predicted next message in the empty composer after a Claude or Codex turn. Tab uses it. Each is an extra cached request on your plan. Needs Codex 0.165+. Claude threads update on restart.",
   "d4b2a2ec812aafb0": "Suggest next prompt",
   "298c7150a7621c80": "Simlock device hosts",
-  "aaad7c3cd99e2184": "On a Mac, clone new worktrees from a checkout cached in the data folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.",
+  "b9d45dd6085f0569": "On Windows and Linux, prepares a new thread’s worktree while you type. If you don’t send, it’s deleted after five minutes. On a Mac, clones new worktrees from a cached checkout, which is deleted when you turn this off.",
   "f9904f78d3003f58": "Fast worktree checkout",
   "12955cd20ffa8d31": [
     "Share a thread with a guest who watches it live and sends messages you approve. Needs Remote Connect: sign in and link this machine in",
@@ -11895,6 +11896,7 @@
   "07f0bfc5be460f49": "Default side chat model",
   "1917751a6daa8585": "When closing the window",
   "7212752d4ed1be76": "minimize taskbar close button running work active turn workflow scheduled task",
+  "6fc9dfa5010916e3": "system tray background hide keep running agents remote",
   "df36b033597a8ca0": "Delete one-time tasks after success",
   "d2d48ea548e45bb0": "automation scheduled once run at remove delete finished completed succeeded",
   "a8a6da6439b8333e": "generated thread titles source control content default provider",
@@ -12693,6 +12695,8 @@
   "9ce087e5fa7c2c9e": "Ask",
   "34083729fc64217f": "Always close",
   "336b30a025b43d10": "Always minimize",
+  "ca797e3478050c7b": "Keep in tray",
+  "a023642d38cd4127": "Closing the main window always keeps {appName} running in the system tray, so agents and remote connections keep working. Open or quit it from the tray icon. If your desktop has no system tray, the window is minimized instead.",
   "16c77f8b490d2bbf": "Reset window close behavior to default",
   "15603742f62cc5cb": "Use this model when available. Otherwise, inherit the parent chat's model.",
   "152e324ed50eaad2": "Showing models from {environment}.",
@@ -12701,6 +12705,7 @@
   "fd98d83e4153203f": "Delete a one-time task once its run finishes successfully. A run that fails, is interrupted, or is postponed keeps the task so you can check the result.",
   "98fae6cbc1c61710": "Reset delete one-time tasks after success to default",
   "532864d41d0080f7": "When work is running or a scheduled task is pending, choose what happens when you close the main window.",
+  "7263725d90c38e3d": "Turn on notifications",
   "e3fc97c936217577": "These settings are only available in the desktop app.",
   "c0fce4a3555c5c17": "Connect",
   "0d1eba54ff075d77": "Use it",
@@ -14825,5 +14830,47 @@
   "145a343680336790": "Could not send \"{reply}\"",
   "ce7d78e07d8c4785": "Suggested replies",
   "90e121a5c829d347": "Sending in {seconds}s",
-  "050b3ddfc248144b": "Dismiss suggested replies"
+  "050b3ddfc248144b": "Dismiss suggested replies",
+  "7e93979b8ae08e42": "Remove override for {name}",
+  "de81492d0ed87b4d": "{label} account for {owner} on {host}",
+  "3298555b9da2bb9e": "{label} account for {repository} on {host}",
+  "acd62b9f0eceeb0d": "{label} account for {repository}",
+  "1637e0632f4a8e6e": "{label} account · {environment}",
+  "d346daa1bd35bb57": "{label} account",
+  "f2dec6ddcf3f80d1": "The login chosen for {repository} is not signed in on the server, so its pull requests and issues can't be read or changed. Choose another login.",
+  "b6022babe526bacf": "The login this app reads and changes pull requests and issues in {repository} as. Default follows the {owner} owner in Source control settings. Agents, terminals, and Git push and pull are not affected.",
+  "ee6b90e6f14ca6b5": [
+    "Default (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
+  "affaa9baf4210546": "Default",
+  "41326c544d3e9910": [
+    "This login is not signed in on the server, so ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " can't be read or changed. Choose another login or remove the override."
+  ],
+  "1c62629150f90c20": "All of this owner's repositories",
+  "d474542c17ada902": "Add override",
+  "8c55d525001ecbb6": "Repository owners",
+  "4e15e440ba9dc3f5": "Repositories",
+  "a53fb5c2c4ea1862": "Default account",
+  "db7510b9fd01d062": "Overrides",
+  "46e22b36c46dcc3b": "An override picks the login this app reads and changes pull requests and issues as, for one owner or repository. It is the only login used there, even with a saved token. Agents, terminals, and Git push and pull are not affected.",
+  "5aa7c9b16c032d0f": "Every repository uses the default account.",
+  "188d016a1c464760": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " is set on the server, so it replaces the default account until it is unset. Overrides keep their own login."
+  ]
 }

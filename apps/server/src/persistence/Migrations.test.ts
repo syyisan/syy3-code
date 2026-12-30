@@ -9,6 +9,7 @@ import * as Path from "effect/Path";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Ref from "effect/Ref";
 import * as Logger from "effect/Logger";
@@ -87,7 +88,7 @@ describe("runMigrations", () => {
         `;
         }
         if (shape === "fork at 197 with inherited indexes") yield* Migration198;
-        const applied = yield* runMigrations();
+        const applied = yield* runMigrations({ toMigrationInclusive: 198 });
         if (upgrade) assert.deepStrictEqual(applied, [[198, "WorkflowRunReferenceLookup"]]);
         else assert.includeDeepMembers(applied, [[198, "WorkflowRunReferenceLookup"]]);
         const indexes = yield* sql<{ name: string }>`
@@ -106,7 +107,7 @@ describe("runMigrations", () => {
           refs.map(({ run_id }) => run_id),
           upgrade ? ["old-run"] : [],
         );
-        assert.deepStrictEqual(yield* runMigrations(), []);
+        assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 198 }), []);
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
@@ -251,9 +252,10 @@ describe("runMigrations", () => {
       `;
       const indexNames = indexes.map((row) => row.name);
       assert.notInclude(indexNames, "idx_orch_events_correlation_id");
+      // Migration 199
+      assert.notInclude(indexNames, "idx_orch_events_stream_sequence");
       for (const kept of [
         "idx_orch_events_stream_version",
-        "idx_orch_events_stream_sequence",
         "idx_orch_events_command_id",
         "idx_orchestration_events_agent_stream_sequence",
       ]) {
@@ -324,6 +326,66 @@ describe("runMigrations", () => {
   );
 
   it.effect.each([
+    [199, "CREATE INDEX idx_orch_events_command_id"],
+    [200, "orchestration_v2_projection_messages_resuming_idx"],
+    [201, "orchestration_v2_projection_subagents_running_native_idx"],
+    [202, "orchestration_v2_projection_metadata"],
+    [203, "CREATE INDEX orchestration_v2_projection_subagents_provider_thread_idx"],
+  ] as const)(
+    "a stop inside migration %s changes nothing, and the next start runs it",
+    ([id, statement]) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const schema = sql`SELECT name, sql FROM sqlite_master ORDER BY name`;
+        yield* runMigrations({ toMigrationInclusive: id - 1 });
+        const before = [yield* schema, yield* history];
+        const stopped = yield* Effect.exit(
+          runMigrations().pipe(
+            Effect.provideService(Statement.CurrentTransformer, (next) =>
+              next.compile()[0].includes(statement) ? Effect.die("stopped") : Effect.succeed(next),
+            ),
+          ),
+        );
+        assert.isTrue(Exit.isFailure(stopped));
+        assert.deepStrictEqual([yield* schema, yield* history], before);
+
+        assert.deepStrictEqual(
+          yield* runMigrations(),
+          migrationManifest.filter(([pending]) => pending >= id),
+        );
+        const recovered = yield* schema;
+        const fresh = yield* runMigrations().pipe(
+          Effect.andThen(
+            Effect.flatMap(
+              SqlClient.SqlClient,
+              (other) => other`SELECT name, sql FROM sqlite_master ORDER BY name`,
+            ),
+          ),
+          Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
+        );
+        assert.deepStrictEqual(recovered, fresh);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("builds the resuming message index past a malformed user message", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 199 });
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES ('broken', 'thread-a', 'user', 0, '2026-01-01', '2026-01-01', 'not json')
+      `;
+      yield* runMigrations({ toMigrationInclusive: 200 });
+      const indexes = yield* sql`PRAGMA index_list(orchestration_v2_projection_messages)`;
+      assert.include(
+        indexes.map((index) => index.name),
+        "orchestration_v2_projection_messages_resuming_idx",
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect.each([
     // A quarter of the file in each of four readers.
     { platform: "linux", availableMiB: 4096, reads: [0, 33, 66, 99].map((skip) => [skip, 33]) },
     // Three quarters of 64 MiB, so the file does not push itself out of the cache.
@@ -367,12 +429,12 @@ describe("runMigrations", () => {
         );
         yield* Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
-          yield* runMigrations({ toMigrationInclusive: 192 });
+          yield* runMigrations({ toMigrationInclusive: 198 });
           yield* sql`CREATE TABLE padding(value BLOB)`;
           yield* sql`INSERT INTO padding VALUES (zeroblob(${130 * MiB}))`;
-          yield* runMigrations({ toMigrationInclusive: 193 });
+          yield* runMigrations({ toMigrationInclusive: 199 });
           // Nothing left reads every row, so the next start does not read the file again.
-          yield* runMigrations({ toMigrationInclusive: 193 });
+          yield* runMigrations({ toMigrationInclusive: 199 });
         }).pipe(
           Effect.provide(NodeSqliteClient.layer({ filename })),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),

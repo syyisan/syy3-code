@@ -750,6 +750,7 @@ function makeLocalCommandHarness(input: {
   readonly failReadsAfterRunning?: boolean;
   readonly missingProviderSession?: boolean;
   readonly recoveryReadFailure?: string;
+  readonly nativeTurnKept?: Effect.Effect<boolean>;
   readonly previousTurn?: {
     readonly runStatus: "failed" | "completed" | "interrupted";
     readonly turnStatus: "running" | "completed" | "interrupted";
@@ -1678,6 +1679,9 @@ function makeLocalCommandHarness(input: {
                     providerSession,
                     ensureThread: () => Effect.succeed(providerThread),
                     resumeThread: () => Effect.succeed(projection.providerThreads[0]),
+                    ...(input.nativeTurnKept === undefined
+                      ? {}
+                      : { nativeTurnKept: () => input.nativeTurnKept }),
                     ...(input.applyPreparedCompaction === undefined
                       ? {}
                       : {
@@ -1757,7 +1761,13 @@ function makeLocalCommandHarness(input: {
         ),
   );
   const writeIfRunCurrent = vi.fn<EventSink.EventSinkV2["Service"]["writeIfRunCurrent"]>(
-    ({ events: incoming, activeAttemptId, expectedStatus }) =>
+    ({
+      events: incoming,
+      activeAttemptId,
+      expectedStatus,
+      keepEndedProviderTurns,
+      whileProviderTurnsStopped,
+    }) =>
       "writeFailure" in input
         ? Effect.fail(
             new EventSink.EventSinkWriteError({
@@ -1770,15 +1780,37 @@ function makeLocalCommandHarness(input: {
             const committed =
               current !== undefined &&
               current.activeAttemptId === activeAttemptId &&
-              current.status === expectedStatus;
-            if (committed) {
-              for (const event of incoming) {
-                expect(isDomainEvent(event)).toBe(true);
-                events.push(event);
-                projection = ProjectionStore.applyToProjection(projection, event);
-              }
+              current.status === expectedStatus &&
+              !projection.providerTurns.some(
+                (turn) =>
+                  whileProviderTurnsStopped?.includes(turn.id) === true &&
+                  turn.status !== "cancelled" &&
+                  turn.status !== "interrupted",
+              );
+            if (!committed) return { committed, storedEvents: [] };
+            const stored = incoming.filter(
+              (event) =>
+                keepEndedProviderTurns !== true ||
+                event.type !== "provider-turn.updated" ||
+                projection.providerTurns.some(
+                  (turn) => turn.id === event.payload.id && turn.status === "running",
+                ),
+            );
+            for (const event of stored) {
+              expect(isDomainEvent(event)).toBe(true);
+              events.push(event);
+              projection = ProjectionStore.applyToProjection(projection, event);
             }
-            return { committed, storedEvents: [] };
+            return {
+              committed,
+              storedEvents: stored.map((event, sequence) => ({
+                sequence,
+                commandId: null,
+                causationEventId: null,
+                correlationId: null,
+                event,
+              })),
+            };
           }),
   );
   const resolveRuntimePolicy = vi.fn(
@@ -3143,6 +3175,152 @@ effectIt.effect("holds the provider session while a turn waits on its checkpoint
 
     expect(harness.heldAtBaseline).toEqual([input.providerThread.id]);
     expect(harness.heldTurnStarts.size).toBe(0);
+  }),
+);
+
+effectIt.effect("keeps a completion reported while a stopped turn's history is checked", () =>
+  Effect.gen(function* () {
+    const update = (patch: Partial<OrchestrationV2ThreadProjection["providerTurns"][number]>) => {
+      const projection = harness.projection();
+      harness.setProjection({
+        ...projection,
+        providerTurns: projection.providerTurns.map((turn) => ({ ...turn, ...patch })),
+      });
+    };
+    const harness = makeLocalCommandHarness({
+      text: "Continue",
+      previousTurn: { runStatus: "interrupted", turnStatus: "interrupted" },
+      nativeTurnKept: Effect.sync(() => {
+        update({ status: "completed" });
+        return false;
+      }),
+    });
+    update({
+      nativeTurnRef: {
+        driver: harness.projection().providerThreads[0]!.driver,
+        nativeId: "stopped-native-turn",
+        strength: "strong",
+      },
+    });
+    const { runs, updatedAt } = harness.projection();
+    harness.setProjection({
+      ...harness.projection(),
+      runs: [
+        { ...runs[0]!, startedAt: updatedAt },
+        { ...runs[1]!, ordinal: 2 },
+      ],
+    });
+
+    yield* harness.start;
+
+    const stopped = harness.projection().providerTurns[0]!;
+    expect(stopped.status).toBe("completed");
+    expect(stopped.promptDropped).toBeUndefined();
+    expect(harness.projection().runs.at(-1)?.status).toBe("running");
+    expect(harness.startRootRun).toHaveBeenCalledOnce();
+  }),
+);
+
+effectIt.effect.each([
+  { status: "completed", rejected: false },
+  { status: "completed", rejected: true },
+  { status: "failed", rejected: true },
+] as const)(
+  "keeps a $status outcome while recovering an abandoned turn (interrupt rejected: $rejected)",
+  ({ status, rejected }) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        previousTurn: { runStatus: "interrupted", turnStatus: "running" },
+      });
+      const interrupt = harness.interruptTurn.getMockImplementation()!;
+      harness.interruptTurn.mockImplementation((request) =>
+        interrupt(request).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              const projection = harness.projection();
+              harness.setProjection({
+                ...projection,
+                providerTurns: projection.providerTurns.map((turn) => ({
+                  ...turn,
+                  status,
+                  completedAt: projection.updatedAt,
+                })),
+              });
+            }),
+          ),
+          Effect.tap(() =>
+            rejected
+              ? Effect.fail(
+                  new ProviderAdapter.ProviderAdapterInterruptError({
+                    driver: ProviderDriverKind.make("codex"),
+                    providerThreadId: request.providerThread.id,
+                    providerTurnId: request.providerTurnId,
+                    cause: "The turn already ended.",
+                  }),
+                )
+              : Effect.void,
+          ),
+        ),
+      );
+
+      yield* harness.start;
+
+      expect(harness.interruptTurn).toHaveBeenCalledOnce();
+      expect(harness.projection().providerTurns[0]?.status).toBe(status);
+      expect(harness.projection().runs.at(-1)?.status).toBe("running");
+      expect(harness.startRootRun).toHaveBeenCalledOnce();
+    }),
+);
+
+effectIt.effect("finds the Stop request of a run after one failed read", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "Continue",
+      previousTurn: { runStatus: "failed", turnStatus: "running" },
+    });
+    yield* harness.start;
+    const { loadRunInterruptReason, run } = harness.startRootRun.mock.calls[0]![0];
+    const projection = harness.projection();
+    harness.setProjection({
+      ...projection,
+      turnItems: [
+        {
+          id: TurnItemId.make("stop-request"),
+          threadId: run.threadId,
+          runId: run.id,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed",
+          title: null,
+          startedAt: projection.updatedAt,
+          completedAt: projection.updatedAt,
+          updatedAt: projection.updatedAt,
+          type: "run_interrupt_request",
+          message: "Stopped by the user",
+        } satisfies OrchestrationV2TurnItem,
+      ],
+    });
+    let reads = 0;
+    harness.getThreadRecords.mockImplementation(() =>
+      Effect.suspend(() => {
+        reads += 1;
+        return reads === 1
+          ? Effect.fail(
+              new ProjectionStore.ProjectionStoreReadError({
+                threadId: run.threadId,
+                cause: "database is locked",
+              }),
+            )
+          : Effect.succeed(harness.projection());
+      }),
+    );
+
+    expect(yield* loadRunInterruptReason!()).toBe("Stopped by the user");
   }),
 );
 

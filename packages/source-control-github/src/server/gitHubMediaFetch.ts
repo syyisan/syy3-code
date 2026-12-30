@@ -89,6 +89,21 @@ const uploadRepository = (request: SourceControlMediaRequest) => {
   return repository !== undefined && REPOSITORY_PATTERN.test(repository) ? repository : undefined;
 };
 
+/** The repository whose account reads the media: the one its URL names, else where it is shown. */
+const accountRepository = (request: SourceControlMediaRequest): string | null => {
+  const target = URL.parse(request.url);
+  const segments = target?.pathname.split("/").filter(Boolean) ?? [];
+  const named =
+    target?.hostname === "media.githubusercontent.com"
+      ? segments.slice(1, 3)
+      : target?.hostname === "raw.githubusercontent.com" ||
+          (target?.hostname === "github.com" && segments[0] !== "user-attachments")
+        ? segments.slice(0, 2)
+        : [];
+  const repository = named.length === 2 ? named.join("/") : request.repository;
+  return repository !== undefined && REPOSITORY_PATTERN.test(repository) ? repository : null;
+};
+
 export const make = Effect.gen(function* () {
   const credentials = yield* GitHubCredentials.GitHubCredentials;
   const rest = yield* GitHubRest.GitHubRest;
@@ -96,10 +111,12 @@ export const make = Effect.gen(function* () {
   const signedUrls = new Map<string, { readonly at: number; readonly url: string }>();
 
   // Both media hosts are served by github.com's account, which is the host `gh` stores it under.
-  // Read on every fetch, so media loads as soon as the user signs in.
-  const credential = Effect.suspend(() => credentials.get("github.com")).pipe(
-    Effect.orElseSucceed(() => null),
-  );
+  // Read on every fetch, so media loads as soon as the user signs in. A chosen account that is
+  // unavailable leaves the fetch without a token.
+  const credential = (repository: string | null) =>
+    Effect.suspend(() => credentials.get("github.com", repository)).pipe(
+      Effect.orElseSucceed(() => null),
+    );
 
   const fetchFollowingRedirects = Effect.fnUntraced(function* (
     url: string,
@@ -109,7 +126,9 @@ export const make = Effect.gen(function* () {
     let target = url;
     for (let hop = 0; ; hop += 1) {
       const authorization =
-        token !== null && isCredentialedHost(target) ? `Bearer ${Redacted.value(token)}` : null;
+        hop === 0 && token !== null && isCredentialedHost(target)
+          ? `Bearer ${Redacted.value(token)}`
+          : null;
       const response: HttpClientResponse.HttpClientResponse = yield* httpClient
         .execute(
           HttpClientRequest.get(target).pipe(
@@ -146,14 +165,17 @@ export const make = Effect.gen(function* () {
   // page. Rendering the link as markdown in the repository's context hands back a signed URL.
   const renderSignedUrl = Effect.fnUntraced(function* (url: string, repository: string) {
     const rendered = yield* rest
-      .rest({
-        host: "github.com",
-        operation: "renderMarkdown",
-        method: "POST",
-        path: "markdown",
-        accept: "text/html",
-        body: { text: `![](${url})`, mode: "gfm", context: repository },
-      })
+      .withRepositoryAccount(
+        { host: "github.com", repository },
+        rest.rest({
+          host: "github.com",
+          operation: "renderMarkdown",
+          method: "POST",
+          path: "markdown",
+          accept: "text/html",
+          body: { text: `![](${url})`, mode: "gfm", context: repository },
+        }),
+      )
       .pipe(Effect.orElseSucceed(() => null));
     if (rendered === null || rendered.status !== 200 || rendered.truncated) return null;
     for (const match of rendered.body.matchAll(/<img\b[^>]*\ssrc\s*=\s*(["'])(.*?)\1/giu)) {
@@ -186,6 +208,7 @@ export const make = Effect.gen(function* () {
         path: `${path}/tags/${encodeURIComponent(release.tag)}`,
       })
       .pipe(
+        Effect.provideService(FetchHttpClient.RequestInit, MANUAL_REDIRECT),
         Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
           host: "github.com",
           token: held.token,
@@ -207,7 +230,8 @@ export const make = Effect.gen(function* () {
     const target = URL.parse(request.url);
     const release = target === null ? null : gitHubReleaseAsset(target);
     if (release !== null) {
-      let held = yield* Effect.option(rest.credential("github.com"));
+      const owned = { repository: `${release.owner}/${release.repo}` };
+      let held = yield* Effect.option(rest.credential("github.com", owned));
       while (Option.isSome(held)) {
         const viaApi = yield* fetchReleaseAsset(release, request.headers, held.value).pipe(
           Effect.orElseSucceed(() => null),
@@ -216,13 +240,14 @@ export const make = Effect.gen(function* () {
         // The app reaches only repositories it is installed on; the user's own token may see more.
         held =
           held.value.source === "app"
-            ? yield* Effect.option(rest.credential("github.com", { personal: true }))
+            ? yield* Effect.option(rest.credential("github.com", { ...owned, personal: true }))
             : Option.none();
       }
       // A public release loads without the token, which a release download never needs.
       return yield* fetchFollowingRedirects(request.url, request.headers, null);
     }
-    const signedIn = yield* credential;
+    const account = accountRepository(request);
+    const signedIn = yield* credential(account);
     const repository = signedIn === null ? undefined : uploadRepository(request);
     const cacheKey =
       signedIn === null || repository === undefined
@@ -269,7 +294,7 @@ export const make = Effect.gen(function* () {
       MEDIA_CONTENT_TYPE_PATTERN.test(contentTypeOf(media))
     ) {
       // The render can run under another account if the user switched mid-request.
-      const current = yield* credential;
+      const current = yield* credential(account);
       if (current?.fingerprint === signedIn.fingerprint) {
         if (signedUrls.size >= SIGNED_URL_CACHE_MAX_ENTRIES) {
           const oldest = signedUrls.keys().next().value;

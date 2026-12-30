@@ -2,6 +2,7 @@ import {
   CommandId,
   isListedThreadLineage,
   linkOriginIsFenced,
+  type OrchestrationV2DomainEvent,
   type OrchestrationProjectShell,
   PROJECT_TRACKED_FOLDERS_MAX,
   ProjectId,
@@ -65,6 +66,8 @@ export interface ProjectCreateInput extends ProjectCreatePayload {
 
 export interface ProjectUpdateInput extends ProjectUpdatePayload {
   readonly expectedMissingWorkspaceRoot?: string;
+  /** Threads working in a folder under the old root continue in the same folder under the new one. */
+  readonly moveThreadFolders?: boolean;
   readonly commandId: CommandId;
   readonly projectId: ProjectId;
   /** Added to, and removed by path from, the list the project has when the update commits. */
@@ -487,6 +490,7 @@ export const make = Effect.gen(function* () {
     // Runs under the same lock just before the command first commits; a failure commits nothing,
     // so a retry runs it again, while a retry of a committed command skips it.
     beforeCommit?: Effect.Effect<void, ProjectOperationError>,
+    threadEvents?: Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, ProjectOperationError>,
   ) {
     const { projectId } = initial;
     const dispatchError = (cause: unknown) =>
@@ -527,6 +531,7 @@ export const make = Effect.gen(function* () {
           acceptedAt: now,
           event: planned.success,
           ...(beforeCommit === undefined ? {} : { beforeCommit }),
+          ...(threadEvents === undefined ? {} : { threadEvents }),
         });
         return { receipt };
       }
@@ -737,6 +742,78 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  const planThreadFolderMove = Effect.fn("ProjectService.planThreadFolderMove")(
+    function* (projectId: ProjectId, previousRoot: string, workspaceRoot: string) {
+      const snapshot = yield* threadProjections.getShellSnapshot({ projectId });
+      const changes: OrchestrationV2DomainEvent[] = [];
+      for (const { id: threadId } of [...snapshot.threads, ...snapshot.archivedThreads]) {
+        const thread = yield* threadProjections.getThread(threadId);
+        if (
+          thread.projectId !== projectId ||
+          thread.worktreePath === null ||
+          !isWithinRoot(path, thread.worktreePath, previousRoot)
+        )
+          continue;
+        changes.push({
+          id: yield* idAllocator.allocate.event({ threadId }),
+          type: "thread.metadata-updated",
+          threadId,
+          occurredAt: yield* DateTime.now,
+          payload: {
+            ...thread,
+            worktreePath: path.join(
+              workspaceRoot,
+              path.relative(previousRoot, thread.worktreePath),
+            ),
+          },
+        });
+      }
+      return changes;
+    },
+    (effect, projectId) =>
+      Effect.mapError(
+        effect,
+        (cause) =>
+          new ProjectOperationError({ operation: "dispatch-project-command", projectId, cause }),
+      ),
+  );
+
+  const withThreadFolderMoveLocks = Effect.fn("ProjectService.withThreadFolderMoveLocks")(
+    function* <A, E, R>(projectId: ProjectId, previousRoot: string, write: Effect.Effect<A, E, R>) {
+      const snapshot = yield* threadProjections
+        .getShellSnapshot({ projectId })
+        .pipe(
+          Effect.mapError(
+            (cause) => new ProjectOperationError({ operation: "list-threads", projectId, cause }),
+          ),
+        );
+      const threads = new Map(
+        [...snapshot.threads, ...snapshot.archivedThreads].map((thread) => [thread.id, thread]),
+      );
+      const added = new Set<ThreadId>();
+      const lockOrder: ThreadId[] = [];
+      // Thread commands hold their own lock from the first read to the write.
+      // Acquire in the same parent-first order as archive and side-chat promotion.
+      for (const thread of threads.values()) {
+        if (thread.worktreePath === null || !isWithinRoot(path, thread.worktreePath, previousRoot))
+          continue;
+        const ancestors: ThreadId[] = [];
+        let current: typeof thread | undefined = thread;
+        while (current !== undefined && !added.has(current.id)) {
+          added.add(current.id);
+          ancestors.push(current.id);
+          const parentId: ThreadId | null = current.lineage.parentThreadId;
+          current = parentId === null ? undefined : threads.get(parentId);
+        }
+        lockOrder.push(...ancestors.reverse());
+      }
+      if (lockOrder.length === 0) return yield* write;
+      return yield* threadCommands.withDeletionLock(
+        lockOrder.reduceRight((effect, id) => threadCommands.withLock(id, effect), write),
+      );
+    },
+  );
+
   const update: ProjectService["Service"]["update"] = Effect.fn("ProjectService.update")(
     function* (input) {
       const existing = yield* readRow(input.projectId);
@@ -779,10 +856,17 @@ export const make = Effect.gen(function* () {
       } as const;
       // Checked against the row under the lock: an update that ran meanwhile may have moved the
       // project's folder or changed what it tracks.
-      yield* commit(
+      const movesThreadFolders = input.moveThreadFolders === true && workspaceRoot !== previousRoot;
+      const updateProject = commit(
         command,
         Effect.fnUntraced(function* (current) {
           if (current === undefined || current.deletedAt !== null) return command;
+          if (input.moveThreadFolders === true && current.workspaceRoot !== previousRoot) {
+            return yield* new ProjectInvalidError({
+              projectId: input.projectId,
+              detail: "The project directory changed during relocation.",
+            });
+          }
           if (input.expectedMissingWorkspaceRoot !== undefined) {
             const root = yield* fileSystem.stat(current.workspaceRoot).pipe(
               Effect.map((stat) => (stat.type === "Directory" ? "present" : "missing")),
@@ -841,7 +925,13 @@ export const make = Effect.gen(function* () {
           return { ...command, trackedFolders };
         }),
         saveProjectSettings(input.projectId, input),
+        movesThreadFolders
+          ? planThreadFolderMove(input.projectId, previousRoot, workspaceRoot)
+          : undefined,
       );
+      yield* movesThreadFolders
+        ? withThreadFolderMoveLocks(input.projectId, previousRoot, updateProject)
+        : updateProject;
       if (workspaceRoot !== previousRoot || input.faviconPath !== undefined) {
         yield* projectEnrichment.invalidate([previousRoot, workspaceRoot]);
       }

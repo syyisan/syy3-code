@@ -7,6 +7,7 @@ import {
   type OrchestrationV2TurnItem,
   OrchestrationV2StoredEvent,
   ProviderThreadId,
+  ProviderTurnId,
   RunAttemptId,
   RunId,
   RuntimeRequestId,
@@ -177,6 +178,10 @@ export interface EventSinkV2Shape {
     readonly loadedFromBackgroundTasks?: OrchestrationV2ProviderThread["pendingBackgroundTasks"];
     /** Like writeWithEffects' keepStoredContextUsage. */
     readonly keepStoredContextUsage?: boolean;
+    /** Leaves out each provider-turn.updated whose stored turn has already ended. */
+    readonly keepEndedProviderTurns?: boolean;
+    /** Let pending completions settle, then refuse unless each turn is still cancelled or interrupted. */
+    readonly whileProviderTurnsStopped?: ReadonlyArray<ProviderTurnId>;
   }) => Effect.Effect<
     {
       readonly committed: boolean;
@@ -272,6 +277,8 @@ export interface EventSinkV2Shape {
     readonly event: UnsequencedProjectEvent;
     /** Runs before a new command commits, outside the transaction; a failure commits nothing. */
     readonly beforeCommit?: Effect.Effect<void, unknown>;
+    /** Related thread changes planned and committed with the project event. */
+    readonly threadEvents?: Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, unknown>;
   }) => Effect.Effect<
     { readonly receipt: CommandReceiptStore.ProjectCommandReceiptV2; readonly committed: boolean },
     EventSinkV2Error
@@ -649,6 +656,17 @@ const layerBase: Layer.Layer<
       return { ...event, payload: { ...event.payload, goal: stored.goal ?? null } };
     });
 
+    const isStoredProviderTurnEnded = Effect.fnUntraced(function* (id: ProviderTurnId) {
+      const rows = yield* sql<{ readonly status: string }>`
+        SELECT status
+        FROM orchestration_v2_projection_provider_turns
+        WHERE provider_turn_id = ${id}
+          AND status NOT IN ('pending', 'running')
+        LIMIT 1
+      `;
+      return rows.length > 0;
+    });
+
     const normalizeEvents = (
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
       moveTurnItemToEnd?: OrchestrationV2TurnItem["id"],
@@ -860,7 +878,7 @@ const layerBase: Layer.Layer<
           "orchestration_v2.thread_id": input.threadId,
         });
 
-        return yield* commitThenPublish(
+        const write = commitThenPublish(
           [input.threadId, ...projectedThreadIds(input.events)],
           Effect.gen(function* () {
             const rows = yield* sql<{
@@ -923,12 +941,57 @@ const layerBase: Layer.Layer<
               }
             }
 
-            const events =
-              input.expectedStatus === "starting"
-                ? yield* Effect.forEach(input.events, (event) =>
-                    keepStoredBackgroundTasks(event, input.loadedFromBackgroundTasks),
+            if (input.whileProviderTurnsStopped !== undefined) {
+              const reported = yield* sql`
+                SELECT 1
+                FROM orchestration_v2_projection_provider_turns
+                WHERE provider_turn_id IN ${sql.in(input.whileProviderTurnsStopped)}
+                  AND status NOT IN ('cancelled', 'interrupted')
+                LIMIT 1
+              `;
+              const reports =
+                reported.length > 0
+                  ? []
+                  : coordinator.pendingTurnReports(input.whileProviderTurnsStopped);
+              if (reported.length > 0 || reports.length > 0) {
+                return {
+                  committed: false as const,
+                  storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
+                  reports,
+                };
+              }
+            }
+
+            const requested =
+              input.keepEndedProviderTurns === true
+                ? yield* Effect.filter(input.events, (event) =>
+                    event.type === "provider-turn.updated"
+                      ? Effect.map(isStoredProviderTurnEnded(event.payload.id), (ended) => !ended)
+                      : Effect.succeed(true),
                   )
                 : input.events;
+            const reports =
+              input.keepEndedProviderTurns === true
+                ? coordinator.pendingTurnReports(
+                    requested.flatMap((event) =>
+                      event.type === "provider-turn.updated" ? [event.payload.id] : [],
+                    ),
+                  )
+                : [];
+            if (reports.length > 0) {
+              return {
+                committed: false as const,
+                storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
+                reports,
+              };
+            }
+
+            const events =
+              input.expectedStatus === "starting"
+                ? yield* Effect.forEach(requested, (event) =>
+                    keepStoredBackgroundTasks(event, input.loadedFromBackgroundTasks),
+                  )
+                : requested;
             const normalized = yield* normalizeEvents(
               input.guardPendingRequestCancellations === true
                 ? yield* guardRequestCancellations(events)
@@ -963,6 +1026,18 @@ const layerBase: Layer.Layer<
               yield* publishStoredEvents(result.storedEvents);
             }),
         );
+        // A completion needs this same writer. Outside the transaction wait for just one
+        // report, since a second subscriber may still be processing a copy of the same event.
+        let result = yield* write;
+        if (!result.reports?.length) return result;
+        // A held provider write must not pin a new start indefinitely.
+        return yield* Effect.gen(function* () {
+          while (result.reports?.length) {
+            yield* Effect.raceAll(result.reports);
+            result = yield* write;
+          }
+          return result;
+        }).pipe(Effect.timeout("10 seconds"));
       },
     );
 
@@ -1414,14 +1489,24 @@ const layerBase: Layer.Layer<
           if (!(yield* commandReceipts.insertIfAbsent(reserved))) {
             return { receipt: yield* existingProjectReceipt(input.commandId), event: undefined };
           }
+          const threadEvents =
+            input.threadEvents === undefined
+              ? []
+              : yield* eventStore.append({ events: yield* input.threadEvents });
+          if (threadEvents.length > 0) yield* applyStoredEvents(threadEvents);
           const event = yield* eventStore.appendProjectEvent(input.event);
           yield* projectStore.apply(event);
           const receipt = { ...reserved, resultSequence: event.sequence };
           yield* commandReceipts.upsert(receipt);
-          return { receipt, event };
+          return { receipt, event, threadEvents };
         }),
-        (result) =>
-          result.event === undefined ? Effect.void : eventStore.publishCommitted([result.event]),
+        (result) => {
+          if (result.event === undefined) return Effect.void;
+          const publishProject = eventStore.publishCommitted([result.event]);
+          return result.threadEvents.length === 0
+            ? publishProject
+            : publishStoredEvents(result.threadEvents).pipe(Effect.andThen(publishProject));
+        },
         "command",
       );
       return { receipt: result.receipt, committed: result.event !== undefined };

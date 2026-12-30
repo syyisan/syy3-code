@@ -4,6 +4,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import {
+  DEFAULT_SERVER_SETTINGS,
+  type ServerSettings,
   IssueTrackerAccountId,
   IssueTrackerKind,
   type IssueTrackerProjectBinding,
@@ -26,6 +28,7 @@ import { normalizeGitRemoteUrl } from "@t3tools/shared/git";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as IssueService from "./IssueService.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import * as IssueTrackerRegistry from "./IssueTrackerRegistry.ts";
 
 const GITHUB = IssueTrackerKind.make("github");
@@ -158,6 +161,7 @@ function fakeTracker(overrides: Partial<IssueTrackerApi> = {}): IssueTrackerApi 
 function makeService(input: {
   readonly projects: ReadonlyArray<OrchestrationProjectShell>;
   readonly trackers: ReadonlyArray<IssueTrackerApi>;
+  readonly readSettings?: Effect.Effect<ServerSettings>;
   readonly bindings?: Record<string, IssueTrackerProjectBinding>;
   readonly readBindings?: ReturnType<
     IssueTrackerBindings.IssueTrackerBindingsRepository["Service"]["list"]
@@ -168,6 +172,9 @@ function makeService(input: {
       IssueService.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
+            Layer.mock(ServerSettingsService)({
+              getSettings: input.readSettings ?? Effect.succeed(DEFAULT_SERVER_SETTINGS),
+            }),
             Layer.mock(IssueTrackerBindings.IssueTrackerBindingsRepository)({
               list: () =>
                 input.readBindings ??
@@ -527,6 +534,36 @@ describe("IssueService", () => {
       yield* service.detail({ ...ref, refresh: true });
       yield* service.detail(ref);
       expect(reads).toBe(4);
+    }),
+  );
+
+  it.effect("reads an issue again after its repository account changes", () =>
+    Effect.gen(function* () {
+      let settings = DEFAULT_SERVER_SETTINGS;
+      const service = yield* makeService({
+        readSettings: Effect.sync(() => settings),
+        projects: [project({ id: "web", repository: "acme/web" })],
+        trackers: [
+          fakeTracker({
+            getIssue: ({ key }) =>
+              Effect.sync(() => ({
+                ...issue(key),
+                body: settings === DEFAULT_SERVER_SETTINGS ? "personal note" : "work note",
+              })),
+          }),
+        ],
+      });
+      const ref = { projectId: "web" as ProjectId, tracker: GITHUB, scope: "acme/web", key: "42" };
+      expect((yield* service.detail(ref)).body).toBe("personal note");
+      settings = {
+        ...settings,
+        sourceControlHosts: {
+          github: {
+            hosts: { "github.com": { enabled: true, repositories: { "acme/web": "work" } } },
+          },
+        },
+      };
+      expect((yield* service.detail(ref)).body).toBe("work note");
     }),
   );
 

@@ -1112,6 +1112,9 @@ it.effect("idle compaction filters keep the latest run, live work and the newest
         subagentStatuses: ["idle", "pending", "running", "waiting"],
       })
       .pipe(Effect.withTracer(byId.tracer));
+    yield* store
+      .getThreadRecords(threadId, ["subagents"], { subagentRunIds: [found.runs[0]!.id] })
+      .pipe(Effect.withTracer(byId.tracer));
     for (const [table, index] of [
       ...[
         "runs",
@@ -1124,6 +1127,7 @@ it.effect("idle compaction filters keep the latest run, live work and the newest
       ].map((name) => [name, `sqlite_autoindex_orchestration_v2_projection_${name}_1`] as const),
       ["subagents", "orchestration_v2_projection_subagents_child_thread_idx"],
       ["subagents", "orchestration_v2_projection_subagents_settled_idx (thread_id=? AND status=?)"],
+      ["subagents", "orchestration_v2_projection_subagents_settled_idx (thread_id=?)"],
       ["turn_items", "orchestration_v2_projection_turn_items_node_ordinal_idx"],
     ] as const) {
       const plans = yield* Effect.forEach(
@@ -3124,7 +3128,7 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
     ["sqlite_autoindex_orchestration_v2_projection_provider_threads_1", "5531 1"],
     ["orchestration_v2_projection_provider_threads_thread_idx", "5531 1"],
     ["orchestration_v2_projection_provider_threads_owner_idx", "5531 5531"],
-    ["orchestration_v2_projection_provider_threads_session_idx", "5531 2766"],
+    ["orchestration_v2_projection_provider_threads_session_idx", "5531 2766 1"],
   ] as const) {
     yield* sql`INSERT INTO sqlite_stat1 VALUES ('orchestration_v2_projection_provider_threads', ${index}, ${stat})`;
   }
@@ -3148,7 +3152,9 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
       "provider_threads",
       [
         "SEARCH orchestration_v2_projection_provider_threads USING INTEGER PRIMARY KEY",
-        "provider_threads_session_idx (provider_session_id=?)",
+        // A shared session can hold every provider thread of the server: read no row of either table.
+        "SEARCH shared USING COVERING INDEX orchestration_v2_projection_provider_threads_session_idx (provider_session_id=?)",
+        "USING COVERING INDEX orchestration_v2_projection_subagents_provider_thread_idx (provider_thread_id=? AND thread_id=?)",
         ...unsettledTaskSeeks,
       ],
     ],
@@ -6385,6 +6391,108 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         message: { updated_at: third, node_id: nodeId, text: "xxx" },
         item: { updated_at: third, provider_turn_id: providerTurnId, text: "xxx" },
       });
+    }),
+  );
+
+  it.effect("a settling item or node leaves the indexes of its IDs alone until one changes", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = yield* addRolledBackRecoveryCandidate("settling-index-writes");
+      const runId = RunId.make("run:settling-index-writes:rolled-back");
+      const startedAt = DateTime.makeUnsafe("2026-01-02T03:04:05.000Z");
+      const itemId = TurnItemId.make("item:settling-index-writes");
+      const nodeId = NodeId.make("node:settling-index-writes");
+      const parentId = NodeId.make("node:settling-index-writes:parent");
+      yield* sql`CREATE TEMP TABLE id_index_writes (row_id TEXT)`;
+      yield* sql`CREATE TEMP TRIGGER settling_item_index_writes
+        AFTER UPDATE OF thread_id ON main.orchestration_v2_projection_turn_items
+        BEGIN INSERT INTO id_index_writes VALUES (new.turn_item_id); END`;
+      yield* sql`CREATE TEMP TRIGGER settling_node_index_writes
+        AFTER UPDATE OF thread_id ON main.orchestration_v2_projection_nodes
+        BEGIN INSERT INTO id_index_writes VALUES (new.node_id); END`;
+
+      const write = (step: number, settled: boolean, late: boolean) =>
+        Effect.gen(function* () {
+          const updatedAt = DateTime.add(startedAt, { seconds: step });
+          const state = {
+            status: settled ? ("completed" as const) : ("running" as const),
+            startedAt,
+            completedAt: settled ? updatedAt : null,
+          };
+          yield* store.apply({
+            id: EventId.make(`event:settling-index-writes:node:${step}`),
+            type: "node.updated",
+            threadId,
+            runId,
+            occurredAt: updatedAt,
+            payload: {
+              id: nodeId,
+              threadId,
+              runId,
+              parentNodeId: late ? parentId : null,
+              rootNodeId: nodeId,
+              kind: "tool_call",
+              countsForRun: false,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              runtimeRequestId: null,
+              checkpointScopeId: null,
+              ...state,
+            },
+          });
+          yield* store.apply({
+            id: EventId.make(`event:settling-index-writes:item:${step}`),
+            type: "turn-item.updated",
+            threadId,
+            runId,
+            occurredAt: updatedAt,
+            payload: {
+              id: itemId,
+              threadId,
+              runId,
+              nodeId: late ? nodeId : null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              type: "command_execution",
+              title: "Command",
+              input: "ls",
+              updatedAt,
+              ...state,
+            },
+          });
+        });
+      const rows = Effect.gen(function* () {
+        return [
+          ...(yield* sql`SELECT status, parent_node_id AS late, completed_at IS NULL AS open
+            FROM orchestration_v2_projection_nodes WHERE node_id = ${nodeId}`),
+          ...(yield* sql`SELECT status, node_id AS late,
+              json_extract(payload_json, '$.completedAt') IS NULL AS open
+            FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ${itemId}`),
+        ];
+      });
+
+      yield* write(1, false, false);
+      yield* write(2, true, false);
+      assert.deepStrictEqual(yield* sql`SELECT row_id FROM id_index_writes`, []);
+      assert.deepStrictEqual(yield* rows, [
+        { status: "completed", late: null, open: 0 },
+        { status: "completed", late: null, open: 0 },
+      ]);
+
+      yield* write(3, true, true);
+      assert.deepStrictEqual(yield* sql`SELECT row_id FROM id_index_writes`, [
+        { row_id: nodeId },
+        { row_id: itemId },
+      ]);
+      assert.deepStrictEqual(yield* rows, [
+        { status: "completed", late: parentId, open: 0 },
+        { status: "completed", late: nodeId, open: 0 },
+      ]);
     }),
   );
 

@@ -638,6 +638,8 @@ export const layer: Layer.Layer<
                 const request = turnItems.find((item) => item.type === "run_interrupt_request");
                 return request?.type === "run_interrupt_request" ? request.message : undefined;
               }),
+              // A missed Stop request leaves a `closeSessionOnStop` session open.
+              Effect.retry({ times: 2 }),
               Effect.catchCause(() => Effect.undefined),
             ),
       };
@@ -1648,6 +1650,19 @@ export const layer: Layer.Layer<
             }),
           );
           if (recovered._tag === "Failure") {
+            const { providerTurns } = yield* projectionStore.getThreadRecords(
+              threadId,
+              ["providerTurns"],
+              { providerTurnIds: [abandonedTurn.id] },
+            );
+            const stored = providerTurns.find((turn) => turn.id === abandonedTurn.id);
+            if (
+              stored !== undefined &&
+              stored.status !== "pending" &&
+              stored.status !== "running"
+            ) {
+              return CUT_TURN_SETTLED;
+            }
             if (input.willRetry === true) return yield* recovered.failure;
             yield* settleStartFailure({
               signal: "provider-turn-recovery-failure",
@@ -1677,9 +1692,13 @@ export const layer: Layer.Layer<
           runId: run.id,
           activeAttemptId: attempt.id,
           expectedStatus: "starting",
+          keepEndedProviderTurns: true,
           events: repairEvents,
         });
         if (!repaired.committed) return;
+        // The provider reported how a turn ended while this start waited for it to stop. That can
+        // change what this start must send, so start again from the stored outcome.
+        if (repaired.storedEvents.length < repairEvents.length) return CUT_TURN_SETTLED;
         const repairedTurns = new Map(
           repairEvents.map((event) => [event.payload.id, event.payload]),
         );
@@ -1875,6 +1894,7 @@ export const layer: Layer.Layer<
           runId: run.id,
           activeAttemptId: attempt.id,
           expectedStatus: "starting",
+          whileProviderTurnsStopped: droppedCutTurns.map((dropped) => dropped.turn.id),
           events: [
             ...(yield* Effect.forEach(droppedCutTurns, (dropped) =>
               Effect.map(allocateEventId(), (id) => ({
@@ -1914,9 +1934,11 @@ export const layer: Layer.Layer<
             )),
           ],
         });
-        if (!settled.committed) return;
+        if (!settled.committed && !(yield* isCurrentAttemptInStatus("starting"))) return;
         // The restarted start captures the same baseline; never let the two write at once.
         yield* baseline;
+        // Refused for a current run: the provider reported how a turn ended during the check, so
+        // starting again reads the stored outcome.
         return CUT_TURN_SETTLED;
       }
       const preparedCompaction =
@@ -3941,7 +3963,8 @@ export const layer: Layer.Layer<
                 )
               : undefined;
           const cwd = thread.worktreePath ?? project?.workspaceRoot;
-          // Settling cut-off turns changes what a start reads. Each pass settles at least one, so this ends.
+          // Settling cut-off turns changes what a start reads. Each pass
+          // settles at least one or finds one the provider ended, so this ends.
           const startSettled = start(input, captureStartingRun).pipe(
             Effect.repeat({
               until: (started): started is Exclude<typeof started, typeof CUT_TURN_SETTLED> =>

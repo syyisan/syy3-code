@@ -3363,7 +3363,7 @@ it.effect("keeps a provider's stop reason on a completed run", () =>
   }),
 );
 
-it.effect("records a finished run as failed when its ownership check cannot be read", () =>
+it.effect("keeps how a finished run ended when its ownership check cannot be read", () =>
   Effect.gen(function* () {
     const { observed } = yield* captureRootRunTermination({
       key: "finalize-guard-read-failure",
@@ -3376,7 +3376,7 @@ it.effect("records a finished run as failed when its ownership check cannot be r
         ),
       events: (ids) => Stream.make(rootTerminalEvent(ids, "completed")),
     });
-    assert.include(observed, "run:failed");
+    assert.include(observed, "run:completed");
   }),
 );
 
@@ -3730,7 +3730,7 @@ it.effect("does not interrupt an ended provider when its terminal write fails", 
         }),
     });
     assert.equal(yield* Ref.get(interrupts), 0);
-    assert.deepEqual(observed, ["run:failed", "pull-requests-refreshed"]);
+    assert.deepEqual(observed, ["run:completed", "pull-requests-refreshed"]);
   }),
 );
 
@@ -3831,33 +3831,110 @@ it.effect("fails the run when a released session's interrupt exits interrupted",
   }),
 );
 
-it.effect("keeps a running root command open when a write fails under a live provider", () =>
-  Effect.gen(function* () {
-    const key = "write-error-running-command";
-    const ids = backgroundScenarioIds(key);
-    const secondItemId = TurnItemId.make(`${ids.itemId}:second`);
-    const { written, observed } = yield* captureRootRunTermination({
-      key,
-      shouldFinalizeRun: () => Effect.succeed(true),
-      events: () =>
-        Stream.make(
-          backgroundTurnItemEvent(ids, "command_execution", "running", 1),
-          backgroundTurnItemEvent(ids, "command_execution", "running", 2, secondItemId),
+it.effect.each([
+  { interrupt: "confirmed", listed: [], storageReadFails: false },
+  { interrupt: "unanswered", listed: ["build"], storageReadFails: false },
+  { interrupt: "confirmed", listed: [], storageReadFails: true },
+] as const)(
+  "ends a running root command after a write fails (interrupt $interrupt, read fails $storageReadFails)",
+  ({ interrupt, listed, storageReadFails }) =>
+    Effect.gen(function* () {
+      const key = `write-error-running-command-${interrupt}`;
+      const ids = backgroundScenarioIds(key);
+      const secondItemId = TurnItemId.make(`${ids.itemId}:second`);
+      const now = yield* DateTime.now;
+      const running = backgroundTurnItemEvent(ids, "command_execution", "running", 1);
+      const command = {
+        ...running,
+        turnItem: {
+          ...(running.type === "turn_item.updated" ? running.turnItem : {}),
+          providerThreadId: ids.providerThreadId,
+          nativeItemRef: { driver, nativeId: "build", strength: "strong" },
+          input: "sleep 900",
+        },
+      } as ProviderAdapter.ProviderAdapterV2Event;
+      let failedWrites = 0;
+      let reads = 0;
+      const readFailed = yield* Deferred.make<void>();
+      const { written, observed, finalEvents } = yield* captureRootRunTermination({
+        key,
+        shouldFinalizeRun: () => Effect.succeed(true),
+        beforeLoadUnsettledWork: Effect.suspend(() =>
+          storageReadFails && ++reads === 1
+            ? Deferred.succeed(readFailed, undefined).pipe(
+                Effect.andThen(
+                  Effect.fail(
+                    new ProjectionStore.ProjectionStoreReadError({
+                      threadId: ids.threadId,
+                      cause: diskFull,
+                    }),
+                  ),
+                ),
+              )
+            : Effect.void,
         ),
-      ingestNormalized: ({ event }) =>
-        event.type === "turn_item.updated" && event.turnItem.id === secondItemId
-          ? Effect.fail(
-              new ProviderEventIngestor.ProviderEventPublishError({
-                providerSessionId: ProviderSessionId.make(`session:${key}`),
-                eventCount: 1,
-                cause: new Error("SQLITE_FULL: database or disk is full"),
-              }),
-            )
-          : Effect.succeed([]),
-    });
-    assert.deepEqual(observed, ["run:failed", "pull-requests-refreshed"]);
-    assert.isUndefined(written.find((item) => item.id === ids.itemId));
-  }),
+        afterStart: () =>
+          storageReadFails
+            ? Deferred.await(readFailed).pipe(Effect.andThen(TestClock.adjust("1 second")))
+            : Effect.void,
+        events: () =>
+          Stream.make(
+            {
+              type: "provider_turn.updated" as const,
+              driver,
+              providerTurn: {
+                id: ids.rootProviderTurnId,
+                providerThreadId: ids.providerThreadId,
+                nodeId: ids.rootNodeId,
+                runAttemptId: ids.attemptId,
+                nativeTurnRef: null,
+                ordinal: 1,
+                status: "running" as const,
+                startedAt: now,
+                completedAt: null,
+              },
+            },
+            command,
+            backgroundTurnItemEvent(ids, "command_execution", "running", 2, secondItemId),
+          ),
+        ingestNormalized: ({ event }) =>
+          event.type === "turn_item.updated" && event.turnItem.id === secondItemId
+            ? Effect.suspend(() => {
+                failedWrites++;
+                return Effect.fail(
+                  new ProviderEventIngestor.ProviderEventPublishError({
+                    providerSessionId: ProviderSessionId.make(`session:${key}`),
+                    eventCount: 1,
+                    cause: diskFull,
+                  }),
+                );
+              })
+            : Effect.succeed([]),
+        interruptTurn: (input) =>
+          interrupt === "confirmed"
+            ? Effect.void
+            : Effect.fail(
+                new ProviderAdapter.ProviderAdapterInterruptError({
+                  driver,
+                  providerThreadId: input.providerThread.id,
+                  providerTurnId: input.providerTurnId,
+                  cause: "no answer",
+                }),
+              ),
+      });
+      // Only a turn the provider has ended holds its writes; a live one still fails the run.
+      assert.equal(failedWrites, 1);
+      assert.deepEqual(observed, ["run:failed", "pull-requests-refreshed"]);
+      assert.equal(written.findLast((item) => item.id === ids.itemId)?.status, "interrupted");
+      assert.deepEqual(
+        finalEvents.flatMap((event) =>
+          event.type === "provider-thread.updated"
+            ? [(event.payload.pendingBackgroundTasks ?? []).map((task) => task.taskId)]
+            : [],
+        ),
+        [[...listed]],
+      );
+    }),
 );
 
 it.effect.each([
@@ -4060,6 +4137,199 @@ it.effect.each([
     assert.equal(call.providerTurnId, ids.rootProviderTurnId);
     assert.equal(call.providerThread.id, ids.providerThreadId);
     assert.equal(call.requestRuntimeRestart, restart);
+  }),
+);
+
+it.effect.each([
+  { name: "the provider takes it", ends: "interrupted", asked: 3, snapshotFirst: false },
+  { name: "the turn ends by itself", ends: "completed", asked: 2, snapshotFirst: false },
+  {
+    name: "the provider reports completion before its terminal event",
+    ends: "completed",
+    asked: 2,
+    snapshotFirst: true,
+  },
+] as const)(
+  "keeps interrupting a turn that starts after Stop until $name",
+  ({ ends, asked, snapshotFirst }) =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const key = `turn-after-stop-refused:${ends}`;
+      const ids = backgroundScenarioIds(key);
+      const stopped = yield* Ref.make(false);
+      const accepted = yield* Deferred.make<void>();
+      const ended = yield* Deferred.make<void>();
+      const calls = yield* Queue.unbounded<number>();
+      const sendEndSnapshot = yield* Deferred.make<void>();
+      const providerTurn = {
+        id: ids.rootProviderTurnId,
+        providerThreadId: ids.providerThreadId,
+        nodeId: ids.rootNodeId,
+        runAttemptId: ids.attemptId,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: "running" as const,
+        startedAt: now,
+        completedAt: null,
+      };
+      let count = 0;
+      const execution = yield* captureRootRunTermination({
+        key,
+        initialProviderTurnId: null,
+        shouldFinalizeRun: () => Ref.get(stopped).pipe(Effect.map((value) => !value)),
+        shouldStartProviderTurn: () => Ref.get(stopped).pipe(Effect.map((value) => !value)),
+        startTurn: () =>
+          Ref.set(stopped, true).pipe(Effect.andThen(Deferred.succeed(accepted, undefined))),
+        events: () =>
+          Stream.fromEffect(
+            Deferred.await(accepted).pipe(
+              Effect.as({
+                type: "provider_turn.updated" as const,
+                driver,
+                providerTurn,
+              }),
+            ),
+          ).pipe(
+            Stream.concat(
+              snapshotFirst
+                ? Stream.fromEffect(
+                    Deferred.await(sendEndSnapshot).pipe(
+                      Effect.as({
+                        type: "provider_turn.updated" as const,
+                        driver,
+                        providerTurn: {
+                          ...providerTurn,
+                          status: "completed" as const,
+                          completedAt: now,
+                        },
+                      }),
+                    ),
+                  )
+                : Stream.empty,
+            ),
+            Stream.concat(
+              Stream.fromEffect(
+                Deferred.await(ended).pipe(Effect.as(rootTerminalEvent(ids, ends))),
+              ),
+            ),
+          ),
+        interruptTurn: ({ providerThread, providerTurnId }) =>
+          Effect.gen(function* () {
+            count += 1;
+            yield* Queue.offer(calls, count);
+            if (count === 3) return yield* Deferred.succeed(ended, undefined).pipe(Effect.asVoid);
+            return yield* new ProviderAdapter.ProviderAdapterInterruptError({
+              driver,
+              providerThreadId: providerThread.id,
+              providerTurnId,
+              cause: "Provider is busy.",
+            });
+          }),
+      }).pipe(Effect.forkScoped);
+      assert.equal(yield* Queue.take(calls), 1);
+      yield* TestClock.adjust("15 seconds");
+      assert.equal(yield* Queue.take(calls), 2);
+      if (snapshotFirst) {
+        yield* Deferred.succeed(sendEndSnapshot, undefined);
+        yield* TestClock.adjust(0);
+      } else if (ends === "completed") {
+        yield* Deferred.succeed(ended, undefined);
+      }
+      yield* TestClock.adjust("15 seconds");
+      yield* Deferred.succeed(ended, undefined);
+      yield* Fiber.join(execution);
+      assert.equal(count, asked);
+    }),
+);
+
+it.effect.each([
+  { name: "Stop is found after one failed read", failures: 1, owned: false, ends: "interrupted" },
+  {
+    name: "the run still owns it after one failed read",
+    failures: 1,
+    owned: true,
+    ends: "completed",
+  },
+  { name: "every ownership read fails", failures: Infinity, owned: true, ends: "failed" },
+] as const)("settles a turn that starts beside a Stop when $name", ({ failures, owned, ends }) =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const key = `turn-ownership-read:${ends}`;
+    const ids = backgroundScenarioIds(key);
+    const accepted = yield* Deferred.make<void>();
+    const interrupted = yield* Deferred.make<void>();
+    const calls = yield* Ref.make<ReadonlyArray<string>>([]);
+    let promptAccepted = false;
+    let reads = 0;
+    const { observed } = yield* captureRootRunTermination({
+      key,
+      initialProviderTurnId: null,
+      shouldFinalizeRun: () => Effect.succeed(true),
+      shouldStartProviderTurn: () =>
+        Effect.suspend(() => {
+          if (!promptAccepted) return Effect.succeed(true);
+          reads += 1;
+          return reads <= failures
+            ? Effect.fail(
+                new ProjectionStore.ProjectionStoreReadError({
+                  threadId: ids.threadId,
+                  cause: "database is locked",
+                }),
+              )
+            : Effect.succeed(owned);
+        }),
+      startTurn: () =>
+        Effect.suspend(() => {
+          promptAccepted = true;
+          return Deferred.succeed(accepted, undefined);
+        }),
+      events: () =>
+        Stream.unwrap(
+          Deferred.await(accepted).pipe(
+            Effect.as(
+              Stream.make({
+                type: "provider_turn.updated" as const,
+                driver,
+                providerTurn: {
+                  id: ids.rootProviderTurnId,
+                  providerThreadId: ids.providerThreadId,
+                  nodeId: ids.rootNodeId,
+                  runAttemptId: ids.attemptId,
+                  nativeTurnRef: null,
+                  ordinal: 1,
+                  status: "running" as const,
+                  startedAt: now,
+                  completedAt: null,
+                },
+              }).pipe(
+                Stream.concat(
+                  Stream.fromEffect(
+                    owned
+                      ? Effect.succeed(rootTerminalEvent(ids, "completed"))
+                      : Deferred.await(interrupted).pipe(
+                          Effect.as(rootTerminalEvent(ids, "interrupted")),
+                        ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ingestNormalized: ({ event }) =>
+        event.type === "provider_turn.updated"
+          ? Ref.update(calls, (all) => [...all, "stored"]).pipe(Effect.as([]))
+          : Effect.succeed([]),
+      interruptTurn: () =>
+        Ref.update(calls, (all) => [...all, "interrupted"]).pipe(
+          Effect.andThen(Deferred.succeed(interrupted, undefined)),
+          Effect.asVoid,
+        ),
+    });
+    assert.deepEqual(
+      yield* Ref.get(calls),
+      ends === "completed" ? ["stored"] : ["stored", "interrupted"],
+    );
+    assert.include(observed, `run:${ends}`);
   }),
 );
 
@@ -4326,6 +4596,7 @@ function captureRootRunTermination(input: {
   readonly settleStored?: (
     work: RunExecutionService.UnsettledWork,
   ) => RunExecutionService.UnsettledWork;
+  readonly beforeLoadUnsettledWork?: Effect.Effect<void, ProjectionStore.ProjectionStoreV2Error>;
 }) {
   return Effect.gen(function* () {
     const ids = backgroundScenarioIds(input.key);
@@ -4344,7 +4615,8 @@ function captureRootRunTermination(input: {
           stored.turnItems.set(event.turnItem.id, event.turnItem);
       });
     const loadUnsettledWork = (threadId: ThreadId) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
+        yield* input.beforeLoadUnsettledWork ?? Effect.void;
         const work = {
           subagents: [...stored.subagents.values()].filter((row) => row.threadId === threadId),
           nodes: [...stored.nodes.values()].filter((row) => row.threadId === threadId),
@@ -4914,7 +5186,7 @@ function runBackgroundItemScenario(
   options?: {
     readonly onIngest?: (
       event: ProviderAdapter.ProviderAdapterV2Event,
-      write: { readonly inSharedCommit: boolean },
+      write: { readonly inSharedCommit: boolean; readonly keepLaterEnd?: boolean | undefined },
     ) => Effect.Effect<void>;
     // Consumes through the real commit coordinator, as the event sink does.
     readonly batched?: boolean;
@@ -5020,7 +5292,12 @@ function runBackgroundItemScenario(
             ingestNormalized: (input) => {
               const write = Effect.gen(function* () {
                 const event = input.event;
-                yield* options?.onIngest?.(event, { inSharedCommit }) ?? Effect.void;
+                yield* (
+                  options?.onIngest?.(event, {
+                    inSharedCommit,
+                    keepLaterEnd: input.keepLaterEnd,
+                  }) ?? Effect.void
+                );
                 if (event.type === "turn_item.updated") {
                   yield* Ref.update(observed, (current) => [
                     ...current,
@@ -5145,6 +5422,142 @@ function runBackgroundItemScenario(
     return yield* Ref.get(observed);
   });
 }
+
+// The driver error a full disk leaves under SqlError.
+const diskFull = new SqlError({
+  reason: classifySqliteError(
+    Object.assign(new Error("database or disk is full"), { errcode: 13 }),
+  ),
+});
+
+it.effect.each([
+  { failure: "refused by a full disk", cause: diskFull, failing: "completed", stored: 1 },
+  { failure: "that can never succeed", cause: new Error("bad row"), failing: "running", stored: 0 },
+] as const)(
+  "a native child that outlived its root still settles after a write $failure",
+  ({ cause, failing, stored }) =>
+    Effect.gen(function* () {
+      let rootEnded = false;
+      let attempts = 0;
+      const failed = yield* Deferred.make<void>();
+      const scenario = yield* runBackgroundItemScenario(
+        `failed-write-${failing}`,
+        (ids) => [
+          childThreadCreatedEvent(ids),
+          subagentEvent(ids, "running"),
+          rootTerminalEvent(ids, "completed"),
+          subagentEvent(ids, "running"),
+          subagentEvent(ids, "completed"),
+        ],
+        {
+          onIngest: (event, write) => {
+            if (event.type === "turn.terminal") rootEnded = true;
+            if (
+              !rootEnded ||
+              event.type !== "subagent.updated" ||
+              event.subagent.status !== failing
+            )
+              return Effect.void;
+            attempts++;
+            // Only a write held by the outage can store a snapshot late.
+            if (attempts > 1) return Effect.sync(() => assert.isTrue(write.keepLaterEnd));
+            return Effect.andThen(Deferred.succeed(failed, undefined), Effect.die(cause));
+          },
+        },
+      ).pipe(Effect.forkChild);
+      yield* Deferred.await(failed);
+      yield* TestClock.adjust("30 seconds");
+      const observed = yield* Fiber.join(scenario);
+      assert.deepEqual(observed.slice(-1), ["subagent:completed"]);
+      assert.equal(attempts, 1 + stored);
+    }),
+);
+
+it.effect.each(["ended turn", "terminal", "finalization"] as const)(
+  "a completed turn stays completed when a full disk refuses its %s write for a while",
+  (refused) =>
+    Effect.gen(function* () {
+      const failed = yield* Deferred.make<void>();
+      const startedAt = yield* DateTime.now;
+      let attempts = 0;
+      const refuseOnce = Effect.suspend(() =>
+        attempts++ === 0
+          ? Effect.andThen(Deferred.succeed(failed, undefined), Effect.die(diskFull))
+          : Effect.void,
+      );
+      const run = yield* captureRootRunTermination({
+        key: `held-${refused.replace(" ", "-")}`,
+        shouldFinalizeRun: () => Effect.succeed(true),
+        events: (ids) =>
+          Stream.make(
+            {
+              type: "provider_turn.updated" as const,
+              driver,
+              threadId: ids.threadId,
+              providerTurn: {
+                id: ids.rootProviderTurnId,
+                providerThreadId: ids.providerThreadId,
+                runAttemptId: ids.attemptId,
+                ordinal: 1,
+                status: "completed",
+                completedAt: startedAt,
+              } as OrchestrationV2ProviderTurn,
+            },
+            rootTerminalEvent(ids, "completed"),
+          ),
+        ingestNormalized: ({ event }) =>
+          (event.type === "provider_turn.updated" && refused === "ended turn") ||
+          (event.type === "turn.terminal" && refused === "terminal")
+            ? Effect.as(refuseOnce, [])
+            : Effect.succeed([]),
+        beforeTerminalWrite: () =>
+          refused === "finalization" ? Effect.as(refuseOnce, true) : Effect.succeed(true),
+      }).pipe(Effect.forkChild);
+      yield* Deferred.await(failed);
+      yield* TestClock.adjust("10 seconds");
+      const { finalEvents } = yield* Fiber.join(run);
+      assert.equal(attempts, 2);
+      assert.deepEqual(
+        finalEvents.flatMap((event) =>
+          event.type === "run.updated"
+            ? [[event.payload.status, DateTime.toEpochMillis(event.payload.completedAt!)]]
+            : [],
+        ),
+        [["completed", DateTime.toEpochMillis(startedAt)]],
+      );
+      assert.isFalse(finalEvents.some((event) => event.type === "turn-item.updated"));
+    }),
+);
+
+it.effect(
+  "a refused write that ends the stream keeps the root's own failure and ends its child",
+  () =>
+    Effect.gen(function* () {
+      const { finalEvents } = yield* captureRootRunTermination({
+        key: "refused-root-terminal",
+        shouldFinalizeRun: () => Effect.succeed(true),
+        events: (ids) =>
+          Stream.make(subagentEvent(ids, "running"), {
+            ...rootTerminalEvent(ids, "failed"),
+            childTurnsContinue: true,
+          } as ProviderAdapter.ProviderAdapterV2Event),
+        ingestNormalized: ({ event }) =>
+          event.type === "turn.terminal" ? Effect.die(new Error("bad row")) : Effect.succeed([]),
+      });
+      assert.deepEqual(
+        finalEvents
+          .flatMap((event) =>
+            event.type === "run.updated" || event.type === "subagent.updated"
+              ? [`${event.type}:${event.payload.status}`]
+              : event.type === "turn-item.updated" && event.payload.type === "error"
+                ? [event.payload.failure.message]
+                : [],
+          )
+          .toSorted(),
+        ["Provider failed", "run.updated:failed", "subagent.updated:failed"],
+      );
+    }),
+);
 
 it.effect("keeps a failed root's still-running native children live while the run settles", () =>
   Effect.gen(function* () {

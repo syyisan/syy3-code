@@ -311,7 +311,7 @@ export const QuitConfirmationMode = Schema.Literals(["direct", "hold", "double-c
 export type QuitConfirmationMode = typeof QuitConfirmationMode.Type;
 const DEFAULT_QUIT_CONFIRMATION_MODE: QuitConfirmationMode = "hold";
 
-export const WindowCloseBehavior = Schema.Literals(["ask", "close", "minimize"]);
+export const WindowCloseBehavior = Schema.Literals(["ask", "close", "minimize", "tray"]);
 export type WindowCloseBehavior = typeof WindowCloseBehavior.Type;
 const DEFAULT_WINDOW_CLOSE_BEHAVIOR: WindowCloseBehavior = "ask";
 
@@ -1621,7 +1621,7 @@ export const ServerSettings = Schema.Struct({
   ),
 
   worktreesDirectory: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
-  /** macOS only, Labs beta: clone new worktrees from a cached checkout instead of writing every file. */
+  /** Labs beta: prepare new worktrees while typing or, on macOS, clone them from a cached checkout. */
   fastWorktreeCheckout: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Server-maintained history keeps old worktrees eligible for cleanup and review diffs. */
   previousWorktreesDirectories: Schema.Array(TrimmedString).pipe(
@@ -2314,6 +2314,23 @@ export const ServerSettingsPatch = Schema.Struct({
   reviewGuideInstructions: Schema.optionalKey(TrimmedString),
   pullRequestMergeMethod: Schema.optionalKey(Schema.NullOr(PullRequestMergeMethod)),
   /** Merges per host, replacing patched fields whole; redaction markers retain secrets, empty secrets remove them. A non-empty token map keeps the saved tokens of hosts it omits; an empty map clears them all. */
+  setSourceControlAccount: Schema.optionalKey(
+    Schema.Struct({
+      kind: TrimmedNonEmptyString,
+      host: TrimmedNonEmptyString,
+      change: Schema.Struct({
+        enabled: Schema.optionalKey(Schema.Boolean),
+        account: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+        rule: Schema.optionalKey(
+          Schema.Struct({
+            map: Schema.Literals(["owners", "repositories"]),
+            key: TrimmedNonEmptyString,
+            account: Schema.NullOr(TrimmedNonEmptyString),
+          }),
+        ),
+      }),
+    }),
+  ),
   sourceControlHosts: Schema.optionalKey(Schema.Record(Schema.String, SourceControlHostSettings)),
   offeredSourceControlProviders: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
   // Replace whole maps to avoid half-merged driver configs.

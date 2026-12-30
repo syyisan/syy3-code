@@ -1,15 +1,20 @@
 import { assert, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
+  EventId,
   ProjectId,
+  ProviderInstanceId,
   ThreadId,
+  type OrchestrationV2AppThread,
   VcsProcessSpawnError,
   VcsProcessTimeoutError,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -23,11 +28,15 @@ import * as PlatformError from "effect/PlatformError";
 import { ChildProcessSpawner } from "effect/process";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
+import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -69,7 +78,39 @@ interface HarnessOptions {
   readonly projects?: (
     real: ProjectService.ProjectService["Service"],
   ) => ProjectService.ProjectService["Service"];
+  readonly databasePath?: string;
 }
+
+const makeThread = (
+  id: ThreadId,
+  now: DateTime.Utc,
+  projectId: ProjectId,
+  worktreePath: string,
+): OrchestrationV2AppThread => ({
+  createdBy: "user",
+  creationSource: "web",
+  id,
+  projectId,
+  title: "Notes",
+  providerInstanceId: ProviderInstanceId.make("codex"),
+  modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+  runtimeMode: "full-access",
+  interactionMode: "default",
+  branch: null,
+  worktreePath,
+  branchPullRequest: null,
+  activeOrderKey: null,
+  activeProviderThreadId: null,
+  lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
+  forkedFrom: null,
+  createdAt: now,
+  updatedAt: now,
+  archivedAt: null,
+  settledOverride: null,
+  settledAt: null,
+  lastVisitedAt: null,
+  deletedAt: null,
+});
 
 const layer = (baseDir: string, options?: HarnessOptions) =>
   ManagedProjectFolders.layer.pipe(
@@ -86,11 +127,36 @@ const layer = (baseDir: string, options?: HarnessOptions) =>
     Layer.provideMerge(WorkspacePaths.layer),
     Layer.provideMerge(layerGitWorkflow(options?.vcsProcess)),
     Layer.provideMerge(options?.git ?? layerRealGit),
-    Layer.provideMerge(SqlitePersistence.layerMemory),
+    Layer.provideMerge(
+      options?.databasePath === undefined
+        ? SqlitePersistence.layerMemory
+        : SqlitePersistence.layerFromPath(options.databasePath),
+    ),
     Layer.provideMerge(ServerSettings.layerTest()),
     Layer.provideMerge(ServerConfig.layerTest(baseDir, baseDir)),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
+
+const layerFirstGitCheckTimesOut = Layer.effect(
+  VcsProcess.VcsProcess,
+  Effect.gen(function* () {
+    const real = yield* VcsProcess.VcsProcess;
+    let calls = 0;
+    return {
+      run: (input) =>
+        ++calls > 1
+          ? real.run(input)
+          : Effect.fail(
+              new VcsProcessTimeoutError({
+                operation: input.operation,
+                command: input.command,
+                cwd: input.cwd,
+                timeoutMs: 5_000,
+              }),
+            ),
+    } satisfies VcsProcess.VcsProcess["Service"];
+  }),
+).pipe(Layer.provide(VcsProcess.layer), Layer.provide(NodeServices.layer));
 
 const withScratch = <A, E>(
   body: (input: {
@@ -318,6 +384,266 @@ it.effect("recreates the Scratch folder after it is deleted", () =>
       assert.isTrue(yield* fileSystem.exists(Option.getOrThrow(folder)));
     }),
   ),
+);
+
+it.effect.each(["moved", "owned", "missing", "rollback", "concurrent"] as const)(
+  "relocates Scratch only to a usable destination (%s)",
+  (destination) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-moved-home-" });
+      const oldBaseDir = path.join(home, "old");
+      const newBaseDir = path.join(home, "new");
+      yield* fileSystem.makeDirectory(oldBaseDir);
+      const ensure = ManagedProjectFolders.ManagedProjectFolders.pipe(
+        Effect.flatMap((scratch) => scratch.ensureScratchProject),
+      );
+      const threadId = ThreadId.make("thread-before-move");
+      let updates = 0;
+      const before = yield* Effect.gen(function* () {
+        const project = yield* ensure;
+        const now = yield* DateTime.now;
+        const events = yield* EventSink.EventSinkV2;
+        yield* events.write({
+          events: [
+            {
+              id: EventId.make("thread-before-move-created"),
+              type: "thread.created",
+              threadId,
+              occurredAt: now,
+              payload: makeThread(
+                threadId,
+                now,
+                project.projectId,
+                path.join(oldBaseDir, "scratch", "notes"),
+              ),
+            },
+          ],
+        });
+        return project;
+      }).pipe(
+        Effect.provide(
+          RuntimeLayer.layerEventSink.pipe(
+            Layer.provideMerge(
+              layer(oldBaseDir, { databasePath: path.join(oldBaseDir, "state.sqlite") }),
+            ),
+          ),
+        ),
+      );
+
+      yield* fileSystem.rename(oldBaseDir, newBaseDir);
+      const newRoot = path.join(newBaseDir, "scratch");
+      if (destination === "missing") {
+        yield* fileSystem.rename(newRoot, path.join(newBaseDir, "saved-scratch"));
+      }
+
+      yield* Effect.gen(function* () {
+        const scratch = yield* ManagedProjectFolders.ManagedProjectFolders;
+        const threads = yield* ProjectionStore.ProjectionStoreV2;
+        if (destination === "concurrent") {
+          const commands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+          const events = yield* EventSink.EventSinkV2;
+          const planned = yield* Deferred.make<void>();
+          const publish = yield* Deferred.make<void>();
+          const saved = yield* commands
+            .withLock(
+              threadId,
+              Effect.gen(function* () {
+                const thread = yield* threads.getThread(threadId);
+                yield* Deferred.succeed(planned, undefined);
+                yield* Deferred.await(publish);
+                yield* events.write({
+                  events: [
+                    {
+                      id: EventId.make("thread-renamed-during-scratch-relocation"),
+                      type: "thread.metadata-updated",
+                      threadId,
+                      occurredAt: yield* DateTime.now,
+                      payload: { ...thread, title: "Renamed while starting" },
+                    },
+                  ],
+                });
+              }),
+            )
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(planned);
+          const waiting = yield* Deferred.make<void>();
+          const lock = commands.withLock;
+          const notifyLock: typeof lock = (id, effect) =>
+            Deferred.succeed(waiting, undefined).pipe(Effect.andThen(lock(id, effect)));
+          const spy = vi.spyOn(commands, "withLock").mockImplementation(notifyLock);
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              spy.mockRestore();
+            }),
+          );
+          const moved = yield* scratch.relocateScratchProject.pipe(Effect.forkChild);
+          yield* Effect.raceFirst(Deferred.await(waiting), Fiber.join(moved));
+          yield* Deferred.succeed(publish, undefined);
+          yield* Fiber.join(saved);
+          yield* Fiber.join(moved);
+          const thread = yield* threads.getThread(threadId);
+          assert.equal(thread.title, "Renamed while starting");
+          assert.equal(thread.worktreePath, path.join(newRoot, "notes"));
+          return;
+        }
+        if (destination === "rollback") {
+          const sql = yield* SqlClient.SqlClient;
+          const projects = yield* ProjectService.ProjectService;
+          yield* sql`
+            CREATE TRIGGER reject_scratch_project_event
+            BEFORE INSERT ON orchestration_events
+            WHEN NEW.aggregate_kind = 'project'
+            BEGIN SELECT RAISE(ABORT, 'review: project event write failed'); END
+          `;
+          assert.isTrue(Exit.isFailure(yield* Effect.exit(ensure)));
+          assert.equal(
+            Option.getOrThrow(yield* projects.getById(before.projectId)).workspaceRoot,
+            path.join(oldBaseDir, "scratch"),
+          );
+          assert.equal(
+            (yield* threads.getThread(threadId)).worktreePath,
+            path.join(oldBaseDir, "scratch", "notes"),
+          );
+          const [row] = yield* sql<{ count: number }>`
+            SELECT COUNT(*) AS count FROM orchestration_events
+            WHERE stream_id = ${threadId} AND event_type = 'thread.metadata-updated'
+          `;
+          assert.equal(row?.count, 0);
+          yield* sql`DROP TRIGGER reject_scratch_project_event`;
+          assert.equal((yield* ensure).projectId, before.projectId);
+          assert.equal(
+            (yield* threads.getThread(threadId)).worktreePath,
+            path.join(newRoot, "notes"),
+          );
+          return;
+        }
+        if (destination !== "moved") {
+          const projects = yield* ProjectService.ProjectService;
+          if (destination === "owned") {
+            yield* projects.bootstrap({
+              commandId: CommandId.make("other-project:scratch-destination"),
+              projectId: ProjectId.make("other-project"),
+              title: "Other project",
+              workspaceRoot: newRoot,
+            });
+          }
+          yield* scratch.relocateScratchProject;
+          assert.equal(
+            Option.getOrThrow(yield* projects.getById(before.projectId)).workspaceRoot,
+            path.join(oldBaseDir, "scratch"),
+          );
+          assert.equal(
+            (yield* threads.getThread(threadId)).worktreePath,
+            path.join(oldBaseDir, "scratch", "notes"),
+          );
+          return;
+        }
+        // The first Git check fails, so the move waits for the next caller.
+        yield* scratch.relocateScratchProject;
+        // A failed move must not create a second project, and is tried again.
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(ensure)));
+        assert.equal((yield* ensure).projectId, before.projectId);
+        assert.equal(
+          (yield* threads.getThread(threadId)).worktreePath,
+          path.join(newBaseDir, "scratch", "notes"),
+        );
+        const folder = yield* scratch.folderForThread({
+          projectId: before.projectId,
+          threadId: ThreadId.make("thread-after-move"),
+          text: "Hello",
+        });
+        assert.equal(path.dirname(Option.getOrThrow(folder)), path.join(newBaseDir, "scratch"));
+      }).pipe(
+        Effect.provide(
+          ProjectionStore.layer.pipe(
+            Layer.provideMerge(RuntimeLayer.layerEventSink),
+            Layer.provideMerge(
+              layer(newBaseDir, {
+                databasePath: path.join(newBaseDir, "state.sqlite"),
+                ...(destination === "moved"
+                  ? {
+                      vcsProcess: layerFirstGitCheckTimesOut,
+                      projects: (real: ProjectService.ProjectService["Service"]) => ({
+                        ...real,
+                        update: (input) =>
+                          ++updates > 1
+                            ? real.update(input)
+                            : Effect.fail(
+                                new ProjectService.ProjectOperationError({
+                                  operation: "dispatch-project-command",
+                                  projectId: input.projectId,
+                                  cause: "database is locked",
+                                }),
+                              ),
+                      }),
+                    }
+                  : {}),
+              }),
+            ),
+            Layer.provideMerge(ThreadCommandExecutor.layer),
+          ),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("leaves the Scratch project alone when the data folder moves into a Git checkout", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-moved-checkout-" });
+    const oldBaseDir = path.join(home, "old");
+    const checkout = path.join(home, "checkout");
+    const newBaseDir = path.join(checkout, "data");
+    yield* fileSystem.makeDirectory(oldBaseDir);
+    yield* fileSystem.makeDirectory(checkout);
+    const { projectId } = yield* ManagedProjectFolders.ManagedProjectFolders.pipe(
+      Effect.flatMap((scratch) => scratch.ensureScratchProject),
+      Effect.provide(layer(oldBaseDir, { databasePath: path.join(oldBaseDir, "state.sqlite") })),
+    );
+    yield* git(checkout, ["init"]);
+    yield* fileSystem.rename(oldBaseDir, newBaseDir);
+
+    yield* Effect.gen(function* () {
+      const scratch = yield* ManagedProjectFolders.ManagedProjectFolders;
+      const projects = yield* ProjectService.ProjectService;
+      yield* scratch.relocateScratchProject;
+      const project = Option.getOrThrow(yield* projects.getById(projectId));
+      assert.equal(project.workspaceRoot, path.join(oldBaseDir, "scratch"));
+    }).pipe(
+      Effect.provide(layer(newBaseDir, { databasePath: path.join(newBaseDir, "state.sqlite") })),
+    );
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("keeps one Scratch project when a renamed data folder leaves a symlink behind", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-moved-symlink-" });
+    const oldBaseDir = path.join(home, "old");
+    const newBaseDir = path.join(home, "new");
+    yield* fileSystem.makeDirectory(oldBaseDir);
+    const ensure = ManagedProjectFolders.ManagedProjectFolders.pipe(
+      Effect.flatMap((scratch) => scratch.ensureScratchProject),
+    );
+    const before = yield* ensure.pipe(
+      Effect.provide(layer(oldBaseDir, { databasePath: path.join(oldBaseDir, "state.sqlite") })),
+    );
+    yield* fileSystem.rename(oldBaseDir, newBaseDir);
+    yield* fileSystem.symlink(newBaseDir, oldBaseDir);
+
+    yield* Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      assert.equal((yield* ensure).projectId, before.projectId);
+      const project = Option.getOrThrow(yield* projects.getById(before.projectId));
+      assert.equal(project.workspaceRoot, path.join(newBaseDir, "scratch"));
+    }).pipe(
+      Effect.provide(layer(newBaseDir, { databasePath: path.join(newBaseDir, "state.sqlite") })),
+    );
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect("gives each Scratch thread its own folder, named from its message", () =>

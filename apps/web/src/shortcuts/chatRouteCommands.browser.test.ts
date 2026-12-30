@@ -1,3 +1,4 @@
+import { ThreadId } from "@t3tools/contracts";
 import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 import type { AnyRouter } from "@tanstack/react-router";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -6,11 +7,14 @@ import { subscribePreviewAction, type PreviewAction } from "../components/previe
 import * as chatThreadActions from "../lib/chatThreadActions";
 import { isMacPlatform } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { PULL_REQUESTS_PANEL_REF, useRightPanelStore } from "../rightPanelStore";
+import * as pagePanel from "../state/pagePanel";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import * as session from "../state/session";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { installChatRouteCommands } from "./chatRouteCommands";
 
+vi.mock(import("../state/pagePanel"), { spy: true });
 vi.mock(import("../state/session"), { spy: true });
 vi.mock(import("../lib/chatThreadActions"), { spy: true });
 
@@ -23,7 +27,12 @@ type Match = {
 };
 
 function routerAt(matches: Match[]) {
-  const state = { matches };
+  const state = {
+    matches,
+    get location() {
+      return { pathname: this.matches.at(-1)?.pathname ?? "/" };
+    },
+  };
   return {
     router: { state } as unknown as AnyRouter,
     navigate: (next: Match[]) => {
@@ -159,6 +168,39 @@ describe("chat route commands", () => {
 
     expect(pressMod("f").defaultPrevented).toBe(true);
     expect(actions).toEqual(["find"]);
+  });
+
+  it("runs bindings conditioned on rightPanelOpen while the Pull requests page's panel is open", () => {
+    const { router } = routerAt([
+      ...CHAT,
+      { routeId: "/_chat/pull-requests", pathname: "/pull-requests" },
+    ]);
+    const keybindings = compileResolvedKeybindingsConfig([
+      { key: "mod+j", command: "chat.newLocal", when: "rightPanelOpen" },
+    ]);
+    const get = appAtomRegistry.get.bind(appAtomRegistry);
+    using _keybindings = vi
+      .spyOn(appAtomRegistry, "get")
+      .mockImplementation(((atom: Parameters<typeof get>[0]) =>
+        atom === primaryServerKeybindingsAtom ? keybindings : get(atom)) as typeof get);
+    using _panelRef = vi
+      .spyOn(pagePanel, "readPagePanelRef")
+      .mockImplementation((pathname) =>
+        pathname === "/pull-requests" ? PULL_REQUESTS_PANEL_REF : null,
+      );
+    using startNewThread = vi
+      .spyOn(chatThreadActions, "startNewThreadFromContext")
+      .mockResolvedValue(true);
+    using stack = new DisposableStack();
+    const panels = useRightPanelStore.getState();
+    stack.defer(() => useRightPanelStore.setState(panels, true));
+    stack.defer(installChatRouteCommands(router));
+    (document.activeElement as HTMLElement | null)?.blur();
+
+    expect(pressMod("j").defaultPrevented).toBe(false);
+    panels.openThread(PULL_REQUESTS_PANEL_REF, ThreadId.make("side-chat"));
+    expect(pressMod("j").defaultPrevented).toBe(true);
+    expect(startNewThread).toHaveBeenCalledOnce();
   });
 
   it("runs New Local bindings conditioned on draftThreadRoute only on a draft", () => {

@@ -2097,7 +2097,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     transcript: CodexReplay.CodexAppServerReplayTranscript,
     onEvent: (event: ProviderAdapter.ProviderAdapterV2Event) => Effect.Effect<unknown> = () =>
       Effect.void,
-    onRequest: (method: string, params: unknown) => Effect.Effect<void> = () => Effect.void,
+    onRequest: (
+      method: string,
+      params: unknown,
+    ) => Effect.Effect<void, CodexError.CodexAppServerError> = () => Effect.void,
     readChildMetadata?: Parameters<typeof withCodexReplayChildMetadata>[2],
     beforeEmitInbound?: CodexReplay.CodexAppServerReplayDriver["beforeEmitInbound"],
     onUsageLimits?: CodexAdapterV2.CodexAdapterV2Options["onUsageLimits"],
@@ -5170,6 +5173,195 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         ),
       ),
     ),
+  );
+
+  it.effect("asks again when Codex is too busy to take a Stop", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "overloaded-stop-thread";
+      const nativeTurnId = "overloaded-stop-turn";
+      const prompt = "Run a command.";
+      let interrupts = 0;
+      const started = yield* Deferred.make<void>();
+      const refused = yield* Deferred.make<void>();
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "overloaded-stop",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            {
+              type: "expect_outbound",
+              frame: {
+                id: 4,
+                method: "turn/interrupt",
+                params: { threadId: nativeThreadId, turnId: nativeTurnId },
+              },
+            },
+            { type: "emit_inbound", frame: { id: 4, result: {} } },
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "interrupted" }),
+                },
+              },
+            },
+          ],
+        }),
+        (event) =>
+          event.type === "provider_turn.updated"
+            ? Deferred.succeed(started, undefined)
+            : Effect.void,
+        (method) =>
+          Effect.suspend(() => {
+            if (method !== "turn/interrupt") return Effect.void;
+            interrupts += 1;
+            if (interrupts > 1) return Effect.void;
+            return Deferred.succeed(refused, undefined).pipe(
+              Effect.andThen(
+                new CodexError.CodexAppServerRequestError({
+                  code: -32001,
+                  errorMessage: "Server overloaded; retry later.",
+                }),
+              ),
+            );
+          }),
+      );
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("overloaded-stop-attempt"),
+          text: prompt,
+        }),
+      );
+      yield* Deferred.await(started);
+      const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+        driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+        nativeTurnId,
+      });
+      const stopping = yield* harness.runtime
+        .interruptTurn({ providerThread: harness.providerThread, providerTurnId })
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(refused);
+      yield* TestClock.adjust("999 millis");
+      assert.equal(interrupts, 1);
+      assert.isEmpty(harness.terminalEvents());
+      yield* TestClock.adjust("1 millis");
+      yield* Fiber.join(stopping);
+      yield* harness.firstTerminal;
+      assert.equal(interrupts, 2);
+      assert.equal(harness.terminalEvents()[0]?.status, "interrupted");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([
+    { status: "completed", deadline: false },
+    { status: "failed", deadline: false },
+    { status: "completed", deadline: true },
+  ] as const)(
+    "cancels a refused Stop on a $status turn (deadline: $deadline)",
+    ({ status, deadline }) =>
+      Effect.gen(function* () {
+        const nativeThreadId = "ended-before-stop-retry-thread";
+        const nativeTurnId = "ended-before-stop-retry-turn";
+        const prompt = "Run a command.";
+        let interrupts = 0;
+        const started = yield* Deferred.make<void>();
+        const refused = yield* Deferred.make<void>();
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: `ended-before-stop-retry-${status}`,
+            entries: [
+              ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+              {
+                type: "emit_inbound",
+                afterMs: deadline ? 20_000 : 500,
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: nativeTurnId, status }),
+                  },
+                },
+              },
+            ],
+          }),
+          (event) =>
+            event.type === "provider_turn.updated"
+              ? Deferred.succeed(started, undefined)
+              : Effect.void,
+          (method) =>
+            Effect.suspend(() => {
+              if (method !== "turn/interrupt") return Effect.void;
+              interrupts += 1;
+              return Deferred.succeed(refused, undefined).pipe(
+                Effect.andThen(
+                  new CodexError.CodexAppServerRequestError({
+                    code: -32001,
+                    errorMessage: "Server overloaded; retry later.",
+                  }),
+                ),
+              );
+            }),
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("ended-before-stop-retry-attempt"),
+            text: prompt,
+          }),
+        );
+        yield* Deferred.await(started);
+        const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          nativeTurnId,
+        });
+        const stopping = yield* harness.runtime
+          .interruptTurn({ providerThread: harness.providerThread, providerTurnId })
+          .pipe(Effect.timeoutOption("10 seconds"), Effect.forkScoped);
+        yield* Deferred.await(refused);
+        if (deadline) {
+          yield* TestClock.adjust("10 seconds");
+          assert.isTrue(Option.isNone(yield* Fiber.join(stopping)));
+          const requestsAtDeadline = interrupts;
+          assert.isAbove(requestsAtDeadline, 1);
+          yield* TestClock.adjust("20 seconds");
+          assert.equal(interrupts, requestsAtDeadline);
+        } else {
+          yield* TestClock.adjust("500 millis");
+          yield* harness.firstTerminal;
+          yield* TestClock.adjust("2 seconds");
+          assert.equal(interrupts, 1);
+          assert.isTrue(Option.isSome(yield* Fiber.join(stopping)));
+        }
+        yield* harness.firstTerminal;
+        assert.lengthOf(harness.terminalEvents(), 1);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            layerAdapterServices,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
   );
 
   it.effect("keeps an accepted turn stoppable when Stop interrupts its start", () =>

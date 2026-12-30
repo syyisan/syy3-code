@@ -491,6 +491,7 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   readonly worktreePath: string;
   readonly force: boolean;
   readonly allowUntracked?: boolean;
+  readonly keepIgnored?: boolean;
   /** Tries again though the worktree holds changes: they are the caller's own copies. */
   readonly retryChanged?: boolean;
   /** The `worktreeIdentity` of the one to remove. Any other there, or a null, is left alone. */
@@ -622,7 +623,8 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
       status.split("\n").every(
         (line) =>
           // A deleted file, or a nested worktree removed before this one, leaves nothing to lose.
-          /^(?:$|# |! |1 [.D]{2} )/.test(line) ||
+          /^(?:$|# |1 [.D]{2} )/.test(line) ||
+          (input.keepIgnored !== true && line.startsWith("! ")) ||
           (input.allowUntracked === true && line.startsWith("? ")),
       )
         ? status
@@ -662,6 +664,7 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
         "--porcelain",
         // Leave untracked files for the removal worker so a refusal or rollback keeps them.
         input.allowUntracked ? "--untracked-files=no" : "--untracked-files=normal",
+        ...(input.keepIgnored === true ? ["--ignored=matching"] : []),
         "--ignore-submodules=none",
       ],
       maxOutputBytes: STATUS_CHECK_MAX_BYTES,

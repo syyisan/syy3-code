@@ -172,6 +172,11 @@ export const migrationManifest = [
   [196, "WorkflowOpenedRunReceipts"],
   [197, "PeerLinkReachabilityErrors"],
   [198, "WorkflowRunReferenceLookup"],
+  [199, "FewerEventIndexWrites"],
+  [200, "ResumingMessageIndex"],
+  [201, "RunningNativeSubagentIndex"],
+  [202, "RefreshMultilineInlineCodeSearchText"],
+  [203, "SharedSessionSubagentIndexes"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -215,6 +220,11 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [180, "ScopedMessageSearchThreadTriggers"],
   // Stored search_text as migration 178's refresh does here.
   [181, "RefreshEscapeSearchText"],
+  // Leaves scheduled prompts out, which this fork still counts as someone writing to the thread.
+  [184, "LatestAuthoredMessageIndex"],
+  // A launch_notices table nothing here reads.
+  [190, "LaunchNotices"],
+  [191, "SubagentThreadIndex"],
 ]);
 
 // Upstream gave these the id they have here, so finding one in place does not tell whose ledger it is.

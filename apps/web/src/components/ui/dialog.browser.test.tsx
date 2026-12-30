@@ -1,4 +1,4 @@
-import { createRef } from "react";
+import { createRef, useState } from "react";
 import { describe, expect, it } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -14,6 +14,33 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "./dialog";
+
+function DialogWithTwoOpeners() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button onClick={() => setOpen(true)}>First opener</button>
+      <button onClick={() => setOpen(true)}>Second opener</button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogPopup>
+          <DialogTitle>Details</DialogTitle>
+        </DialogPopup>
+      </Dialog>
+    </>
+  );
+}
+
+it("returns focus to whichever button opened the dialog this time", async () => {
+  await using _screen = await render(<DialogWithTwoOpeners />);
+  for (const name of ["First opener", "Second opener"]) {
+    const opener = page.getByRole("button", { name });
+    await userEvent.click(opener);
+    await expect.element(page.getByRole("dialog")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    await expect.element(opener).toHaveFocus();
+  }
+});
 
 describe("dialog initial focus", () => {
   it.each([

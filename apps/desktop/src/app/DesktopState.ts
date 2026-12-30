@@ -22,6 +22,9 @@ export class DesktopState extends Context.Service<
     readonly quitClosedWindows: Ref.Ref<boolean>;
     // Set by DesktopUpdates.configure, which runs before the first backend start.
     readonly canInstallUpdates: Ref.Ref<boolean>;
+    // Set by DesktopTray, which depends on the window that runs this before it hides. True means an
+    // icon is there to bring the window back.
+    readonly prepareTray: Ref.Ref<Effect.Effect<boolean>>;
     readonly primaryBackendStartup: SubscriptionRef.SubscriptionRef<PrimaryBackendStartup>;
     readonly databaseMigrationProgress: Ref.Ref<DatabaseMigrationProgress | null>;
   }
@@ -32,6 +35,7 @@ const make = Effect.all({
   quitting: Ref.make(false),
   quitClosedWindows: Ref.make(false),
   canInstallUpdates: Ref.make(false),
+  prepareTray: Ref.make<Effect.Effect<boolean>>(Effect.succeed(false)),
   primaryBackendStartup: SubscriptionRef.make<PrimaryBackendStartup>({ _tag: "Starting" }),
   databaseMigrationProgress: Ref.make<DatabaseMigrationProgress | null>(null),
 });

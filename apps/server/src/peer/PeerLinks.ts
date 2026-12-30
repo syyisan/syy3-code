@@ -65,6 +65,11 @@ export const probeTimeout = (origin: string) =>
   isLocalLoopbackHost(new URL(origin).hostname) ? Duration.seconds(3) : Duration.seconds(10);
 /** How long a listing waits on a link's addresses; a real call still gives a waking peer `probeTimeout`. */
 const LIST_PROBE_TIMEOUT = Duration.seconds(3);
+/**
+ * One failing peer holds up the whole listing, so this is shorter than a real call's retry delay.
+ * It must still outlast a network drop of up to 0.4 s, or a live peer lists as unreachable.
+ */
+const LIST_PROBE_RETRY_DELAY = Duration.millis(500);
 
 /** Node's TLS verification code in a failed request's cause chain, if any. */
 export const certificateErrorCode = (error: unknown) => {
@@ -347,7 +352,7 @@ const make = Effect.gen(function* () {
       Effect.provideService(HttpClient.HttpClient, peerHttpClient),
     );
 
-  const readDescriptor = (origin: string) =>
+  const readDescriptor = (origin: string, retryDelay = Duration.seconds(1)) =>
     clientFor(origin).pipe(
       Effect.flatMap((client) => client.metadata.descriptor()),
       Effect.catchTags({
@@ -362,7 +367,7 @@ const make = Effect.gen(function* () {
       // A brief network drop must not list a live peer as down; the timeout still bounds both tries.
       Effect.retry({
         times: 1,
-        schedule: Schedule.spaced("1 second"),
+        schedule: Schedule.spaced(retryDelay),
         while: (error) =>
           error._tag !== "PeerTransportRefusedError" && certificateErrorCode(error) === undefined,
       }),
@@ -381,8 +386,9 @@ const make = Effect.gen(function* () {
     url: string,
     environmentId: EnvironmentId,
     onTransportRefused: () => void = () => {},
+    retryDelay?: Duration.Duration,
   ) {
-    const found = yield* readDescriptor(url).pipe(
+    const found = yield* readDescriptor(url, retryDelay).pipe(
       Effect.tapErrorTag("PeerTransportRefusedError", () => Effect.sync(onTransportRefused)),
       Effect.option,
     );
@@ -780,9 +786,14 @@ const make = Effect.gen(function* () {
     let refused = false;
     const answered = yield* Effect.raceAll(
       link.urls.map((url) =>
-        answersAs(url, link.environmentId, () => {
-          refused = true;
-        }).pipe(Effect.flatMap(Effect.fromOption)),
+        answersAs(
+          url,
+          link.environmentId,
+          () => {
+            refused = true;
+          },
+          LIST_PROBE_RETRY_DELAY,
+        ).pipe(Effect.flatMap(Effect.fromOption)),
       ),
     ).pipe(Effect.timeoutOption(LIST_PROBE_TIMEOUT), Effect.orElseSucceed(Option.none));
     if (Option.isNone(answered)) {

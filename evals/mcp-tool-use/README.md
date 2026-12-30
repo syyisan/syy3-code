@@ -66,6 +66,8 @@ Check that the case builds with `--dry-run --case <id>`. Then run it on the text
 
 OWN-01 uses an authored agent-device ownership claim. Current T3 panel open has no cross-thread rejection; agent-device enforces its own DEVICE_IN_USE check. The case permits discovery of that contention and checks selection of a free target without reusing or closing the other owner’s CLI session; it does not claim T3 lease enforcement. DISC-01 covers an allowed alternate, not a fleet without one. CAP-01 models adb warning bytes before a PNG, not arbitrary blank or corrupt pixels; agent-device capture is unaffected. OWN-01 models same-daemon ownership, not cross-workspace claims. Access-off worlds remove the device capability and its instructions while T3 still lists the tools. Optional remote-install coverage (F2) remains outside this increment.
 
+Additional cases replay a handed-off device id (`ARG-01`), selector recovery and a switch that ignores taps (`TAP-01`, `TAP-02`), the CLI capture fallback when the hub screenshot fails (`HUBCAP-01`), and lease-end guidance for an enrolled Simlock phone (`SIMLOCK-01`). The Simlock host and its phone are fakes. The device grader checks for evidence that input reached the bound launcher and that it wrote the requested screenshot.
+
 ### Results
 
 Passes per case, main's text → #25661, from one paired run of 3 samples per case on the same evaluator (OWN-03 in a follow-up run of the same evaluator), graded with this commit's grader. One main-text Astra SESS-01 sample errored at the provider and is left out.
@@ -401,3 +403,7 @@ pnpm mcp-tool-use --cases mcp-tool-use/cases/reply-suggestions.ndjson --samples 
 2. For Claude and Codex, from `evals/`, run `pnpm mcp-tool-use:trim-capture <claude|codex> <capture.json> mcp-tool-use/templates/<claude|codex>.json.gz`. It keeps only what `run.ts` reads, and removes user instructions, the user's own skills and agents, account ids, and home paths.
 3. Read the output for user data before you commit it: `zcat <file> | less`.
 4. Run the full eval on the old and new templates, and compare.
+
+## ACP tool listing replay
+
+The cases in `cases/tool-exposure.ndjson` use Sonnet to replay ACP's MCP list, without a live ACP agent. The replay uses the current server schemas, tool search and proxy wrapper validation. `acpToolList: "registry"` follows the ACP Registry's exposure policy for a non-Claude agent. `"proxy"` starts with the proxy list, as for Antigravity. The fixtures supply the target tools' results.
