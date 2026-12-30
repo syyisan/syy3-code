@@ -12949,7 +12949,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     }, Effect.mapError(shellSnapshotReadError));
 
     const readOlderSettledThreads = Effect.fn("ProjectionStore.readOlderSettledThreads")(function* (
-      { before, projectIds, limit }: Parameters<ProjectionStoreV2Shape["listOlderSettledThreads"]>[0],
+      {
+        before,
+        projectIds,
+        limit,
+      }: Parameters<ProjectionStoreV2Shape["listOlderSettledThreads"]>[0],
       skipMalformed: boolean,
     ) {
       // GROUP BY favors the project index. Use it for project lookups, but keep global reads
