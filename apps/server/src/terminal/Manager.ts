@@ -1986,10 +1986,6 @@ function createTerminalSpawnEnv(
   ) {
     spawnEnv.BROWSER = browserCommand;
   }
-  // launchd starts the background service with no locale; shells in the C locale mismeasure non-ASCII prompts.
-  if (platform === "darwin" && !spawnEnv.LC_ALL && !spawnEnv.LC_CTYPE && !spawnEnv.LANG) {
-    spawnEnv.LC_CTYPE = "en_US.UTF-8";
-  }
   if (!spawnEnv.COLORTERM && runtimeEnv?.COLORTERM === undefined) {
     spawnEnv.COLORTERM = "truecolor";
   }
@@ -3486,6 +3482,19 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           session.threadId,
           options.browserCommand,
         );
+        // Linux services can start without a locale, and C.UTF-8 is not installed everywhere.
+        if (!terminalEnv.LC_ALL && !terminalEnv.LC_CTYPE && !terminalEnv.LANG) {
+          if (platform === "darwin") {
+            terminalEnv.LC_CTYPE = "en_US.UTF-8";
+          } else if (
+            platform === "linux" &&
+            (yield* fileSystem
+              .exists("/usr/lib/locale/C.utf8/LC_CTYPE")
+              .pipe(Effect.orElseSucceed(() => false)))
+          ) {
+            terminalEnv.LC_CTYPE = "C.UTF-8";
+          }
+        }
         // Append managed install directories so agent commands resolve without shadowing user/system tools.
         if (
           options.managedBinaryCacheDir !== undefined &&
