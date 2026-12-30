@@ -704,6 +704,15 @@ const UPSTREAM_TAIL: ReadonlyArray<readonly [id: number, name: string, sql: stri
     `CREATE INDEX IF NOT EXISTS orchestration_v2_projection_subagents_id_thread_idx
      ON orchestration_v2_projection_subagents(subagent_id, thread_id);`,
   ],
+  [
+    192,
+    "RunInstanceExecutionOrder",
+    `DROP INDEX IF EXISTS orchestration_v2_projection_runs_thread_instance_idx;
+     CREATE INDEX orchestration_v2_projection_runs_thread_instance_idx
+     ON orchestration_v2_projection_runs(
+       thread_id, provider_instance_id, (completed_at IS NULL) DESC, completed_at DESC, ordinal DESC, run_id DESC
+     );`,
+  ],
 ];
 
 const applyUpstreamTail = (db: NodeSqlite.DatabaseSync, through: number) => {
@@ -1069,7 +1078,7 @@ describe("databases upstream releases created", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect.each([184, 185, 186, 187, 188, 189, 191])(
+  it.effect.each([184, 185, 186, 187, 188, 189, 191, 192])(
     "a database upstream migrated through %i runs each migration once, and the next start none",
     (through) =>
       Effect.gen(function* () {
@@ -1097,6 +1106,41 @@ describe("databases upstream releases created", () => {
         assert.notInclude(first.indexes.join("\n"), "idx_orch_events_stream_sequence");
         assert.deepEqual(yield* start, first);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("a populated database at 203 takes 204 and 205, and a second run changes nothing", () =>
+    Effect.gen(function* () {
+      const { file } = yield* upstreamDatabase(newest);
+      const open = SqlitePersistence.layerFromPath(file);
+      const state = Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        assert.isFalse(yield* hasPendingMigrations());
+        assert.deepEqual(yield* sql`PRAGMA integrity_check`, [{ integrity_check: "ok" }]);
+        const runs = yield* sql`SELECT * FROM orchestration_v2_projection_runs ORDER BY run_id`;
+        assert.isNotEmpty(runs);
+        return {
+          runs,
+          subagents: yield* sql`
+            SELECT * FROM orchestration_v2_projection_subagents ORDER BY subagent_id
+          `,
+          ledger: yield* sql`SELECT migration_id, name FROM effect_sql_migrations ORDER BY 1`,
+          indexes: yield* indexes,
+        };
+      }).pipe(Effect.provide(open));
+      const rewind = (dropIndexes: boolean) =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id >= 204`;
+          if (!dropIndexes) return;
+          yield* sql`DROP INDEX orchestration_v2_projection_subagents_id_thread_idx`;
+          yield* sql`DROP INDEX orchestration_v2_projection_runs_thread_instance_idx`;
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: file })));
+      const migrated = yield* state;
+      yield* rewind(true);
+      assert.deepEqual(yield* state, migrated);
+      yield* rewind(false);
+      assert.deepEqual(yield* state, migrated);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect(

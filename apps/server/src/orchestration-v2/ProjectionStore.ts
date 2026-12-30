@@ -1133,9 +1133,9 @@ export interface ProjectionStoreV2Shape {
     runId: RunId,
   ) => Effect.Effect<OrchestrationV2Run | undefined, ProjectionStoreV2Error>;
   /**
-   * One snapshot: the `windowSize` runs that ended last, unfinished runs, the runs of `taskIds` and
-   * their wakes. `runsFloor` is set when older runs were left out; every run that ran after it is
-   * in `runs`.
+   * One snapshot: the `windowSize` runs that ended last, unfinished runs, the latest execution
+   * for providers with unheld queued work, the runs of `taskIds` and their wakes. Every run after
+   * `runsFloor` is in `runs`.
    */
   readonly getDelegatedChildControls: (
     threadId: ThreadId,
@@ -6353,10 +6353,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return sql`(CASE WHEN json_valid(${payload}) THEN json_extract(${payload}, ${path}) END)`;
     };
 
+    // Older servers did not record who asked. Dispatching the resume reads that from its runs.
+    const mayBeExplicitResume = sql`COALESCE(${limitPayloadField("t", "$.limitRecovery.explicitResume")}, 1) = 1`;
+
     // The latest run's usage-limit reset is after the run ended.
     const laterReset = sql`COALESCE(julianday(${limitPayloadField("item", "$.failure.resetAt")}) > julianday(COALESCE(r.completed_at, r.requested_at)), 0)`;
     const refusedContinuation = sql`(
       ${limitPayloadField("r", "$.usageLimitContinuationOfRunId")} IS NOT NULL AND NOT ${laterReset}
+    )`;
+    const carriesRecovery = sql`(
+      ${refusedContinuation}
+      AND ${limitPayloadField("t", "$.limitRecovery.runId")} IS ${limitPayloadField("r", "$.usageLimitContinuationOfRunId")}
+      AND ${limitPayloadField("t", "$.limitRecovery.autoResume")} = 1
     )`;
     // The refused continuation `from` retried, when it was one too; mirrors usageLimitRecoveryResetAt.
     const refusedSourceOf = (alias: string, from: string) => {
@@ -6487,14 +6495,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ${booleanInt(options.autoResume)}
                   OR (${booleanInt(options.snooze)} AND julianday(${limitPayloadField("item", "$.failure.resetAt")}) > julianday(${DateTime.formatIso(options.now)}))
                   -- A per-thread resume of the run a refused continuation retries carries over.
-                  OR (
-                    ${refusedContinuation}
-                    AND ${limitPayloadField("t", "$.limitRecovery.runId")} IS ${limitPayloadField("r", "$.usageLimitContinuationOfRunId")}
-                    AND ${limitPayloadField("t", "$.limitRecovery.autoResume")} = 1
-                  )
+                  OR ${carriesRecovery}
                 )
                 -- A subagent of a settled, archived or deleted parent is abandoned work.
-                AND NOT EXISTS (
+                AND ((${carriesRecovery} AND ${mayBeExplicitResume}) OR NOT EXISTS (
                   SELECT 1 FROM orchestration_v2_projection_threads parent
                   WHERE ${limitPayloadField("t", "$.lineage.relationshipToParent")} = 'subagent'
                     AND parent.thread_id = ${limitPayloadField("t", "$.lineage.parentThreadId")}
@@ -6504,7 +6508,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       OR ${limitPayloadField("parent", "$.archivedAt")} IS NOT NULL
                       OR parent.deleted_at IS NOT NULL
                     )
-                )
+                ))
               )
             )
             AND NOT EXISTS (
@@ -8568,6 +8572,33 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${floor === undefined ? sql`` : sql`AND (completed_at IS NULL OR completed_at >= ${floorCompletedAt})`}`
             ).pipe(Effect.flatMap(decodeRows(decodeRunPayload, threadId)));
             const runs = new Map([...window, ...rest].map((run) => [run.id, run]));
+            if (floor !== undefined) {
+              const missingInstances = new Set<ProviderInstanceId>();
+              for (const run of rest) {
+                if (run.status !== "queued" || run.queueHeld === true) continue;
+                missingInstances.add(run.providerInstanceId);
+              }
+              // A queued wake can follow the thread to a different provider.
+              if (missingInstances.size > 0)
+                missingInstances.add(records.thread.modelSelection.instanceId);
+              for (const run of window) missingInstances.delete(run.providerInstanceId);
+              if (missingInstances.size > 0) {
+                const latest = yield* sql<PayloadRow>`
+                  SELECT run.payload_json FROM json_each(${encodeIdList([...missingInstances])}) AS instance
+                  CROSS JOIN orchestration_v2_projection_runs AS run ON run.run_id = (
+                    SELECT run_id FROM orchestration_v2_projection_runs
+                      INDEXED BY orchestration_v2_projection_runs_thread_instance_idx
+                    WHERE thread_id = ${threadId} AND provider_instance_id = instance.value
+                      AND status <> 'queued'
+                      AND NOT (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NULL)
+                    ORDER BY (completed_at IS NULL) DESC, completed_at DESC, ordinal DESC, run_id DESC
+                    LIMIT 1
+                  )`;
+                for (const run of yield* decodeRows(decodeRunPayload, threadId)(latest)) {
+                  runs.set(run.id, run);
+                }
+              }
+            }
             const requested = new Set<RunId>();
             for (;;) {
               const wakeRunIds = [

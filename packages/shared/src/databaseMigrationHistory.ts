@@ -178,6 +178,7 @@ export const migrationManifest = [
   [202, "RefreshMultilineInlineCodeSearchText"],
   [203, "SharedSessionSubagentIndexes"],
   [204, "SubagentThreadIndex"],
+  [205, "RunInstanceExecutionOrder"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };

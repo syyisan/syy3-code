@@ -8543,6 +8543,365 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
     }),
   );
 
+  const usageLimitFailure = (
+    run: OrchestrationV2Run,
+    now: DateTime.Utc,
+    resetAt: string | undefined,
+  ) => [
+    {
+      id: EventId.make(`event:${run.id}:limit-error`),
+      type: "turn-item.updated" as const,
+      threadId: run.threadId,
+      runId: run.id,
+      providerInstanceId: modelSelection.instanceId,
+      occurredAt: now,
+      payload: {
+        id: TurnItemId.make(`turn-item:${run.id}:limit-error`),
+        type: "error" as const,
+        threadId: run.threadId,
+        runId: run.id,
+        nodeId: run.rootNodeId,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 9,
+        status: "failed" as const,
+        title: "Usage limit reached",
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        failure: {
+          class: "usage_limit" as const,
+          message: "Usage limit reached",
+          code: "usageLimitExceeded",
+          retryable: null,
+          ...(resetAt === undefined ? {} : { resetAt }),
+        },
+      },
+    },
+    {
+      id: EventId.make(`event:${run.id}:limit-failed`),
+      type: "run.updated" as const,
+      threadId: run.threadId,
+      runId: run.id,
+      occurredAt: now,
+      payload: { ...run, status: "failed" as const, completedAt: now },
+    },
+  ];
+
+  it.effect.each([
+    { queued: "automatic work", createdBy: "agent", reports: true },
+    { queued: "a message the user wrote", createdBy: "user", reports: false },
+  ] as const)(
+    "a usage-limited child with $queued queued reports to its parent: $reports",
+    ({ createdBy, reports }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const name = `limit-queue-${createdBy}`;
+        const threadId = ThreadId.make(`thread:${name}`);
+        const projectId = ProjectId.make(`project:${name}`);
+        const runId = RunId.make(`run:${name}`);
+        const rootNodeId = NodeId.make(`node:${name}`);
+        yield* seedParentWithTerminalTask({
+          threadId,
+          projectId,
+          runId,
+          rootNodeId,
+          taskId: NodeId.make(`node:${name}-settled`),
+          deliveryState: "delivered",
+          now,
+        });
+        const child = yield* delegateChild({
+          threadId,
+          projectId,
+          runId,
+          rootNodeId,
+          name: `${name}-child`,
+          now,
+        });
+        const queued = runEvent({
+          threadId: child.childThreadId,
+          runId: RunId.make(`run:${name}-child:2`),
+          ordinal: 2,
+          status: "queued",
+          now,
+        });
+        yield* eventSink.write({
+          events: [
+            { ...queued, payload: { ...queued.payload, startedAt: null, completedAt: null } },
+            {
+              id: EventId.make(`event:${name}-child:message`),
+              type: "message.updated",
+              threadId: child.childThreadId,
+              runId: queued.runId,
+              occurredAt: now,
+              payload: {
+                id: queued.payload.userMessageId,
+                threadId: child.childThreadId,
+                runId: queued.runId,
+                nodeId: null,
+                createdBy,
+                creationSource: createdBy === "user" ? "web" : "server",
+                role: "user",
+                text: "Queued work.",
+                attachments: [],
+                streaming: false,
+                createdAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+        yield* eventSink.write({
+          events: usageLimitFailure(
+            child.run,
+            now,
+            DateTime.formatIso(DateTime.add(now, { hours: 1 })),
+          ),
+        });
+        yield* orchestrator.recoverDelegatedTasks;
+        yield* orchestrator.recoverDelegatedTasks;
+
+        const parent = yield* orchestrator.getThreadProjection(threadId);
+        const task = parent.subagents.find((row) => row.id === child.task.id)!;
+        assert.equal(task.status, reports ? "failed" : "running");
+        if (reports) assert.match(task.result ?? "", /Usage limit reached/);
+        else assert.isNull(task.result);
+        assert.lengthOf(
+          parent.contextTransfers.filter((transfer) => transfer.type === "subagent_result"),
+          reports ? 1 : 0,
+        );
+      }),
+  );
+
+  it.effect("a queued result cannot reopen a settled thread whose limit has no reset", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:settled-limited");
+      const runId = RunId.make("run:settled-limited");
+      const taskId = NodeId.make("node:settled-limited-task");
+      yield* seedParentWithTerminalTask({
+        threadId,
+        projectId: ProjectId.make("project:settled-limited"),
+        runId,
+        rootNodeId: NodeId.make("node:settled-limited"),
+        taskId,
+        deliveryState: "pending",
+        deliveryTaskIds: [taskId],
+        now,
+      });
+      const limited = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      yield* eventSink.write({ events: usageLimitFailure(limited, now, undefined) });
+      yield* orchestrator.dispatch({
+        type: "thread.settle",
+        commandId: CommandId.make("command:settled-limited-settle"),
+        threadId,
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("command:settled-limited-wake"),
+        threadId,
+        messageId: MessageId.make(`message:delegated-delivery:${threadId}`),
+        text: "Work finished.",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "server",
+        delegatedCompletion: { parentRunId: runId, generation: 1, taskIds: [taskId] },
+      });
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(after.thread.settledOverride, "settled");
+      assert.deepEqual(
+        after.runs.map((run) => [run.status, run.queueHeld ?? false]),
+        [
+          ["failed", false],
+          ["queued", true],
+        ],
+      );
+    }),
+  );
+
+  it.effect.each(["its auto-resume is cancelled", "its owner settles before the reset"] as const)(
+    "a limited delegated thread holding a result reports to its own parent once %s",
+    (ending) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const settles = ending === "its owner settles before the reset";
+        const name = `held-ending-${settles ? "settle" : "cancel"}`;
+        const outerId = ThreadId.make(`thread:${name}-outer`);
+        const middleId = ThreadId.make(`thread:${name}`);
+        const outerRunId = RunId.make(`run:${name}-outer`);
+        const outerNodeId = NodeId.make(`node:${name}-outer`);
+        const middleRunId = RunId.make(`run:${name}`);
+        const outerTaskId = NodeId.make(`node:${name}-outer-task`);
+        const taskId = NodeId.make(`node:${name}-task`);
+        yield* seedParentWithTerminalTask({
+          threadId: outerId,
+          projectId: ProjectId.make(`project:${name}-outer`),
+          runId: outerRunId,
+          rootNodeId: outerNodeId,
+          taskId: NodeId.make(`node:${name}-outer-settled`),
+          deliveryState: "delivered",
+          parentRunStatus: "completed",
+          now,
+        });
+        yield* seedParentWithTerminalTask({
+          threadId: middleId,
+          projectId: ProjectId.make(`project:${name}`),
+          runId: middleRunId,
+          rootNodeId: NodeId.make(`node:${name}`),
+          taskId,
+          deliveryState: "claimed",
+          deliveryTaskIds: [taskId],
+          now,
+        });
+        const seeded = yield* orchestrator.getThreadProjection(middleId);
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`event:${name}:lineage`),
+              type: "thread.metadata-updated",
+              threadId: middleId,
+              occurredAt: now,
+              payload: {
+                ...seeded.thread,
+                lineage: {
+                  parentThreadId: outerId,
+                  rootThreadId: outerId,
+                  relationshipToParent: "subagent",
+                },
+                forkedFrom: { type: "node", nodeId: outerTaskId },
+              },
+            },
+            {
+              id: EventId.make(`event:${name}:outer-task`),
+              type: "subagent.updated",
+              threadId: outerId,
+              runId: outerRunId,
+              nodeId: outerTaskId,
+              driver,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: outerTaskId,
+                threadId: outerId,
+                runId: outerRunId,
+                parentNodeId: outerNodeId,
+                origin: "app_owned",
+                createdBy: "agent",
+                driver,
+                providerInstanceId: modelSelection.instanceId,
+                providerThreadId: null,
+                childThreadId: middleId,
+                nativeTaskRef: null,
+                prompt: "Delegate the work.",
+                title: null,
+                model: null,
+                completionWake: "always",
+                status: "running",
+                result: null,
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+        const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 1 }));
+        yield* eventSink.write({
+          events: usageLimitFailure(seeded.runs[0]!, now, resetAt),
+        });
+        const shell = Effect.map(orchestrator.getShellSnapshot(), (snapshot) =>
+          snapshot.threads.find((thread) => thread.id === middleId)!,
+        );
+        const arm = limitRecoveryCommand(yield* shell, true, DateTime.toEpochMillis(now));
+        assert(arm?.type === "thread.metadata.update" && arm.limitRecovery != null);
+        yield* orchestrator.autoArmLimitRecovery({
+          commandId: arm.commandId,
+          threadId: middleId,
+          limitRecovery: arm.limitRecovery,
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`command:${name}-wake`),
+          threadId: middleId,
+          messageId: MessageId.make(`message:delegated-delivery:${middleId}`),
+          text: "Work finished.",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+          delegatedCompletion: { parentRunId: middleRunId, generation: 1, taskIds: [taskId] },
+        });
+        const middleRuns = Effect.map(orchestrator.getThreadProjection(middleId), ({ runs }) =>
+          runs.map((run) => [run.status, run.queueHeld ?? false]),
+        );
+        const held = [
+          ["failed", false],
+          ["queued", true],
+        ];
+        const outerTask = Effect.map(orchestrator.getThreadProjection(outerId), ({ subagents }) =>
+          subagents.find((task) => task.id === outerTaskId)!,
+        );
+        assert.deepEqual(yield* middleRuns, held);
+        yield* orchestrator.recoverDelegatedTasks;
+        assert.isNull((yield* outerTask).result);
+
+        const afterSequence = yield* eventSink.latestSequence();
+        if (settles) {
+          yield* orchestrator.dispatch({
+            type: "thread.settle",
+            commandId: CommandId.make(`command:${name}-settle`),
+            threadId: outerId,
+          });
+          yield* TestClock.adjust("1 minute");
+          const resume = limitRecoveryCommand(
+            yield* shell,
+            false,
+            DateTime.toEpochMillis(yield* DateTime.now),
+          );
+          assert(resume?.type === "message.dispatch");
+          yield* orchestrator.dispatch(resume);
+          assert.isFalse((yield* shell).limitRecovery?.autoResume);
+        } else {
+          yield* orchestrator.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make(`command:${name}-cancel`),
+            threadId: middleId,
+            limitRecovery: { runId: middleRunId, resetAt, autoResume: false },
+          });
+        }
+        yield* eventSink.stream({ afterSequence, eventType: "subagent.updated" }).pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "subagent.updated" &&
+              event.payload.id === outerTaskId &&
+              event.payload.result !== null,
+          ),
+          Stream.runHead,
+        );
+        const reported = yield* outerTask;
+        assert.equal(reported.status, "failed");
+        assert.match(reported.result ?? "", /Usage limit reached/);
+        assert.deepEqual(yield* middleRuns, held);
+        const outer = yield* orchestrator.getThreadProjection(outerId);
+        if (settles) {
+          assert.equal(outer.thread.settledOverride, "settled");
+          assert.equal(reported.completionDelivery?.state, "disposed");
+          assert.lengthOf(outer.runs, 1);
+        } else {
+          assert.notEqual(reported.completionDelivery?.state, "disposed");
+        }
+      }),
+  );
+
   it.effect(
     "recovers an unpublished child failure after its completion delivery was disposed",
     () =>
