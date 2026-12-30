@@ -330,6 +330,7 @@ describe("runMigrations", () => {
     [200, "orchestration_v2_projection_messages_resuming_idx"],
     [201, "orchestration_v2_projection_subagents_running_native_idx"],
     [202, "orchestration_v2_projection_metadata"],
+    [203, "CREATE INDEX orchestration_v2_projection_subagents_provider_thread_idx"],
   ] as const)(
     "a stop inside migration %s changes nothing, and the next start runs it",
     ([id, statement]) =>
