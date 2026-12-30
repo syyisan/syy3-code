@@ -41,6 +41,8 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   RunId,
   ScheduledTaskError,
   SourceControlRepositoryError,
@@ -4508,6 +4510,88 @@ const layerWorkflowRpcTest = Layer.mergeAll(
   Layer.fresh(layerConfigSources),
   Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
   Layer.mock(ServerBrowser.ServerBrowser)({}),
+);
+
+it.effect.each([
+  {
+    limit: "file count",
+    count: PROVIDER_SEND_TURN_MAX_ATTACHMENTS + 1,
+    sizeBytes: 1,
+    reason: `up to ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS} files`,
+  },
+  {
+    limit: "total image size",
+    count: 9,
+    sizeBytes: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+    reason: "Images can total up to 80 MiB",
+  },
+])("applies the $limit limit when saving a batch of attachments", ({ count, sizeBytes, reason }) =>
+  Effect.gen(function* () {
+    const tag = WS_METHODS.assetsPersistChatAttachments;
+    const rpcs = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (
+          candidate,
+        ): candidate is Exclude<keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES, typeof tag> =>
+          candidate !== tag,
+      ),
+    );
+    const scopes = [AuthOrchestrationOperateScope];
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+      Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+    );
+    const client = yield* RpcTest.makeClient(rpcs).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("attachment-batch-test"),
+            subject: "attachment-batch-test",
+            method: "browser-session-cookie",
+            scopes,
+          },
+          yield* ServerBrowser.ServerBrowser,
+          () => Effect.void,
+          { secretReferences: true },
+        ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+      ),
+    );
+    const input = {
+      threadId: ThreadId.make("thread-attachments"),
+      messageId: MessageId.make("message-attachments"),
+    };
+    const image = {
+      type: "image" as const,
+      name: "image.png",
+      mimeType: "image/png",
+      sizeBytes: 1,
+      dataUrl: "data:image/png;base64,YQ==",
+    };
+    const rejected = yield* Effect.result(
+      client[tag]({
+        ...input,
+        attachments: Array.from({ length: count }, () => ({ ...image, sizeBytes })),
+      }),
+    );
+    assert(rejected._tag === "Failure");
+    assert.equal(rejected.failure._tag, "PersistChatAttachmentsError");
+    assert.include(rejected.failure.message, reason);
+
+    const fs = yield* FileSystem.FileSystem;
+    const { attachmentsDir } = yield* ServerConfigModule.ServerConfig;
+    assert.deepEqual(yield* fs.readDirectory(attachmentsDir), []);
+    const { attachments } = yield* client[tag]({ ...input, attachments: [image] });
+    assert.equal(attachments.length, 1);
+    assert.equal((yield* fs.readDirectory(attachmentsDir)).length, 1);
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );
 
 /** A client for the ACP Registry RPCs; `calls` records what reached the agent or the catalog. */
