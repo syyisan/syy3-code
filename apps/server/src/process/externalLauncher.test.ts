@@ -682,12 +682,12 @@ for (const serviceOwned of [true, false]) {
           yield* fileSystem.writeFileString(path.join(binDir, name), "#!/bin/sh\n");
           yield* fileSystem.chmod(path.join(binDir, name), 0o755);
         }
-        const env = {
+        const env: Record<string, string> = {
           PATH: binDir,
           DISPLAY: ":0",
           XDG_RUNTIME_DIR: "/run/user/1000",
-          T3_BOOT_SERVICE_UNIT: serviceOwned ? "syy3code.service" : undefined,
         };
+        if (serviceOwned) env.T3_BOOT_SERVICE_UNIT = "syy3code.service";
 
         const spawned: string[] = [];
         yield* Effect.gen(function* () {

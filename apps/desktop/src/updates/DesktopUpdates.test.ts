@@ -2096,25 +2096,34 @@ describe("DesktopUpdates signed feed", () => {
       ...options,
     });
 
-  it.effect("reads the packaged feed only through the signature check", () => {
-    const harness = feedHarness();
+  it.effect.each(["win32", "linux"] as const)(
+    "reads the %s packaged feed through the signature check",
+    (platform) => {
+      const harness = feedHarness({
+        platform,
+        ...(platform === "linux"
+          ? { env: { T3CODE_DESKTOP_MOCK_UPDATES: "false", APPIMAGE: "/opt/syy3code.AppImage" } }
+          : {}),
+      });
 
-    return Effect.scoped(
-      Effect.gen(function* () {
-        const updates = yield* DesktopUpdates.DesktopUpdates;
-        yield* updates.configure;
-        assert.equal((yield* updates.getState).status, "idle");
-        assert.deepEqual(harness.feedUrls(), [
-          signedUpdateFeed(
-            "https://github.com/syyisan/syy3-code/releases/download/update-feed/",
-            APP_UPDATE_PUBLIC_KEYS,
-          ),
-        ]);
-        yield* updates.check("web-ui");
-        assert.equal(harness.checkCount(), 1);
-      }),
-    ).pipe(Effect.provide(harness.layer));
-  });
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+          assert.equal((yield* updates.getState).status, "idle");
+          assert.deepEqual(harness.feedUrls(), [
+            signedUpdateFeed(
+              "https://github.com/syyisan/syy3-code/releases/download/update-feed/",
+              APP_UPDATE_PUBLIC_KEYS,
+            ),
+          ]);
+          yield* updates.check("web-ui");
+          assert.equal(harness.checkCount(), 1);
+          assert.equal(harness.dpkgSearch.mock.calls.length, 0);
+        }),
+      ).pipe(Effect.provide(harness.layer));
+    },
+  );
 
   it.effect.each([
     {

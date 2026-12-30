@@ -281,33 +281,34 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     path.endsWith(DesktopUpdates.DESKTOP_UPDATE_INSTALL_RECORD_FILE);
   const layerFileSystem = FileSystem.layerNoop({
     realPath: (path) => Effect.succeed(path.replace(/^\/opt\//, "/srv/opt/")),
-    readFileString: (path) => {
+    readFileString: Effect.fn("UpdatesHarness.readFileString")(function* (path: string) {
       if (path === "/var/lib/dpkg/info/syy3code.list" && options.dpkgFileList !== undefined) {
-        return Effect.succeed(options.dpkgFileList);
+        return options.dpkgFileList;
       }
       const normalizedPath = path.replaceAll("\\", "/");
       const stored =
         updateMarkerContents.get(path) ??
         (isInstallRecord(path) ? (installRecords.get(path) ?? previousInstallRecord) : undefined);
-      if (stored !== undefined) return Effect.succeed(stored);
+      if (stored !== undefined) return stored;
       if (
         normalizedPath === "/missing/resources/app-update.yml" &&
         options.appUpdateYml !== undefined
       ) {
-        return Effect.succeed(options.appUpdateYml);
+        return options.appUpdateYml;
       }
-      return normalizedPath === "/missing/resources/package-type" &&
+      if (
+        normalizedPath === "/missing/resources/package-type" &&
         options.packageType !== undefined
-        ? Effect.succeed(options.packageType)
-        : Effect.fail(
-            PlatformError.systemError({
-              module: "FileSystem",
-              method: "readFileString",
-              _tag: "NotFound",
-              pathOrDescriptor: path,
-            }),
-          );
-    },
+      ) {
+        return options.packageType;
+      }
+      return yield* PlatformError.systemError({
+        module: "FileSystem",
+        method: "readFileString",
+        _tag: "NotFound",
+        pathOrDescriptor: path,
+      });
+    }),
     exists: (path) => Effect.succeed(!deletedFiles.has(path)),
     makeDirectory: () => Effect.void,
     writeFileString: (path, data) =>
