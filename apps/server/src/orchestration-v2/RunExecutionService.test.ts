@@ -3832,11 +3832,12 @@ it.effect("fails the run when a released session's interrupt exits interrupted",
 );
 
 it.effect.each([
-  { interrupt: "confirmed", listed: [] },
-  { interrupt: "unanswered", listed: ["build"] },
+  { interrupt: "confirmed", listed: [], storageReadFails: false },
+  { interrupt: "unanswered", listed: ["build"], storageReadFails: false },
+  { interrupt: "confirmed", listed: [], storageReadFails: true },
 ] as const)(
-  "ends a running root command when a write fails and the interrupt is $interrupt",
-  ({ interrupt, listed }) =>
+  "ends a running root command after a write fails (interrupt $interrupt, read fails $storageReadFails)",
+  ({ interrupt, listed, storageReadFails }) =>
     Effect.gen(function* () {
       const key = `write-error-running-command-${interrupt}`;
       const ids = backgroundScenarioIds(key);
@@ -3853,9 +3854,29 @@ it.effect.each([
         },
       } as ProviderAdapter.ProviderAdapterV2Event;
       let failedWrites = 0;
+      let reads = 0;
+      const readFailed = yield* Deferred.make<void>();
       const { written, observed, finalEvents } = yield* captureRootRunTermination({
         key,
         shouldFinalizeRun: () => Effect.succeed(true),
+        beforeLoadUnsettledWork: Effect.suspend(() =>
+          storageReadFails && ++reads === 1
+            ? Deferred.succeed(readFailed, undefined).pipe(
+                Effect.andThen(
+                  Effect.fail(
+                    new ProjectionStore.ProjectionStoreReadError({
+                      threadId: ids.threadId,
+                      cause: diskFull,
+                    }),
+                  ),
+                ),
+              )
+            : Effect.void,
+        ),
+        afterStart: () =>
+          storageReadFails
+            ? Deferred.await(readFailed).pipe(Effect.andThen(TestClock.adjust("1 second")))
+            : Effect.void,
         events: () =>
           Stream.make(
             {
@@ -4473,6 +4494,7 @@ function captureRootRunTermination(input: {
   readonly settleStored?: (
     work: RunExecutionService.UnsettledWork,
   ) => RunExecutionService.UnsettledWork;
+  readonly beforeLoadUnsettledWork?: Effect.Effect<void, ProjectionStore.ProjectionStoreV2Error>;
 }) {
   return Effect.gen(function* () {
     const ids = backgroundScenarioIds(input.key);
@@ -4491,7 +4513,8 @@ function captureRootRunTermination(input: {
           stored.turnItems.set(event.turnItem.id, event.turnItem);
       });
     const loadUnsettledWork = (threadId: ThreadId) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
+        yield* input.beforeLoadUnsettledWork ?? Effect.void;
         const work = {
           subagents: [...stored.subagents.values()].filter((row) => row.threadId === threadId),
           nodes: [...stored.nodes.values()].filter((row) => row.threadId === threadId),

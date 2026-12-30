@@ -2470,6 +2470,7 @@ export const layer: Layer.Layer<
                         Effect.catchCauseIf(
                           (loadCause) => !Cause.hasInterruptsOnly(loadCause),
                           (loadCause) => {
+                            if (isStorageUnavailable(loadCause)) return Effect.failCause(loadCause);
                             if (toolCallsReadFailureLogged) return Effect.succeed([]);
                             toolCallsReadFailureLogged = true;
                             return Effect.logWarning(
