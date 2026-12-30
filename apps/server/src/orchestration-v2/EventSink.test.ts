@@ -20,7 +20,9 @@ import {
   type OrchestrationV2Run,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
@@ -797,4 +799,99 @@ it.effect.each([
       assert.equal(stored?.goal?.objective ?? null, kept);
       assert.deepEqual(stored?.pendingBackgroundTasks, []);
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect("keeps a prompt whose provider completion is already being stored", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:stopped-history");
+    const runId = RunId.make("run:checked-start");
+    const activeAttemptId = RunAttemptId.make("attempt:checked-start");
+    const previousRunId = RunId.make("run:previous");
+    const stopped = {
+      id: ProviderTurnId.make("turn:stopped"),
+      providerThreadId: ProviderThreadId.make("provider-thread:stopped"),
+      nodeId: NodeId.make("node:stopped"),
+      runAttemptId: RunAttemptId.make("attempt:stopped"),
+      nativeTurnRef: null,
+      ordinal: 1,
+      status: "interrupted" as const,
+      startedAt: now,
+      completedAt: now,
+    };
+    const prior = {
+      id: EventId.make("event:stopped"),
+      type: "provider-turn.updated" as const,
+      threadId,
+      runId: previousRunId,
+      occurredAt: now,
+      payload: stopped,
+    };
+    yield* sink.write({
+      events: [
+        threadCreatedEvent("event:stopped:thread", makeThread(threadId, now)),
+        runEvent(
+          "event:stopped:previous",
+          makeRun(threadId, previousRunId, now, {
+            status: "interrupted",
+            activeAttemptId: stopped.runAttemptId,
+            completedAt: now,
+          }),
+        ),
+        runEvent(
+          "event:stopped:current",
+          makeRun(threadId, runId, now, { status: "starting", ordinal: 2, activeAttemptId }),
+        ),
+        prior,
+      ],
+    });
+    const received = yield* Deferred.make<void>();
+    const store = yield* Deferred.make<void>();
+    const consumer = yield* sink
+      .consumeProviderEvents(
+        Stream.make({
+          type: "provider_turn.updated" as const,
+          providerTurn: { ...stopped, status: "completed" as const },
+        }),
+        ({ providerTurn }) =>
+          Deferred.succeed(received, undefined).pipe(
+            Effect.andThen(Deferred.await(store)),
+            Effect.andThen(
+              sink.write({
+                events: [{ ...prior, id: EventId.make("event:completed"), payload: providerTurn }],
+              }),
+            ),
+            Effect.asVoid,
+          ),
+        Effect.succeed(true),
+        Effect.succeed(true),
+      )
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Deferred.await(received);
+    // Start marking the prompt lost before letting the provider store the completion.
+    const marking = yield* sink
+      .writeIfRunCurrent({
+        threadId,
+        runId,
+        activeAttemptId,
+        expectedStatus: "starting",
+        whileProviderTurnsStopped: [stopped.id],
+        events: [
+          {
+            ...prior,
+            id: EventId.make("event:lost"),
+            payload: { ...stopped, promptDropped: true },
+          },
+        ],
+      })
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Deferred.succeed(store, undefined);
+    yield* Fiber.join(consumer);
+    assert.isFalse((yield* Fiber.join(marking)).committed);
+    const { providerTurns } = yield* projectionStore.getThreadProjection(threadId);
+    assert.equal(providerTurns[0]?.status, "completed");
+    assert.isUndefined(providerTurns[0]?.promptDropped);
+  }).pipe(Effect.provide(layer)),
 );
