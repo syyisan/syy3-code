@@ -421,8 +421,11 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
             case "thread.removed":
               removedAt ??= new Map(next.removedAt);
               removedAt.set(delta.threadId, delta.sequence);
+              if (delta.deleted) deletedThreads.set(delta.threadId, delta.sequence);
               break;
             case "thread.updated":
+              // A deleted import can come back under its id.
+              deletedThreads.delete(delta.thread.id);
               // Replayed catch-up deltas may predate a backward host clock correction.
               if (!waiting) {
                 observeServerTime(
@@ -456,15 +459,6 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         continue;
       }
       if (item.kind !== "snapshot" && item.kind !== "synchronized") {
-        // Noted before the deltas apply: the full list that replaces dropped ones names no deletes.
-        if (item.kind === "thread.removed" && item.deleted) {
-          if (item.sequence > (Option.getOrUndefined(next.snapshot)?.snapshotSequence ?? 0)) {
-            deletedThreads.set(item.threadId, item.sequence);
-          }
-        } else if (item.kind === "thread.updated") {
-          // A deleted import can come back under its id.
-          deletedThreads.delete(item.thread.id);
-        }
         deltas.push(item);
         continue;
       }
@@ -532,8 +526,11 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       );
       if (authoritative) {
         receivedAuthoritativeSnapshot = true;
-        if (deletedThreads.size > 0) {
+        if (previousSnapshot?.eventLogId !== nextSnapshot.eventLogId) {
+          deletedThreads.clear();
+        } else if (deletedThreads.size > 0) {
           for (const thread of item.snapshot.threads) deletedThreads.delete(thread.id);
+          for (const thread of item.snapshot.archivedThreads) deletedThreads.delete(thread.id);
         }
       }
       const generation = authoritative ? ++lastShellGeneration : next.generation;

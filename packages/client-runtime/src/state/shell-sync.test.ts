@@ -1371,6 +1371,16 @@ describe("saved copies of deleted threads", () => {
     }),
   );
 
+  it.effect("ignores an out-of-order deletion behind a newer update in the same batch", () =>
+    Effect.gen(function* () {
+      const h = yield* removals();
+      yield* Queue.offerAll(h.events, [updated(3, gone), removed(2, gone, true)]);
+      yield* h.send(removed(4, last, true), (s) => s.snapshotSequence === 4);
+      expect(yield* Queue.take(h.calls)).toEqual([TARGET.environmentId, last]);
+      expect(yield* Queue.size(h.calls)).toBe(0);
+    }),
+  );
+
   it.effect(
     "keeps the copy of a thread that is back by the end of the batch, or already newer",
     () =>
