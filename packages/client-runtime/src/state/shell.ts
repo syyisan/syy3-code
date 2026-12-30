@@ -588,9 +588,13 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       yield* Ref.set(origin, nextOrigin);
     }
     for (const [threadId, sequence] of deletedThreads) {
-      yield* forgetDeletedThread(cache, environmentId, threadId, sequence).pipe(
-        Effect.forkIn(stateScope),
-      );
+      yield* forgetDeletedThread(
+        cache,
+        environmentId,
+        threadId,
+        sequence,
+        Option.getOrUndefined(next.snapshot)?.eventLogId,
+      ).pipe(Effect.forkIn(stateScope));
     }
     if (next === initial) return;
     if (pendingLinkIds !== undefined && Option.isSome(next.snapshot)) {

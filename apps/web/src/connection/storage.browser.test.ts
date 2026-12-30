@@ -151,6 +151,49 @@ describe("saved threads", () => {
     };
   };
 
+  it.effect(
+    "keeps a newer saved thread and an in-flight restore when a deletion arrives late",
+    () =>
+      Effect.gen(function* () {
+        const cache = yield* Persistence.EnvironmentCacheStore;
+        const environmentId = EnvironmentId.make("late-delete");
+        const deletion = { snapshotSequence: 6, eventLogId: "log-a" };
+        yield* cache.saveThread(environmentId, {
+          snapshotSequence: 5,
+          eventLogId: "log-a",
+          projection,
+        });
+        yield* cache.removeThread(environmentId, threadId, deletion);
+        expect(yield* cache.loadThread(environmentId, threadId)).toEqual(Option.none());
+
+        yield* cache.saveThread(environmentId, {
+          snapshotSequence: 7,
+          eventLogId: "log-a",
+          projection,
+        });
+        yield* cache.removeThread(environmentId, threadId, deletion);
+        expect(
+          Option.getOrThrow(yield* cache.loadThread(environmentId, threadId)).snapshotSequence,
+        ).toBe(7);
+
+        using compression = holdFirstCompression();
+        const restored = yield* Effect.forkChild(
+          cache.saveThread(environmentId, {
+            snapshotSequence: 2,
+            eventLogId: "log-b",
+            projection,
+          }),
+        );
+        yield* Effect.promise(() => compression.started);
+        yield* cache.removeThread(environmentId, threadId, deletion);
+        compression.release();
+        yield* Fiber.join(restored);
+        expect(Option.getOrThrow(yield* cache.loadThread(environmentId, threadId)).eventLogId).toBe(
+          "log-b",
+        );
+      }).pipe(Effect.provide(ConnectionStorage.layer)),
+  );
+
   it.effect.each([
     { during: "a newer save", expected: Option.some(8) },
     { during: "a removal", expected: Option.none() },

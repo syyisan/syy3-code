@@ -8,7 +8,7 @@ import { threadKey } from "./entities.ts";
 type Cache = Persistence.EnvironmentCacheStore["Service"];
 
 /** Per cache, the sequence each thread was deleted at, until a new reader opens the thread. */
-const deletions = new WeakMap<Cache, Map<string, number>>();
+const deletions = new WeakMap<Cache, Map<string, Persistence.ThreadCacheCursor>>();
 
 /**
  * Removes the saved copy of a thread its environment reported deleted. The deletion is noted at
@@ -19,11 +19,16 @@ export function forgetDeletedThread(
   environmentId: EnvironmentId,
   threadId: ThreadId,
   deletedAt: number,
+  eventLogId?: string,
 ): Effect.Effect<void> {
-  const noted = deletions.get(cache) ?? new Map<string, number>();
-  deletions.set(cache, noted.set(threadKey({ environmentId, threadId }), deletedAt));
+  const cursor = {
+    snapshotSequence: deletedAt,
+    ...(eventLogId === undefined ? {} : { eventLogId }),
+  };
+  const noted = deletions.get(cache) ?? new Map<string, Persistence.ThreadCacheCursor>();
+  deletions.set(cache, noted.set(threadKey({ environmentId, threadId }), cursor));
   return cache
-    .removeThread(environmentId, threadId)
+    .removeThread(environmentId, threadId, cursor)
     .pipe(
       Effect.catch((error) =>
         Effect.logWarning("Could not remove the deleted thread's saved copy.").pipe(
@@ -44,4 +49,10 @@ export const clearThreadDeletion = (
   cache: Cache,
   environmentId: EnvironmentId,
   threadId: ThreadId,
-) => deletions.get(cache)?.delete(threadKey({ environmentId, threadId })) === true;
+) => {
+  const notes = deletions.get(cache);
+  const key = threadKey({ environmentId, threadId });
+  const deletion = notes?.get(key);
+  notes?.delete(key);
+  return deletion;
+};
