@@ -360,6 +360,17 @@ const make = Effect.gen(function* () {
     return milestone.outcome === "failed" ? "failure" : null;
   };
 
+  const unreadableThreadIds = new Set<ThreadId>();
+  // Every later milestone of a damaged thread fails the same way, so only the first is logged.
+  const skipUnreadable = (threadId: ThreadId | null) =>
+    Effect.suspend(() => {
+      if (threadId === null || unreadableThreadIds.has(threadId)) return Effect.succeed(null);
+      unreadableThreadIds.add(threadId);
+      return Effect.logWarning("Skipped notifications for a thread that could not be read.", {
+        threadId,
+      }).pipe(Effect.as(null));
+    });
+
   // Runs per milestone under the subscription; a switched-off event reads only settings.
   const handle = Effect.fnUntraced(
     function* (milestone: MilestoneEvent) {
@@ -368,7 +379,9 @@ const make = Effect.gen(function* () {
       }
       const event = eventOf(milestone);
       if (event === null || (yield* admit(event)) !== "queued") return;
-      const subject = yield* subjectOf(milestone);
+      const subject = yield* subjectOf(milestone).pipe(
+        Effect.catch(() => skipUnreadable(milestone.threadId)),
+      );
       if (subject === null) return;
       yield* enqueue({
         event,

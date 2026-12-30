@@ -15,6 +15,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Scope from "effect/Scope";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -39,6 +40,7 @@ const makeHarness = (
     /** Runs while a send checks its address. */
     readonly onCheck?: () => void;
     readonly respond?: Effect.Effect<void>;
+    readonly unreadable?: ReadonlyArray<ThreadId>;
   } = {},
 ) => {
   const sent: Array<{
@@ -88,13 +90,17 @@ const makeHarness = (
       Layer.mock(ProjectionStore.ProjectionStoreV2)({
         getThreadShell: (id) => Effect.sync(() => (threads.get(id) ?? null) as never),
         getAgentAwarenessSnapshot: (id) =>
-          Effect.sync(
-            () =>
-              ({
-                snapshotSequence: 0,
-                threads: id ? [threads.get(id)].flatMap((t) => t ?? []) : [],
-              }) as never,
-          ),
+          id !== undefined && options.unreadable?.includes(id)
+            ? Effect.fail(
+                new ProjectionStore.ProjectionStoreReadError({ threadId: id, cause: "malformed" }),
+              )
+            : Effect.sync(
+                () =>
+                  ({
+                    snapshotSequence: 0,
+                    threads: id ? [threads.get(id)].flatMap((t) => t ?? []) : [],
+                  }) as never,
+              ),
         getRuntimeRequest: (_threadId, id) =>
           Effect.sync(
             () =>
@@ -311,6 +317,27 @@ it.effect("follows mobile's rules for forks, side chats and subagents", () => {
       ],
     );
   }).pipe(Effect.provide(layer));
+});
+
+it.effect("skips an unreadable thread, logs it once, and still notifies about the others", () => {
+  const damaged = ThreadId.make("damaged");
+  const { sent, layer } = makeHarness({ unreadable: [damaged] });
+  const logged: Array<unknown> = [];
+  const logger = Logger.make(({ message }) => void logged.push(message));
+  return Effect.gen(function* () {
+    const notifications = yield* WebhookNotifications.WebhookNotifications;
+    yield* notifications.handle(settled("failed", { threadId: damaged }));
+    yield* notifications.handle(settled("failed"));
+    yield* notifications.handle(settled("failed", { threadId: damaged }));
+    yield* TestClock.adjust("10 seconds");
+    assert.deepEqual(
+      sent.map(({ body }) => [body.threadId, body.count]),
+      [[threadId, 1]],
+    );
+    assert.deepEqual(logged, [
+      ["Skipped notifications for a thread that could not be read.", { threadId: damaged }],
+    ]);
+  }).pipe(Effect.provide(Layer.merge(layer, Logger.layer([logger]))));
 });
 
 it.effect("bounds a thread's batch, keeping the most urgent notices", () => {
