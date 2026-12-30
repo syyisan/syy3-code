@@ -725,7 +725,11 @@ describe("ProcessRunner.layer", () => {
         yield* Deferred.await(ready);
 
         // Paused, so the helper reads the request and the disconnect together and is still
-        // connecting the command's stdout when the server is gone.
+        // connecting the command's stdout when the server is gone. `disconnect()` closes the
+        // channel only on a later tick: resumed before that, the helper still has a server and
+        // rightly starts the command.
+        const disconnected = Deferred.makeUnsafe<void>();
+        helper.once("disconnect", () => Deferred.doneUnsafe(disconnected, Exit.void));
         helper.kill("SIGSTOP");
         helper.send({
           id: 0,
@@ -734,6 +738,7 @@ describe("ProcessRunner.layer", () => {
           options: { cwd: directory, env: process.env, stdio: ["ignore", "pipe", "ignore"] },
         });
         helper.disconnect();
+        yield* Deferred.await(disconnected);
         helper.kill("SIGCONT");
 
         yield* Deferred.await(ended);
