@@ -3221,38 +3221,56 @@ effectIt.effect("keeps a completion reported while a stopped turn's history is c
   }),
 );
 
-effectIt.effect("keeps a completion reported while a start waits for the last turn to stop", () =>
-  Effect.gen(function* () {
-    const harness = makeLocalCommandHarness({
-      text: "Continue",
-      previousTurn: { runStatus: "interrupted", turnStatus: "running" },
-    });
-    const interrupt = harness.interruptTurn.getMockImplementation()!;
-    harness.interruptTurn.mockImplementation((request) =>
-      interrupt(request).pipe(
-        Effect.tap(() =>
-          Effect.sync(() => {
-            const projection = harness.projection();
-            harness.setProjection({
-              ...projection,
-              providerTurns: projection.providerTurns.map((turn) => ({
-                ...turn,
-                status: "completed" as const,
-                completedAt: projection.updatedAt,
-              })),
-            });
-          }),
+effectIt.effect.each([
+  { status: "completed", rejected: false },
+  { status: "completed", rejected: true },
+  { status: "failed", rejected: true },
+] as const)(
+  "keeps a $status outcome while recovering an abandoned turn (interrupt rejected: $rejected)",
+  ({ status, rejected }) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        previousTurn: { runStatus: "interrupted", turnStatus: "running" },
+      });
+      const interrupt = harness.interruptTurn.getMockImplementation()!;
+      harness.interruptTurn.mockImplementation((request) =>
+        interrupt(request).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              const projection = harness.projection();
+              harness.setProjection({
+                ...projection,
+                providerTurns: projection.providerTurns.map((turn) => ({
+                  ...turn,
+                  status,
+                  completedAt: projection.updatedAt,
+                })),
+              });
+            }),
+          ),
+          Effect.andThen(
+            rejected
+              ? Effect.fail(
+                  new ProviderAdapter.ProviderAdapterInterruptError({
+                    driver: ProviderDriverKind.make("codex"),
+                    providerThreadId: request.providerThread.id,
+                    providerTurnId: request.providerTurnId,
+                    cause: "The turn already ended.",
+                  }),
+                )
+              : Effect.void,
+          ),
         ),
-      ),
-    );
+      );
 
-    yield* harness.start;
+      yield* harness.start;
 
-    expect(harness.interruptTurn).toHaveBeenCalledOnce();
-    expect(harness.projection().providerTurns[0]?.status).toBe("completed");
-    expect(harness.projection().runs.at(-1)?.status).toBe("running");
-    expect(harness.startRootRun).toHaveBeenCalledOnce();
-  }),
+      expect(harness.interruptTurn).toHaveBeenCalledOnce();
+      expect(harness.projection().providerTurns[0]?.status).toBe(status);
+      expect(harness.projection().runs.at(-1)?.status).toBe("running");
+      expect(harness.startRootRun).toHaveBeenCalledOnce();
+    }),
 );
 
 effectIt.effect("finds the Stop request of a run after one failed read", () =>

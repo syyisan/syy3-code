@@ -1650,6 +1650,19 @@ export const layer: Layer.Layer<
             }),
           );
           if (recovered._tag === "Failure") {
+            const { providerTurns } = yield* projectionStore.getThreadRecords(
+              threadId,
+              ["providerTurns"],
+              { providerTurnIds: [abandonedTurn.id] },
+            );
+            const stored = providerTurns.find((turn) => turn.id === abandonedTurn.id);
+            if (
+              stored !== undefined &&
+              stored.status !== "pending" &&
+              stored.status !== "running"
+            ) {
+              return CUT_TURN_SETTLED;
+            }
             if (input.willRetry === true) return yield* recovered.failure;
             yield* settleStartFailure({
               signal: "provider-turn-recovery-failure",
