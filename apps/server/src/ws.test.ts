@@ -691,22 +691,18 @@ it.effect("shell groups read distinct threads once and keep each event's own seq
           listActiveSubagentThreadIds: () => Effect.succeed([]),
           getShellSnapshot: (options?: { readonly threadIds?: ReadonlyArray<string> }) =>
             Effect.suspend(() => {
-              shellReads.push(options?.threadIds);
-              return batchFails
+              const ids = options?.threadIds ?? [];
+              shellReads.push(ids);
+              return batchFails && ids.length > 1
                 ? Effect.fail("batch failed")
                 : Effect.succeed({
                     schemaVersion: 1,
                     snapshotSequence: Number.MAX_SAFE_INTEGER,
-                    threads: [shell("thread:active")],
-                    archivedThreads: [shell("thread:archived", now)],
+                    threads: ids.includes("thread:active") ? [shell("thread:active")] : [],
+                    archivedThreads: ids.includes("thread:archived")
+                      ? [shell("thread:archived", now)]
+                      : [],
                   });
-            }),
-          getThreadShell: (threadId: string) =>
-            Effect.sync(() => {
-              shellReads.push([`scalar:${threadId}`]);
-              return threadId === "thread:missing"
-                ? null
-                : shell(threadId, threadId === "thread:archived" ? now : null);
             }),
         } as unknown as ThreadManagement.ThreadManagementService["Service"]),
         Effect.provideService(ProjectStore.ProjectStoreV2, {
@@ -756,16 +752,16 @@ it.effect("shell groups read distinct threads once and keep each event's own seq
     assert.deepEqual(yield* collectSummary(active), [
       ["thread.removed", missing, "thread:missing"],
     ]);
-    assert.deepEqual(shellReads, [["scalar:thread:missing"]]);
+    assert.deepEqual(shellReads, [["thread:missing"]]);
 
     shellReads.length = 0;
     batchFails = true;
     assert.deepEqual(yield* collectSummary(after), expectedGroup);
     assert.deepEqual(shellReads, [
       ["thread:archived", "thread:active", "thread:missing"],
-      ["scalar:thread:archived"],
-      ["scalar:thread:active"],
-      ["scalar:thread:missing"],
+      ["thread:archived"],
+      ["thread:active"],
+      ["thread:missing"],
     ]);
 
     // Past the event replay's cap, the published-event log replays one row per changed key.
@@ -846,7 +842,13 @@ it.effect("shell resume keeps a repeated unpin receipt from a later replay batch
       ),
       Effect.provideService(ThreadManagement.ThreadManagementService, {
         listActiveSubagentThreadIds: () => Effect.succeed([]),
-        getThreadShell: () => Effect.succeed(shell),
+        getShellSnapshot: () =>
+          Effect.succeed({
+            schemaVersion: 1,
+            snapshotSequence: 0,
+            threads: [shell],
+            archivedThreads: [],
+          }),
       } as unknown as ThreadManagement.ThreadManagementService["Service"]),
       Effect.provideService(ProjectStore.ProjectStoreV2, {
         listShells: () => Effect.succeed([]),

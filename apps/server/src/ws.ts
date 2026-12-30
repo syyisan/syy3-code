@@ -180,10 +180,7 @@ import {
   type ShellApplicationEvent,
 } from "./orchestration-v2/ShellStream.ts";
 import { shellReplayFromChanges } from "./orchestration-v2/ShellChangeLog.ts";
-import {
-  isUnreadableProjectionRow,
-  ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
-} from "./orchestration-v2/ProjectionStore.ts";
+import { ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION } from "./orchestration-v2/ProjectionStore.ts";
 import {
   coalesceLiveUpdatedEvents,
   coalesceThreadLiveStream,
@@ -1374,19 +1371,13 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
             const threadId = stored.event.threadId;
             const shell =
               batchedShells === null
-                ? yield* threadManagement.getThreadShell(threadId).pipe(
-                    // One unreadable thread must not end updates for every other one.
-                    Effect.catchIf(isUnreadableProjectionRow, () =>
-                      threadManagement
-                        .getShellSnapshot({ threadIds: [threadId], isolateUnreadable: true })
-                        .pipe(
-                          Effect.map(
-                            ({ threads, archivedThreads }) =>
-                              threads[0] ?? archivedThreads[0] ?? null,
-                          ),
-                        ),
-                    ),
-                  )
+                ? yield* threadManagement
+                    .getShellSnapshot({ threadIds: [threadId], isolateUnreadable: true })
+                    .pipe(
+                      Effect.map(
+                        ({ threads, archivedThreads }) => threads[0] ?? archivedThreads[0] ?? null,
+                      ),
+                    )
                 : (batchedShells.get(threadId) ?? null);
             return shellStreamItemFromThreadShell({ stored, shell });
           }),

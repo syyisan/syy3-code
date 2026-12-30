@@ -21,6 +21,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Cause from "effect/Cause";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { ServerActivation } from "../serverActivation.ts";
@@ -520,6 +521,29 @@ it.effect.each([
       [healthy, damaged],
     );
     assert.isNull(index.find((row) => row.id === damaged)?.settledAt);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("isolates a run whose stored start time cannot be decoded", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const healthy = yield* createThread("healthy");
+    const damaged = yield* createThread("damaged");
+    const runId = yield* createRun(damaged, "running");
+    yield* sql`
+      UPDATE orchestration_v2_projection_runs
+      SET payload_json = json_set(payload_json, '$.startedAt', 'invalid')
+      WHERE run_id = ${runId}
+    `;
+    const snapshot = yield* projections.getShellSnapshot({ isolateUnreadable: true });
+    assert.sameMembers(
+      snapshot.threads.map((row) => row.id),
+      [healthy, damaged],
+    );
+    assert.isNull(snapshot.threads.find((row) => row.id === damaged)?.activeRunId);
+    const strict = yield* Effect.exit(projections.getShellSnapshot());
+    assert.isTrue(strict._tag === "Failure" && Cause.hasDies(strict.cause));
   }).pipe(Effect.provide(layerTest)),
 );
 

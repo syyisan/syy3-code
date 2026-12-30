@@ -11573,9 +11573,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       }
     `;
 
+    type ReadShellDate = (value: string) => Effect.Effect<DateTime.Utc, Schema.SchemaError>;
+    const decodeShellDate = Schema.decodeUnknownEffect(Schema.DateTimeUtcFromString);
+    // Strict callers can recover typed errors as empty results. Preserve their existing date defects.
+    const readStrictShellDate = (value: string) => Effect.sync(() => DateTime.makeUnsafe(value));
+    const readOptionalShellDate = (
+      readDate: ReadShellDate,
+      value: string | null,
+    ): Effect.Effect<DateTime.Utc | null, Schema.SchemaError> =>
+      value === null ? Effect.succeed(null) : readDate(value);
+
     const shellForkCounts = Effect.fn("ProjectionStore.shellForkCounts")(function* (
       forks: ReadonlyArray<ShellForkRow>,
       runs: ReadonlyArray<ShellForkRunRow>,
+      readDate: ReadShellDate,
     ) {
       const bySource = Map.groupBy(runs, (run) => run.thread_id);
       for (const source of bySource.values()) {
@@ -11587,7 +11598,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         let count = 1;
         if (fork.source_ordinal !== null) {
           count += fork.runless_item_count;
-          const createdAt = DateTime.makeUnsafe(fork.created_at);
+          const createdAt = yield* readDate(fork.created_at);
           const membership =
             fork.fork_run_ids_json === null
               ? null
@@ -11597,7 +11608,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             const inherited =
               membership?.has(run.run_id) ??
               (run.rolled_back_at === null ||
-                !isRolledBackBeforeFork(DateTime.makeUnsafe(run.rolled_back_at), createdAt));
+                !isRolledBackBeforeFork(yield* readDate(run.rolled_back_at), createdAt));
             if (inherited) count += run.item_count;
           }
         }
@@ -11960,6 +11971,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       Effect.fnUntraced(function* (input: {
         readonly row: ShellThreadRow;
         readonly itemCount: number;
+        readonly readDate?: ReadShellDate;
         readonly providerThreadsByThreadId: ReadonlyMap<
           ThreadId,
           ReadonlyArray<OrchestrationV2ThreadProjection["providerThreads"][number]>
@@ -11969,12 +11981,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ReadonlyArray<OrchestrationV2TurnItem>
         >;
       }) {
-        const { row, itemCount, providerThreadsByThreadId, pendingTurnItemsByThreadId } = input;
+        const {
+          row,
+          itemCount,
+          providerThreadsByThreadId,
+          pendingTurnItemsByThreadId,
+          readDate = readStrictShellDate,
+        } = input;
         const thread = yield* decodeThreadRow(row);
-        const latestUserAuthoredMessageAt =
-          row.latest_user_authored_message_at === null
-            ? null
-            : DateTime.makeUnsafe(row.latest_user_authored_message_at);
+        const latestUserAuthoredMessageAt = yield* readOptionalShellDate(
+          readDate,
+          row.latest_user_authored_message_at,
+        );
         const waitingCards = [
           row.pending_secret_request_payload_json === null
             ? null
@@ -12019,18 +12037,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             : yield* decodeTurnItemPayload(row.terminal_failure_payload_json);
         let latestRunId = row.latest_run_id === null ? null : RunId.make(row.latest_run_id);
         let latestRunStatus = shellStatusFromStoredRunStatus(row.latest_run_status);
-        let latestRunRequestedAt =
-          row.latest_run_requested_at === null
-            ? null
-            : DateTime.makeUnsafe(row.latest_run_requested_at);
-        let latestRunStartedAt =
-          row.latest_run_started_at === null
-            ? null
-            : DateTime.makeUnsafe(row.latest_run_started_at);
-        let latestRunCompletedAt =
-          row.latest_run_completed_at === null
-            ? null
-            : DateTime.makeUnsafe(row.latest_run_completed_at);
+        let latestRunRequestedAt = yield* readOptionalShellDate(
+          readDate,
+          row.latest_run_requested_at,
+        );
+        let latestRunStartedAt = yield* readOptionalShellDate(readDate, row.latest_run_started_at);
+        let latestRunCompletedAt = yield* readOptionalShellDate(
+          readDate,
+          row.latest_run_completed_at,
+        );
         let latestRunStopRequested = row.latest_run_stop_requested === 1;
         let latestRunBackgroundWake = row.latest_run_background_wake === 1;
         let latestRunQuiet = yield* quietRunFromToolsJson(row.latest_run_quiet_tools_json);
@@ -12050,18 +12065,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             latestRunBackgroundWake = row.blocking_run_background_wake === 1;
             latestRunQuiet = false;
             latestRunStatus = "failed";
-            latestRunRequestedAt =
-              row.blocking_run_requested_at === null
-                ? null
-                : DateTime.makeUnsafe(row.blocking_run_requested_at);
-            latestRunStartedAt =
-              row.blocking_run_started_at === null
-                ? null
-                : DateTime.makeUnsafe(row.blocking_run_started_at);
-            latestRunCompletedAt =
-              row.blocking_run_completed_at === null
-                ? null
-                : DateTime.makeUnsafe(row.blocking_run_completed_at);
+            latestRunRequestedAt = yield* readOptionalShellDate(
+              readDate,
+              row.blocking_run_requested_at,
+            );
+            latestRunStartedAt = yield* readOptionalShellDate(
+              readDate,
+              row.blocking_run_started_at,
+            );
+            latestRunCompletedAt = yield* readOptionalShellDate(
+              readDate,
+              row.blocking_run_completed_at,
+            );
           }
         }
         const pendingBackgroundTasks = [
@@ -12100,16 +12115,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             turnItems: pendingTurnItemsByThreadId.get(thread.id) ?? [],
           }),
           handoffBlocked: row.handoff_blocked === 1,
-          ...shellActivity(row),
+          ...(yield* shellActivity(row, readDate)),
           ...threadErrorSummary(
             terminalFailureItem?.type === "error" ? terminalFailureItem.failure : null,
             row.last_error,
           ),
           pendingRuntimeRequest,
-          latestUserMessageAt:
-            row.latest_user_message_at === null
-              ? null
-              : DateTime.makeUnsafe(row.latest_user_message_at),
+          latestUserMessageAt: yield* readOptionalShellDate(readDate, row.latest_user_message_at),
           latestUserAuthoredMessageAt,
           hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
           hasSettledSubagents: row.has_settled_subagents === 1,
@@ -12127,7 +12139,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         } satisfies ShellThreadState;
       });
 
-    const shellActivity = (row: ShellThreadRow) => {
+    const shellActivity = (row: ShellThreadRow, readDate: ReadShellDate) => {
       const runStatus =
         row.activity_run_status === "preparing" ||
         row.activity_run_status === "starting" ||
@@ -12139,10 +12151,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         runStatus === null ? runlessWorkActivityStatus(row.runless_work_status) : null;
       const startedAt =
         runlessStatus === null ? row.activity_run_started_at : row.runless_work_started_at;
-      return {
-        activityRunStatus: runStatus ?? runlessStatus,
-        activityRunStartedAt: startedAt === null ? null : DateTime.makeUnsafe(startedAt),
-      };
+      return readOptionalShellDate(readDate, startedAt).pipe(
+        Effect.map((activityRunStartedAt) => ({
+          activityRunStatus: runStatus ?? runlessStatus,
+          activityRunStartedAt,
+        })),
+      );
     };
 
     const shellSnapshotReadError = (cause: unknown) =>
@@ -12186,9 +12200,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     const decodeShells = Effect.fn("ProjectionStore.decodeShells")(function* (
       rows: Effect.Success<ReturnType<typeof readShellRows>>,
+      isolateUnreadable = false,
     ) {
       if (rows === null) return [];
-      const forkCounts = yield* shellForkCounts(rows.forkRows, rows.runRows);
+      const readDate = isolateUnreadable ? decodeShellDate : readStrictShellDate;
+      const forkCounts = yield* shellForkCounts(rows.forkRows, rows.runRows, readDate);
       const itemCounts = new Map(
         rows.shellItemCountRows.map((row) => [row.thread_id, row.item_count]),
       );
@@ -12198,6 +12214,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const state = yield* shellThreadStateFromRow({
           row,
           itemCount: itemCounts.get(row.thread_id) ?? 0,
+          readDate,
           ...background,
         });
         let visibleItemCount = state.itemCount;
@@ -12441,8 +12458,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const shells: Array<OrchestrationV2ThreadShell> = [];
       const unreadableRows = [...unreadableSqlRows];
       for (const part of parts) {
-        const decoded = yield* decodeShells(part).pipe(
-          Effect.map(Option.some),
+        const decoded = yield* decodeShells(part, isolateUnreadable).pipe(
+          Effect.asSome,
           Effect.catchIf(
             () => isolateUnreadable,
             () => Effect.succeedNone,
@@ -12453,7 +12470,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           continue;
         }
         for (const single of splitShellRows(part)) {
-          const decodedSingle = yield* Effect.option(decodeShells(single));
+          const decodedSingle = yield* Effect.option(decodeShells(single, true));
           if (Option.isSome(decodedSingle)) {
             for (const shell of decodedSingle.value) shells.push(shell);
           } else {
