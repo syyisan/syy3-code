@@ -310,10 +310,22 @@ const make = Effect.gen(function* () {
     return outcome;
   });
 
+  const unreadableThreadIds = new Set<ThreadId>();
+  // Every later milestone of a damaged thread fails the same way, so only the first is logged.
+  const skipUnreadable = (threadId: ThreadId) =>
+    Effect.suspend(() => {
+      if (unreadableThreadIds.has(threadId)) return Effect.succeed(null);
+      unreadableThreadIds.add(threadId);
+      return Effect.logWarning("Skipped notifications for a thread that could not be read.", {
+        threadId,
+      }).pipe(Effect.as(null));
+    });
+
   const readThread = (threadId: ThreadId) =>
-    projections
-      .getAgentAwarenessSnapshot(threadId)
-      .pipe(Effect.map(({ threads }) => threads[0] ?? null));
+    projections.getAgentAwarenessSnapshot(threadId).pipe(
+      Effect.map(({ threads }) => threads[0] ?? null),
+      Effect.catchIf(ProjectionStore.isUnreadableProjectionRow, () => skipUnreadable(threadId)),
+    );
 
   /**
    * The listed thread a milestone is told about, by mobile awareness's rules: a fork speaks for
@@ -330,7 +342,11 @@ const make = Effect.gen(function* () {
         : thread;
     }
     if (milestone.type === "thread.run_settled") return null;
-    const request = yield* projections.getRuntimeRequest(thread.id, milestone.requestId);
+    const request = yield* projections
+      .getRuntimeRequest(thread.id, milestone.requestId)
+      .pipe(
+        Effect.catchIf(ProjectionStore.isUnreadableProjectionRow, () => skipUnreadable(thread.id)),
+      );
     if (
       request?.status !== "pending" ||
       // The id tells this request from a background wait marked on the same thread.
@@ -360,17 +376,6 @@ const make = Effect.gen(function* () {
     return milestone.outcome === "failed" ? "failure" : null;
   };
 
-  const unreadableThreadIds = new Set<ThreadId>();
-  // Every later milestone of a damaged thread fails the same way, so only the first is logged.
-  const skipUnreadable = (threadId: ThreadId | null) =>
-    Effect.suspend(() => {
-      if (threadId === null || unreadableThreadIds.has(threadId)) return Effect.succeed(null);
-      unreadableThreadIds.add(threadId);
-      return Effect.logWarning("Skipped notifications for a thread that could not be read.", {
-        threadId,
-      }).pipe(Effect.as(null));
-    });
-
   // Runs per milestone under the subscription; a switched-off event reads only settings.
   const handle = Effect.fnUntraced(
     function* (milestone: MilestoneEvent) {
@@ -380,7 +385,13 @@ const make = Effect.gen(function* () {
       const event = eventOf(milestone);
       if (event === null || (yield* admit(event)) !== "queued") return;
       const subject = yield* subjectOf(milestone).pipe(
-        Effect.catch(() => skipUnreadable(milestone.threadId)),
+        Effect.catchTags({ ProjectionStoreThreadNotFoundError: () => Effect.succeed(null) }),
+        Effect.catch((error) =>
+          Effect.logWarning("Could not read the webhook notification subject.", {
+            threadId: milestone.threadId,
+            reason: error._tag,
+          }).pipe(Effect.as(null)),
+        ),
       );
       if (subject === null) return;
       yield* enqueue({

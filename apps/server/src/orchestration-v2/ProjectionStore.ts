@@ -1845,15 +1845,23 @@ const shellIndexLineage = (row: {
   ...(row.workflow_step === null ? {} : { workflowStep: row.workflow_step === 1 }),
 });
 
-/** SQLite reports a damaged payload only in its message; other failures must not pass for one. */
-const isMalformedJsonError = (error: unknown): boolean => {
+const isSqliteMalformedJson = (error: Error): boolean =>
+  "errcode" in error && error.errcode === 1 && error.message === "malformed JSON";
+
+const hasReadCause = (error: unknown, predicate: (cause: Error) => boolean): boolean => {
   let current = error;
   for (let depth = 0; depth < 8 && current instanceof Error; depth += 1) {
-    if (current.message.includes("malformed JSON")) return true;
+    if (predicate(current)) return true;
     current = current.cause;
   }
   return false;
 };
+
+const isMalformedJsonError = (error: unknown): boolean =>
+  hasReadCause(error, isSqliteMalformedJson);
+
+export const isUnreadableProjectionRow = (error: unknown): boolean =>
+  hasReadCause(error, (cause) => Schema.isSchemaError(cause) || isSqliteMalformedJson(cause));
 
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const encodeRowIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.Number)));

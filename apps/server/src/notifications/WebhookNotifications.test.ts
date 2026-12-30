@@ -17,6 +17,7 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Scope from "effect/Scope";
+import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as TestClock from "effect/testing/TestClock";
@@ -30,6 +31,7 @@ import * as WebhookNotifications from "./WebhookNotifications.ts";
 
 const HOOK_URL = "https://hooks.example.test/notify/secret-token";
 const threadId = ThreadId.make("thread-1");
+const decodeNumber = Schema.decodeUnknownEffect(Schema.Number);
 
 const makeHarness = (
   options: {
@@ -41,6 +43,7 @@ const makeHarness = (
     readonly onCheck?: () => void;
     readonly respond?: Effect.Effect<void>;
     readonly unreadable?: ReadonlyArray<ThreadId>;
+    readonly databaseFailed?: ThreadId;
   } = {},
 ) => {
   const sent: Array<{
@@ -89,18 +92,31 @@ const makeHarness = (
       }),
       Layer.mock(ProjectionStore.ProjectionStoreV2)({
         getThreadShell: (id) => Effect.sync(() => (threads.get(id) ?? null) as never),
-        getAgentAwarenessSnapshot: (id) =>
-          id !== undefined && options.unreadable?.includes(id)
-            ? Effect.fail(
-                new ProjectionStore.ProjectionStoreReadError({ threadId: id, cause: "malformed" }),
-              )
-            : Effect.sync(
-                () =>
-                  ({
-                    snapshotSequence: 0,
-                    threads: id ? [threads.get(id)].flatMap((t) => t ?? []) : [],
-                  }) as never,
+        getAgentAwarenessSnapshot: (id) => {
+          if (id !== undefined && id === options.databaseFailed) {
+            return Effect.fail(
+              new ProjectionStore.ProjectionStoreReadError({
+                threadId: id,
+                cause: new Error("disk I/O error"),
+              }),
+            );
+          }
+          if (id !== undefined && options.unreadable?.includes(id)) {
+            return decodeNumber("malformed").pipe(
+              Effect.mapError(
+                (cause) => new ProjectionStore.ProjectionStoreReadError({ threadId: id, cause }),
               ),
+              Effect.as({ snapshotSequence: 0, threads: [] }),
+            );
+          }
+          return Effect.sync(
+            () =>
+              ({
+                snapshotSequence: 0,
+                threads: id ? [threads.get(id)].flatMap((t) => t ?? []) : [],
+              }) as never,
+          );
+        },
         getRuntimeRequest: (_threadId, id) =>
           Effect.sync(
             () =>
@@ -321,12 +337,14 @@ it.effect("follows mobile's rules for forks, side chats and subagents", () => {
 
 it.effect("skips an unreadable thread, logs it once, and still notifies about the others", () => {
   const damaged = ThreadId.make("damaged");
-  const { sent, layer } = makeHarness({ unreadable: [damaged] });
+  const diskError = ThreadId.make("disk-error");
+  const { sent, layer } = makeHarness({ unreadable: [damaged], databaseFailed: diskError });
   const logged: Array<unknown> = [];
   const logger = Logger.make(({ message }) => void logged.push(message));
   return Effect.gen(function* () {
     const notifications = yield* WebhookNotifications.WebhookNotifications;
     yield* notifications.handle(settled("failed", { threadId: damaged }));
+    yield* notifications.handle(settled("failed", { threadId: diskError }));
     yield* notifications.handle(settled("failed"));
     yield* notifications.handle(settled("failed", { threadId: damaged }));
     yield* TestClock.adjust("10 seconds");
@@ -336,6 +354,10 @@ it.effect("skips an unreadable thread, logs it once, and still notifies about th
     );
     assert.deepEqual(logged, [
       ["Skipped notifications for a thread that could not be read.", { threadId: damaged }],
+      [
+        "Could not read the webhook notification subject.",
+        { threadId: diskError, reason: "ProjectionStoreReadError" },
+      ],
     ]);
   }).pipe(Effect.provide(Layer.merge(layer, Logger.layer([logger]))));
 });

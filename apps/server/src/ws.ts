@@ -180,7 +180,10 @@ import {
   type ShellApplicationEvent,
 } from "./orchestration-v2/ShellStream.ts";
 import { shellReplayFromChanges } from "./orchestration-v2/ShellChangeLog.ts";
-import { ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION } from "./orchestration-v2/ProjectionStore.ts";
+import {
+  isUnreadableProjectionRow,
+  ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
+} from "./orchestration-v2/ProjectionStore.ts";
 import {
   coalesceLiveUpdatedEvents,
   coalesceThreadLiveStream,
@@ -1373,7 +1376,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
               batchedShells === null
                 ? yield* threadManagement.getThreadShell(threadId).pipe(
                     // One unreadable thread must not end updates for every other one.
-                    Effect.catch(() =>
+                    Effect.catchIf(isUnreadableProjectionRow, () =>
                       threadManagement
                         .getShellSnapshot({ threadIds: [threadId], isolateUnreadable: true })
                         .pipe(
