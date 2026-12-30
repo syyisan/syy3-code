@@ -844,6 +844,35 @@ describe("IdleCompactionService", () => {
       dispatches: 0,
     },
     {
+      label: "after expiry and the completed one-time task has no next run",
+      nextRunInMs: 60 * MINUTE_MS,
+      once: "retained",
+      otherTaskNextRunInMs: 6 * 60 * MINUTE_MS,
+      dispatches: 1,
+    },
+    {
+      label: "after expiry and the completed one-time task was removed",
+      nextRunInMs: 60 * MINUTE_MS,
+      once: "removed",
+      otherTaskNextRunInMs: 6 * 60 * MINUTE_MS,
+      dispatches: 1,
+    },
+    {
+      label: "unknown because a webhook starts it, though another task runs after expiry",
+      nextRunInMs: 60 * MINUTE_MS,
+      webhook: true,
+      otherTaskNextRunInMs: 6 * 60 * MINUTE_MS,
+      waits: true,
+      dispatches: 0,
+    },
+    {
+      label: "absent after the only one-time task finishes",
+      nextRunInMs: 60 * MINUTE_MS,
+      once: "removed",
+      waits: true,
+      dispatches: 0,
+    },
+    {
       label: "after expiry, but its checkpoint is still capturing",
       nextRunInMs: 2 * 60 * MINUTE_MS,
       capturing: true,
@@ -918,6 +947,17 @@ describe("IdleCompactionService", () => {
           nextRunAt: DateTime.formatIso(at(test.otherTaskNextRunInMs)),
         });
       }
+      if ("once" in test) {
+        tasks[0] = {
+          ...task,
+          schedule: { type: "once", runAt: DateTime.formatIso(at(-MINUTE_MS)) },
+          nextRunAt: null,
+        };
+        if (test.once === "removed") tasks.shift();
+      }
+      if ("webhook" in test) {
+        tasks[0] = { ...task, schedule: { type: "webhook", signature: null }, nextRunAt: null };
+      }
       let dispatches = 0;
       const done = yield* Deferred.make<void>();
       const tracer = Tracer.make({
@@ -967,7 +1007,7 @@ describe("IdleCompactionService", () => {
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({
           list: () => Effect.succeed({ tasks }),
-          findSettled: () => Effect.succeed(task),
+          findSettled: (id) => Effect.succeed(tasks.find((task) => task.id === id) ?? null),
         }),
       );
       yield* Effect.gen(function* () {

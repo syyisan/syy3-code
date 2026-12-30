@@ -8,6 +8,7 @@ import {
   ProjectId,
   type ProjectTrackedFolder,
   type TaskFolderError,
+  GitCommandError,
 } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -49,6 +50,11 @@ export interface TaskFoldersTestState {
   onBranchListing?: Effect.Effect<void>;
   /** Runs before each worktree checkout reaches Git, in the fiber that asked. */
   onCreateWorktree?: (cwd: string) => Effect.Effect<void>;
+  /**
+   * Set when the test writes a new checkout's index: the background refresh otherwise takes
+   * index.lock at some later moment, and a Git command that meets it fails.
+   */
+  refreshIndexBeforeReturning?: boolean;
   /** Runs before each layout command starts, while it holds the project's turn. */
   onLayoutCommand?: Effect.Effect<void>;
   /** Runs in place of forgetting a task folder's record. */
@@ -75,14 +81,31 @@ export const layerTaskFoldersWithGit = (
       return Layer.mock(GitWorkflowService.GitWorkflowService)({
         createWorktree: (input, options) =>
           (state.onCreateWorktree?.(input.cwd) ?? Effect.void).pipe(
-            Effect.andThen(git.createWorktree(input, options)),
+            Effect.andThen(
+              git.createWorktree(input, {
+                ...options,
+                ...(state.refreshIndexBeforeReturning ? { refreshIndexBeforeReturning: true } : {}),
+              }),
+            ),
           ),
         removeWorktree: git.removeWorktree,
         deleteLocalBranch: git.deleteLocalBranch,
         listLocalBranchNames: (cwd) =>
-          git
-            .listLocalBranchNames(cwd)
-            .pipe(Effect.tap(() => Effect.suspend(() => state.onBranchListing ?? Effect.void))),
+          // The real workflow resolves a repository first, which a bare one's folder is not.
+          succeeds(cwd, ["rev-parse", "--is-inside-work-tree"]).pipe(
+            Effect.filterOrFail(
+              (inside) => inside === "true",
+              () =>
+                new GitCommandError({
+                  operation: "task-folders-test",
+                  command: "vcs-route",
+                  cwd,
+                  detail: "not a repository",
+                }),
+            ),
+            Effect.andThen(git.listLocalBranchNames(cwd)),
+            Effect.tap(() => Effect.suspend(() => state.onBranchListing ?? Effect.void)),
+          ),
         pruneWorktrees: git.pruneWorktrees,
         renameBranch: git.renameBranch,
         fetchWorktreeBaseCommit: git.fetchWorktreeBaseCommit,

@@ -98,8 +98,9 @@ over 200,000 tokens. Each Claude provider's settings can override it:
   If the window is missed, such as when you enable this mode after the cache has
   expired or the server restarts before compaction runs, it falls back to
   **When you return**. Switch the chip to **Keep** to keep the full history for that message.
-  A scheduled task that continues the same thread sends `/compact` right after a run when
-  neither it nor another task continues the thread before the cache expires.
+  After a scheduled task continues a thread, syy3code sends `/compact` right away when the next
+  scheduled run in the same conversation comes after the cache expires. Runs started by a
+  webhook do not trigger this.
 - **Never** skips idle compaction and Claude's resume prompt. **Auto-compact after**
   still applies, and you can still compact by hand.
 

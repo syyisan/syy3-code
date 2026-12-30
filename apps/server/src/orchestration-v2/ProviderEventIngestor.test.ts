@@ -13,6 +13,7 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ExecutionNode,
+  type OrchestrationV2Subagent,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
@@ -579,6 +580,69 @@ layer("ProviderEventIngestorV2", (it) => {
       assert.lengthOf(yield* ingestNode(node), 1);
       const projection = yield* projectionStore.getThreadProjection(threadId);
       assert.equal(projection.nodes.find((entry) => entry.id === nodeId)?.status, "waiting");
+    }),
+  );
+
+  it.effect("a held write does not reopen work that Stop ended after its snapshot", () =>
+    Effect.gen(function* () {
+      const started = yield* DateTime.now;
+      const stopped = DateTime.add(started, { seconds: 5 });
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const threadEvent = yield* threadCreatedEvent(started);
+      const threadId = threadEvent.threadId;
+      yield* eventSink.write({ events: [threadEvent] });
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      const running: OrchestrationV2Subagent = {
+        id: NodeId.make(`${threadId}:held-subagent`),
+        threadId,
+        runId: null,
+        parentNodeId: NodeId.make("node:root"),
+        origin: "provider_native",
+        createdBy: "agent",
+        driver: CODEX_DRIVER,
+        providerInstanceId: modelSelection.instanceId,
+        providerThreadId: null,
+        childThreadId: null,
+        nativeTaskRef: null,
+        prompt: "Review the design",
+        title: "review design",
+        model: modelSelection.model,
+        status: "running",
+        result: null,
+        startedAt: started,
+        completedAt: null,
+        updatedAt: started,
+      };
+      const ingest = (subagent: OrchestrationV2Subagent, keepLaterEnd: boolean) =>
+        ingestor.ingestNormalized({
+          providerSessionId,
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+          keepLaterEnd,
+          event: { type: "subagent.updated", driver: CODEX_DRIVER, subagent },
+        });
+      const status = projectionStore
+        .getThreadRecords(threadId, ["subagents"])
+        .pipe(Effect.map(({ subagents }) => subagents[0]?.status));
+
+      assert.lengthOf(yield* ingest(running, true), 1);
+      yield* ingest(
+        { ...running, status: "interrupted", completedAt: stopped, updatedAt: stopped },
+        false,
+      );
+      assert.isEmpty(yield* ingest(running, true));
+      assert.equal(yield* status, "interrupted");
+
+      // The provider resumed the task after the stop, so this snapshot is newer.
+      const resumed = DateTime.add(stopped, { seconds: 1 });
+      assert.lengthOf(yield* ingest({ ...running, updatedAt: resumed }, true), 1);
+      assert.equal(yield* status, "running");
     }),
   );
 
@@ -2760,6 +2824,80 @@ it.effect.each([
       assert.deepEqual(byId.get(root.id), { ...root, ...ended, completedAt: now });
       for (const other of others) assert.deepEqual(byId.get(other.id), other);
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a held end of a turn keeps when it arrived, and does not undo a Stop", () =>
+  Effect.gen(function* () {
+    const started = yield* DateTime.now;
+    const arrived = DateTime.add(started, { seconds: 5 });
+    const eventSink = yield* EventSink.EventSinkV2;
+    const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+    const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+    const idAllocator = yield* IdAllocator.IdAllocatorV2;
+    const threadEvent = yield* threadCreatedEvent(started);
+    const { threadId } = threadEvent;
+    yield* eventSink.write({ events: [threadEvent] });
+    const providerThreadId = ProviderThreadId.make("provider-thread:held-end");
+    const input = {
+      providerSessionId: yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      }),
+      providerInstanceId: modelSelection.instanceId,
+      threadId,
+      keepLaterEnd: true,
+      observedAt: arrived,
+    };
+    const update = (providerTurn: RootTurn, keepLaterEnd = true) =>
+      ingestor.ingestNormalized({
+        ...input,
+        keepLaterEnd,
+        event: { type: "provider_turn.updated", driver: CODEX_DRIVER, providerTurn },
+      });
+    const complete = (providerTurnId: ProviderTurnId) =>
+      ingestor.ingestNormalized({
+        ...input,
+        event: {
+          type: "turn.terminal",
+          driver: CODEX_DRIVER,
+          providerThreadId,
+          providerTurnId,
+          runOrdinal: 1,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        },
+      });
+    const turn = (name: string, ordinal: number): RootTurn => ({
+      id: ProviderTurnId.make(`provider-turn:${name}`),
+      providerThreadId,
+      nodeId: NodeId.make(`node:${name}`),
+      runAttemptId: RunAttemptId.make(`attempt:${name}`),
+      nativeTurnRef: { driver: CODEX_DRIVER, nativeId: name, strength: "strong" },
+      ordinal,
+      status: "running",
+      startedAt: started,
+      completedAt: null,
+    });
+    const ended = turn("held-ended", 1);
+    const stopped = turn("held-stopped", 2);
+    yield* update(ended);
+    yield* update(stopped);
+    yield* update({ ...stopped, status: "interrupted", completedAt: started }, false);
+
+    yield* complete(ended.id);
+    assert.isEmpty(yield* update({ ...stopped, status: "completed", completedAt: arrived }));
+    assert.isEmpty(yield* complete(stopped.id));
+
+    const { providerTurns } = yield* projectionStore.getThreadProjection(threadId);
+    assert.deepEqual(
+      providerTurns.map((row) => [row.id, row.status, row.completedAt]),
+      [
+        [ended.id, "completed", arrived],
+        [stopped.id, "interrupted", started],
+      ],
+    );
+  }).pipe(Effect.provide(layerTest)),
 );
 
 const ingestCompletedProviderTurn = (
