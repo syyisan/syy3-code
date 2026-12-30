@@ -284,7 +284,10 @@ import {
   type OlderSettledThreadsQuery,
   type ShellSnapshotOptions,
 } from "./ProjectionStore.ts";
-import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
+import {
+  ProviderAdapterRegistryLookupError,
+  ProviderAdapterRegistryV2,
+} from "./ProviderAdapterRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { queuedRunCancellationEvents } from "./queuedRunCancellation.ts";
@@ -308,7 +311,11 @@ import {
   ProviderLoadsProjectConfigError,
   refuseProviderForThread,
 } from "./ProjectConfigWithholding.ts";
-import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
+import {
+  isRuntimePolicyAboveCeilingError,
+  RuntimePolicyResolveError,
+  RuntimePolicyV2,
+} from "./RuntimePolicy.ts";
 import {
   endOrphanedNativeSubagent,
   endRunlessRootTurns,
@@ -491,6 +498,11 @@ function runtimePolicyRefusalCause(error: unknown) {
 
 const isProjectionStoreReadError = Schema.is(ProjectionStoreReadError);
 const isProjectionStoreThreadNotFoundError = Schema.is(ProjectionStoreThreadNotFoundError);
+const isProjectStoreError = Schema.is(ProjectStore.ProjectStoreV2Error);
+const isProviderAdapterLookupError = Schema.is(ProviderAdapterRegistryLookupError);
+const isRuntimePolicyResolveError = Schema.is(RuntimePolicyResolveError);
+const isOrchestratorProviderAdapterError = Schema.is(OrchestratorProviderAdapterError);
+const isOrchestratorThreadMovedError = Schema.is(OrchestratorThreadMovedError);
 
 /** Planning could not read its state, which says nothing about the command itself. */
 function isPlanningReadFailure(error: unknown) {
@@ -499,6 +511,26 @@ function isPlanningReadFailure(error: unknown) {
   return isOrchestratorProjectionError(current)
     ? !isProjectionStoreThreadNotFoundError(current.cause)
     : isProjectionStoreReadError(current);
+}
+
+/** A due usage-limit resume retries under one ID, so only a lasting refusal may consume it. */
+function isTemporaryResumeFailure(error: unknown) {
+  let current = error;
+  while (
+    isOrchestratorDispatchError(current) ||
+    isOrchestratorProviderAdapterError(current) ||
+    isRuntimePolicyResolveError(current)
+  ) {
+    current = current.cause;
+  }
+  return (
+    isPlanningReadFailure(current) ||
+    isProjectStoreError(current) ||
+    // An instance is unregistered while its secrets load after a start.
+    isProviderAdapterLookupError(current) ||
+    // A failed move leaves the thread here.
+    (isOrchestratorThreadMovedError(current) && current.state === "departing")
+  );
 }
 
 export class OrchestratorRuntimeModeAboveCeilingError extends Schema.TaggedError<OrchestratorRuntimeModeAboveCeilingError>()(
@@ -21439,7 +21471,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (
             command.type === "message.dispatch" &&
             (command.steerFollowUpOfRunId !== undefined ||
-              (isLaunchCompletion(command) && isPlanningReadFailure(cause)))
+              (isLaunchCompletion(command) && isPlanningReadFailure(cause)) ||
+              (command.usageLimitContinuationOfRunId !== undefined &&
+                isTemporaryResumeFailure(cause)))
           ) {
             return yield* cause;
           }

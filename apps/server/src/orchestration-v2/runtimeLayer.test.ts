@@ -19242,6 +19242,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
     "snooze-race",
     "postponement-race",
     "postponement-schedule-edit",
+    "failed-read",
     "archive",
     "replacement",
     "manual-snooze",
@@ -19987,6 +19988,12 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         yield* orchestrator.dispatch(freshResume!);
         assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 2);
       }
+      if (scenario === "failed-read") {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE projection_projects SET scripts_json = '{}' WHERE project_id = ${projectId}`;
+        yield* orchestrator.dispatch(resume!).pipe(Effect.flip);
+        yield* sql`UPDATE projection_projects SET scripts_json = '[]' WHERE project_id = ${projectId}`;
+      }
       const before = yield* orchestrator.getThreadProjection(threadId);
       if (resume !== null) {
         yield* orchestrator.dispatch(resume);
@@ -20106,6 +20113,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         after.runs,
         before.runs.length +
           (scenario === "resume" ||
+          scenario === "failed-read" ||
           scenario === "resume-started" ||
           scenario === "resume-untagged" ||
           stopBeforeArm ||
@@ -20122,6 +20130,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         after.messages,
         before.messages.length +
           (scenario === "resume" ||
+          scenario === "failed-read" ||
           scenario === "resume-started" ||
           scenario === "resume-untagged" ||
           stopBeforeArm ||
