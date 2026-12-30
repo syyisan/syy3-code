@@ -2258,7 +2258,8 @@ it.effect.each([
       const captureProcess = yield* VcsProcess.make.pipe(
         Effect.provideService(ProcessRunner.ProcessRunner, {
           run: (input) => {
-            if (input.args.includes("--others")) discoveries += 1;
+            if (input.args.includes("--others") && !input.args.includes("--ignored"))
+              discoveries += 1;
             if (input.env?.GIT_INDEX_FILE) privateIndexes.add(input.env.GIT_INDEX_FILE);
             const initialStage =
               phase === "add" &&
@@ -2349,7 +2350,7 @@ it.effect("checkpoint recovery preserves interruption and removes the private in
         run: (input) => {
           if (input.args.includes("add") && input.args.includes("-A"))
             privateIndex = input.env?.GIT_INDEX_FILE;
-          return input.args.includes("--others")
+          return input.args.includes("--others") && !input.args.includes("--ignored")
             ? Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never))
             : liveProcess.run(input);
         },
@@ -3225,6 +3226,7 @@ it.effect.each(["committed", "prepared", "configured hook", "unborn"] as const)(
         "rev-parse",
         ...(head !== "unborn" ? ["log"] : []),
         "config",
+        "ls-files",
         ...(head === "committed" || head === "configured hook" ? ["read-tree"] : []),
         "add",
         "write-tree",
@@ -3286,6 +3288,32 @@ it.effect.each([".git/global-ignore", "~/.git/global-ignore"])(
         assert.strictEqual(yield* fs.readFileString(local), "only copy");
       }).pipe(Effect.provideService(HostProcess.Environment, { ...env, HOME: root }));
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect("a rewind finds ignored .gitignore files with literal pathspecs inherited", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ignore-literal-" });
+    const vcsProcess = yield* VcsProcess.VcsProcess;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+      Effect.provideService(VcsProcess.VcsProcess, {
+        run: (input) =>
+          vcsProcess.run({ ...input, env: { GIT_LITERAL_PATHSPECS: "1", ...input.env } }),
+      }),
+    );
+    const { checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+    const rule = path.join(cwd, ".gitignore");
+    const secret = path.join(cwd, "secret.local");
+    yield* fs.writeFileString(path.join(cwd, ".git", "info", "exclude"), "/.gitignore\n");
+    yield* fs.writeFileString(rule, "*.local\n");
+    yield* fs.writeFileString(secret, "only copy");
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+    yield* fs.remove(rule);
+
+    assert.isTrue(yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef }));
+    assert.strictEqual(yield* fs.readFileString(secret), "only copy");
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
 it.effect("checkpoint capture drops a prepared index once the user's index changes", () =>
@@ -3396,7 +3424,8 @@ it.effect.each([
         echoesPathFormat: true,
       });
 
-      assert.strictEqual(commands.filter((command) => command === "ls-files").length, listings);
+      // The fingerprint lists ignored .gitignore files even when the capture need not scan the index.
+      assert.strictEqual(commands.filter((command) => command === "ls-files").length, listings + 1);
       const captured = (yield* git(["ls-tree", "-r", "--name-only", checkpointRef])).stdout;
       assert.strictEqual(captured.split("\n").includes("fixture.json"), index === "force-added");
       assert.include(captured.split("\n"), "file.txt");
@@ -3437,6 +3466,7 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         "rev-parse",
         "rev-parse",
         "config",
+        "ls-files",
         "rev-parse",
         "read-tree",
         "add",
@@ -3688,7 +3718,10 @@ it.effect.each([
 
     assert.equal(yield* fs.readFileString(file), "SECRET=1\n");
     assert.isTrue(yield* fs.exists(path.join(cwd, ".gitignore")));
-    assert.isFalse(yield* fs.exists(path.join(cwd, "added.txt")));
+    assert.strictEqual(
+      yield* fs.exists(path.join(cwd, "added.txt")),
+      kind === "staged before a checkpoint that omitted it",
+    );
     assert.equal((yield* git(["diff", "--cached", "--name-only"])).stdout, "");
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
@@ -4215,11 +4248,14 @@ it.effect("restores empty checkpoints without changing paths outside the workspa
         yield* fileSystem.makeDirectory(deepest);
       }
       yield* fileSystem.writeFileString(path.join(deepest, ".gitignore"), "hidden.txt\n");
-      yield* fileSystem.writeFileString(path.join(deepest, "hidden.txt"), "remove\n");
-      const incomplete = yield* driver.checkpoints
-        .restoreCheckpoint({ cwd, checkpointRef, fallbackToHead: false })
-        .pipe(Effect.flip);
-      assert.strictEqual(incomplete._tag, "VcsProcessExitError");
+      yield* fileSystem.writeFileString(path.join(deepest, "hidden.txt"), "keep\n");
+      assert.isTrue(
+        yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef, fallbackToHead: false }),
+      );
+      assert.strictEqual(
+        yield* fileSystem.readFileString(path.join(deepest, "hidden.txt")),
+        "keep\n",
+      );
       assert.strictEqual(
         yield* fileSystem.readFileString(path.join(cwd, "checkpoint.txt")),
         "checkpoint\n",

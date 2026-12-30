@@ -1814,10 +1814,10 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
               commands: (yield* thread.takeGitCommands).map(gitSubcommand),
             };
           });
-        // Turn 1 kept the scope's index, so no read-tree or ls-files rebuilds it. diff-tree
+        // ls-files lists ignored .gitignore files. Turn 1 kept the scope's index, so diff-tree
         // lists where it differs from HEAD, cat-file checks its blobs survived gc, and the
         // second diff-tree checks no .gitattributes changed under it.
-        const stage = ["rev-parse", "log", "config", "diff-tree", "cat-file", "add"];
+        const stage = ["rev-parse", "log", "config", "ls-files", "diff-tree", "cat-file", "add"];
         const publish = ["log", "commit-tree", "update-ref"];
         const snapshot = [...stage, "write-tree", "diff-tree", ...publish];
 
@@ -1859,18 +1859,18 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
             "log",
           ].toSorted(),
         );
-        // An index that only Git can compare, as every large one: with nothing new staged, no
-        // ls-files lists the repository's ignored paths.
+        // An index that only Git can compare, as every large one: with nothing new staged, only
+        // the fingerprint lists ignored paths.
         yield* thread.git(root, "update-index", "--index-version", "4");
-        const compare = ["rev-parse", "log", "config", "diff-tree", "diff"];
+        const compare = ["rev-parse", "log", "config", "ls-files", "diff-tree", "diff"];
         const compared = yield* capture(5, Effect.void);
-        assert.deepEqual(compared.commands.slice(0, 6), [...compare, "add"]);
+        assert.deepEqual(compared.commands.slice(0, 7), [...compare, "add"]);
         // When Git fails to compare it, the listing decides and the checkpoint is still saved. Here
         // a change is staged and the configured order file is not on this branch.
         yield* thread.git(root, "config", "diff.orderFile", "only-on-another-branch");
         yield* thread.git(root, "rm", "--cached", "README.md");
         const failed = yield* capture(6, Effect.void);
-        assert.deepEqual(failed.commands.slice(0, 7), [...compare, "ls-files", "add"]);
+        assert.deepEqual(failed.commands.slice(0, 8), [...compare, "ls-files", "add"]);
         assert.include(failed.commands, "update-ref");
       }),
     ),
