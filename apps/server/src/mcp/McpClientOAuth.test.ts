@@ -203,8 +203,16 @@ const approve = (authorizationUrl: string) => {
 /** Settings have `server`, which its background refresh asks for. */
 const configure = Effect.fn("configure")(function* (server: ResolvedMcpServer) {
   const settings = yield* ServerSettings.ServerSettingsService;
+  const { transport } = server;
   yield* settings.updateSettings({
-    mcpServers: { [server.name]: { enabled: true, transport: server.transport } },
+    mcpServers: {
+      [server.name]: {
+        enabled: true,
+        // Left out, a stored client would stay.
+        transport:
+          transport.type === "http" ? { ...transport, oauth: transport.oauth ?? null } : transport,
+      },
+    },
   });
 });
 
@@ -848,8 +856,9 @@ it.effect("stops refreshing a sign-in in the background once settings name anoth
       assert.strictEqual(mock.grants.length, before, `change ${index}`);
       // Asking under the settings as they are now finds no sign-in to send either.
       assert.isUndefined(yield* oauth.accessToken(change));
-      assert.strictEqual(mock.grants.length, before, `change ${index}`);
+      // Waits for a background refresh that is still running.
       yield* oauth.signOut(server);
+      assert.strictEqual(mock.grants.length, before, `change ${index}`);
     }
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
