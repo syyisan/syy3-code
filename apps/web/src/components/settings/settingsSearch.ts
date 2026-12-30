@@ -128,7 +128,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/syy3code": APP_NAME,
   "/settings/about": msg("About"),
   "/settings/voice": msg("Voice"),
-  "/settings/archived": msg("Archive"),
+  "/settings/archived": msg("Archive", { $context: "noun, settings page of archived threads" }),
 };
 
 /** Sidebar labels; an entry of its own lets a translator shorten one below its page title. */
