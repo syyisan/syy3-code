@@ -2422,11 +2422,13 @@ describe("DesktopWindow", () => {
           const fakeWindow = makeFakeBrowserWindow();
           const createCount = yield* Ref.make(0);
           const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+          const closeStarted = yield* Deferred.make<void>();
           const layer = layerTest({
             window: fakeWindow.window,
             createCount,
             mainWindow,
             platform: "win32",
+            destroyAll: Deferred.succeed(closeStarted, undefined).pipe(Effect.asVoid),
             activeWork: { activeRuns: 1, activeWorkflows: 0, pendingScheduledTasks: 0 },
           });
 
@@ -2434,6 +2436,8 @@ describe("DesktopWindow", () => {
             const desktopWindow = yield* DesktopWindow.DesktopWindow;
             yield* desktopWindow.createMain;
             fakeWindow.windowListeners.get("session-end")?.();
+            yield* Effect.yieldNow;
+            assert.isTrue(yield* Deferred.isDone(closeStarted));
             const preventDefault = vi.fn();
             fakeWindow.windowListeners.get("close")?.({ preventDefault });
             assert.equal(preventDefault.mock.calls.length, 0);
