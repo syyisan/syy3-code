@@ -1,3 +1,4 @@
+import { threadErrorText } from "@t3tools/client-runtime/state/threads";
 import { CircleAlertIcon, RefreshCwIcon } from "lucide-react";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 
@@ -71,7 +72,13 @@ function ThreadNowLine({
   );
 }
 
-export function ThreadSyncStatus({ phase }: { readonly phase: ThreadSyncPhase }) {
+export function ThreadSyncStatus({
+  phase,
+  error,
+}: {
+  readonly phase: ThreadSyncPhase;
+  readonly error: string | null;
+}) {
   const m = useMessages();
   return (
     <div
@@ -80,7 +87,16 @@ export function ThreadSyncStatus({ phase }: { readonly phase: ThreadSyncPhase })
       data-composer-sync-status={phase}
     >
       {phase === "failed" ? <CircleAlertIcon aria-hidden /> : <RefreshCwIcon aria-hidden />}
-      <span className="truncate">{threadSyncLabel(phase, m)}</span>
+      {phase === "failed" && error ? (
+        <span className="min-w-0 wrap-anywhere">
+          {threadSyncLabel(phase, m)}{" "}
+          <span dir="auto" className="block">
+            {threadErrorText(error, m)}
+          </span>
+        </span>
+      ) : (
+        <span className="truncate">{threadSyncLabel(phase, m)}</span>
+      )}
     </div>
   );
 }
