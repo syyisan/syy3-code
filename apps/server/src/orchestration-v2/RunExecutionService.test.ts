@@ -3831,33 +3831,89 @@ it.effect("fails the run when a released session's interrupt exits interrupted",
   }),
 );
 
-it.effect("keeps a running root command open when a write fails under a live provider", () =>
-  Effect.gen(function* () {
-    const key = "write-error-running-command";
-    const ids = backgroundScenarioIds(key);
-    const secondItemId = TurnItemId.make(`${ids.itemId}:second`);
-    const { written, observed } = yield* captureRootRunTermination({
-      key,
-      shouldFinalizeRun: () => Effect.succeed(true),
-      events: () =>
-        Stream.make(
-          backgroundTurnItemEvent(ids, "command_execution", "running", 1),
-          backgroundTurnItemEvent(ids, "command_execution", "running", 2, secondItemId),
+it.effect.each([
+  { interrupt: "confirmed", listed: [] },
+  { interrupt: "unanswered", listed: ["build"] },
+] as const)(
+  "ends a running root command when a write fails and the interrupt is $interrupt",
+  ({ interrupt, listed }) =>
+    Effect.gen(function* () {
+      const key = `write-error-running-command-${interrupt}`;
+      const ids = backgroundScenarioIds(key);
+      const secondItemId = TurnItemId.make(`${ids.itemId}:second`);
+      const now = yield* DateTime.now;
+      const running = backgroundTurnItemEvent(ids, "command_execution", "running", 1);
+      const command = {
+        ...running,
+        turnItem: {
+          ...(running.type === "turn_item.updated" ? running.turnItem : {}),
+          providerThreadId: ids.providerThreadId,
+          nativeItemRef: { driver, nativeId: "build", strength: "strong" },
+          input: "sleep 900",
+        },
+      } as ProviderAdapter.ProviderAdapterV2Event;
+      let failedWrites = 0;
+      const { written, observed, finalEvents } = yield* captureRootRunTermination({
+        key,
+        shouldFinalizeRun: () => Effect.succeed(true),
+        events: () =>
+          Stream.make(
+            {
+              type: "provider_turn.updated" as const,
+              driver,
+              providerTurn: {
+                id: ids.rootProviderTurnId,
+                providerThreadId: ids.providerThreadId,
+                nodeId: ids.rootNodeId,
+                runAttemptId: ids.attemptId,
+                nativeTurnRef: null,
+                ordinal: 1,
+                status: "running" as const,
+                startedAt: now,
+                completedAt: null,
+              },
+            },
+            command,
+            backgroundTurnItemEvent(ids, "command_execution", "running", 2, secondItemId),
+          ),
+        ingestNormalized: ({ event }) =>
+          event.type === "turn_item.updated" && event.turnItem.id === secondItemId
+            ? Effect.suspend(() => {
+                failedWrites++;
+                return Effect.fail(
+                  new ProviderEventIngestor.ProviderEventPublishError({
+                    providerSessionId: ProviderSessionId.make(`session:${key}`),
+                    eventCount: 1,
+                    cause: diskFull,
+                  }),
+                );
+              })
+            : Effect.succeed([]),
+        interruptTurn: (input) =>
+          interrupt === "confirmed"
+            ? Effect.void
+            : Effect.fail(
+                new ProviderAdapter.ProviderAdapterInterruptError({
+                  driver,
+                  providerThreadId: input.providerThread.id,
+                  providerTurnId: input.providerTurnId,
+                  cause: "no answer",
+                }),
+              ),
+      });
+      // Only a turn the provider has ended holds its writes; a live one still fails the run.
+      assert.equal(failedWrites, 1);
+      assert.deepEqual(observed, ["run:failed", "pull-requests-refreshed"]);
+      assert.equal(written.findLast((item) => item.id === ids.itemId)?.status, "interrupted");
+      assert.deepEqual(
+        finalEvents.flatMap((event) =>
+          event.type === "provider-thread.updated"
+            ? [(event.payload.pendingBackgroundTasks ?? []).map((task) => task.taskId)]
+            : [],
         ),
-      ingestNormalized: ({ event }) =>
-        event.type === "turn_item.updated" && event.turnItem.id === secondItemId
-          ? Effect.fail(
-              new ProviderEventIngestor.ProviderEventPublishError({
-                providerSessionId: ProviderSessionId.make(`session:${key}`),
-                eventCount: 1,
-                cause: new Error("SQLITE_FULL: database or disk is full"),
-              }),
-            )
-          : Effect.succeed([]),
-    });
-    assert.deepEqual(observed, ["run:failed", "pull-requests-refreshed"]);
-    assert.isUndefined(written.find((item) => item.id === ids.itemId));
-  }),
+        [[...listed]],
+      );
+    }),
 );
 
 it.effect.each([
