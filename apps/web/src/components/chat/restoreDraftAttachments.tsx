@@ -19,7 +19,7 @@ import { fileContextReference, imageContextReference } from "../../lib/composerC
 import { toastManager } from "../ui/toast";
 import { composerImageDedupKey } from "./composerAttachmentFiles";
 
-function ToastMessage({ message }: { readonly message: string | ReturnType<typeof msg> }) {
+function ToastMessage({ message }: { readonly message: string }) {
   const m = useMessages();
   return m(message);
 }

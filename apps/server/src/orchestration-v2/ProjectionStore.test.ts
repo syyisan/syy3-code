@@ -5338,20 +5338,15 @@ it.effect("an oversized completed run opens and pages without folding away its w
     assert.equal(oldest.item.ordinal, lastOrdinal - rowLimit + 1);
     assert.isTrue(rows.every(({ item }) => item.deferredWork === undefined));
 
+    const cursor = encodeThreadHistoryCursor({
+      snapshotSequence: 0,
+      sourceThreadId: threadId,
+      sourceItemId: oldest.sourceItemId,
+      position: oldest.item.ordinal - 1,
+    });
     const { statements, tracer } = traceSqlStatements();
     const page = yield* store
-      .getThreadHistoryPage(
-        threadId,
-        encodeThreadHistoryCursor({
-          snapshotSequence: 0,
-          sourceThreadId: threadId,
-          sourceItemId: oldest.sourceItemId,
-          position: oldest.item.ordinal - 1,
-        }),
-        undefined,
-        false,
-        "deferred",
-      )
+      .getThreadHistoryPage(threadId, cursor, undefined, false, "deferred")
       .pipe(Effect.withTracer(tracer));
     assert.equal(page.items.at(-1)?.item.ordinal, oldest.item.ordinal - 1);
     assert.isTrue(page.hasMoreHistory);
@@ -5361,6 +5356,31 @@ it.effect("an oversized completed run opens and pages without folding away its w
       if (item.type === "dynamic_tool") assert.deepEqual(item.input, { argument: "kept" });
     }
     assert.isFalse(statements.some((query) => query.includes("MIN(run.lower)")));
+
+    // A client using the original direct-jump mode still gets an expandable fold.
+    const jump = yield* store.getThreadHistoryPage(
+      threadId,
+      cursor,
+      "item:oversized-run:1",
+      false,
+      "deferred",
+    );
+    const anchor = jump.items.find(({ item }) => item.deferredWork !== undefined)!;
+    const work = anchor.item.deferredWork!;
+    assert.equal(work.itemCount, lastOrdinal - 1);
+    const expanded = yield* store.getThreadHistoryPage(
+      threadId,
+      work.cursor,
+      anchor.sourceItemId,
+      false,
+      "work",
+    );
+    assert.equal(expanded.items.at(-1)?.item.ordinal, lastOrdinal);
+    const newestWork = expanded.items.at(-1)?.item;
+    assert.equal(newestWork?.type, "dynamic_tool");
+    if (newestWork?.type === "dynamic_tool") {
+      assert.deepEqual(newestWork.input, { argument: "kept" });
+    }
   }).pipe(Effect.provide(layerTest)),
 );
 
