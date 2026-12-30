@@ -3286,7 +3286,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       : null;
   // Offered only where the default placeholder would show, so it never hides a pending question
   // or competes with explicit agent-provided reply buttons.
-  const offeredPromptSuggestion =
+  const offer =
     offeredReplySuggestions === null &&
     phase !== "running" &&
     !isSendBusy &&
@@ -3299,6 +3299,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     !showProviderUnavailable
       ? promptSuggestion
       : null;
+  const offeredPromptSuggestion = offer?.text ?? null;
 
   const canRecallPromptHistory = useStableCallback(
     (targetKey: string, edge: "start" | "end") =>
@@ -5502,6 +5503,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                               ? gt("Enable a provider in Settings to send a message")
                               : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
                     }
+                    offerId={offer?.runId ?? null}
                     placeholderSuffix={
                       offeredPromptSuggestion !== null ? (
                         // The placeholder ignores pointer events so clicks reach the editor; only this hint opts back in.
