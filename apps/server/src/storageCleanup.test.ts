@@ -1327,7 +1327,10 @@ describe("checkpoint ref cleanup", () => {
             .pipe(Effect.map((rows) => rows.map((row) => row.detail).join("\n")));
         };
         // A correlated CO-ROUTINE re-runs the recursive CTE once per deleted thread.
-        const candidates = yield* planOf((text) => text.includes("shown_fork_ancestry"));
+        // The shared ancestry fragment is recorded on its own first, so match the whole query.
+        const candidates = yield* planOf((text) =>
+          /WITH RECURSIVE\s+shown_fork_ancestry/.test(text),
+        );
         expect(candidates).not.toContain("CO-ROUTINE shown_fork_ancestry");
         const batchDelete = yield* planOf((text) =>
           text.includes("DELETE FROM orchestration_v2_projection_checkpoint_scopes"),
