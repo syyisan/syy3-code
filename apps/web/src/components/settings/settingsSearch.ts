@@ -349,7 +349,7 @@ export const SETTINGS_SEARCH_ITEMS = [
       msg("Project icon"),
       msg("Checkouts"),
       msg("Archive"),
-      msg({ context: "verb, archives a project" })`Archive`,
+      msg("Archive", { $context: "verb, archives a project" }),
       msg("Pin"),
       msg("Pinned projects come first in project pickers."),
       msg("name icon emoji image checkout remove delete"),
