@@ -200,54 +200,58 @@ describe("GitHubMediaFetch", () => {
     );
   });
 
-  it.effect("keeps the credential off the object store a redirect hands the media to", () => {
-    const authorizations: Array<[string, string | undefined]> = [];
-    return Effect.gen(function* () {
-      const fetchMedia = yield* GitHubMediaFetch.make;
-      const response = yield* fetchMedia({
-        url: "https://github.com/user-attachments/assets/1a1842fb",
-        headers: { range: "bytes=0-1" },
-      });
-      expect(response?.status).toBe(200);
-      expect(authorizations).toEqual([
-        ["github.com", "Bearer signed-in"],
-        ["objects.example.com", undefined],
-      ]);
-    }).pipe(
-      Effect.provide(
-        Layer.merge(
-          Layer.mock(GitHubRest.GitHubRest)({}),
-          Layer.mock(GitHubCredentials.GitHubCredentials)({
-            get: (host) =>
-              Effect.succeed({
-                host,
-                token: Redacted.make("signed-in"),
-                source: "gh" as const,
-                fingerprint: "fingerprint",
-              }),
+  it.effect.each(["objects.example.com", "raw.githubusercontent.com"])(
+    "keeps the credential off a media redirect to %s",
+    (redirectHost) => {
+      const authorizations: Array<[string, string | undefined]> = [];
+      return Effect.gen(function* () {
+        const fetchMedia = yield* GitHubMediaFetch.make;
+        const response = yield* fetchMedia({
+          url: "https://github.com/user-attachments/assets/1a1842fb",
+          headers: { range: "bytes=0-1" },
+          repository: "acme/web",
+        });
+        expect(response?.status).toBe(200);
+        expect(authorizations).toEqual([
+          ["github.com", "Bearer signed-in"],
+          [redirectHost, undefined],
+        ]);
+      }).pipe(
+        Effect.provide(
+          Layer.merge(
+            Layer.mock(GitHubRest.GitHubRest)({}),
+            Layer.mock(GitHubCredentials.GitHubCredentials)({
+              get: (host) =>
+                Effect.succeed({
+                  host,
+                  token: Redacted.make("signed-in"),
+                  source: "gh" as const,
+                  fingerprint: "fingerprint",
+                }),
+            }),
+          ),
+        ),
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) => {
+            const url = new URL(request.url);
+            authorizations.push([url.hostname, request.headers.authorization]);
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                url.hostname === "github.com"
+                  ? new Response(null, {
+                      status: 302,
+                      headers: { location: `https://${redirectHost}/signed` },
+                    })
+                  : new Response(null, { status: 200 }),
+              ),
+            );
           }),
         ),
-      ),
-      Effect.provideService(
-        HttpClient.HttpClient,
-        HttpClient.make((request) => {
-          const url = new URL(request.url);
-          authorizations.push([url.hostname, request.headers.authorization]);
-          return Effect.succeed(
-            HttpClientResponse.fromWeb(
-              request,
-              url.hostname === "github.com"
-                ? new Response(null, {
-                    status: 302,
-                    headers: { location: "https://objects.example.com/signed" },
-                  })
-                : new Response(null, { status: 200 }),
-            ),
-          );
-        }),
-      ),
-    );
-  });
+      );
+    },
+  );
 
   it.effect(
     "renders SSO uploads in the PR repository and reuses the signed URL for a range",

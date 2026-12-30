@@ -126,7 +126,9 @@ export const make = Effect.gen(function* () {
     let target = url;
     for (let hop = 0; ; hop += 1) {
       const authorization =
-        token !== null && isCredentialedHost(target) ? `Bearer ${Redacted.value(token)}` : null;
+        hop === 0 && token !== null && isCredentialedHost(target)
+          ? `Bearer ${Redacted.value(token)}`
+          : null;
       const response: HttpClientResponse.HttpClientResponse = yield* httpClient
         .execute(
           HttpClientRequest.get(target).pipe(
