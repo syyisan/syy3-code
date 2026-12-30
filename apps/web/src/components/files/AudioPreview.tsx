@@ -73,7 +73,10 @@ function StandardAudioPreview(props: AudioPreviewProps) {
         onLoadedMetadata={() => {
           if (revision !== null && loadedSource === null) setLoadedSource({ src, revision });
         }}
-        onPlay={() => setPlaying(true)}
+        onPlay={(event) => {
+          pauseOtherAudio(event.currentTarget);
+          setPlaying(true);
+        }}
         onPause={() => setPlaying(false)}
         onEnded={() => setPlaying(false)}
         onError={() => {
@@ -86,11 +89,20 @@ function StandardAudioPreview(props: AudioPreviewProps) {
   );
 }
 
+let playingAudio: HTMLAudioElement | null = null;
+
+// A module variable, not a document listener: a popped-out thread plays in its own document.
+function pauseOtherAudio(audio: HTMLAudioElement) {
+  if (playingAudio !== audio) playingAudio?.pause();
+  playingAudio = audio;
+}
+
 // Removing an audio element pauses it but leaves its download open.
 // React can reattach the ref in the same commit, so check once the commit has finished.
 function cancelDetachedAudio(audio: HTMLAudioElement) {
   queueMicrotask(() => {
     if (audio.isConnected) return;
+    if (playingAudio === audio) playingAudio = null;
     audio.removeAttribute("src");
     audio.load();
   });
