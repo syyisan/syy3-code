@@ -14825,5 +14825,47 @@
   "145a343680336790": "Could not send \"{reply}\"",
   "ce7d78e07d8c4785": "Suggested replies",
   "90e121a5c829d347": "Sending in {seconds}s",
-  "050b3ddfc248144b": "Dismiss suggested replies"
+  "050b3ddfc248144b": "Dismiss suggested replies",
+  "7e93979b8ae08e42": "Remove override for {name}",
+  "de81492d0ed87b4d": "{label} account for {owner} on {host}",
+  "3298555b9da2bb9e": "{label} account for {repository} on {host}",
+  "acd62b9f0eceeb0d": "{label} account for {repository}",
+  "1637e0632f4a8e6e": "{label} account · {environment}",
+  "d346daa1bd35bb57": "{label} account",
+  "f2dec6ddcf3f80d1": "The login chosen for {repository} is not signed in on the server, so its pull requests and issues can't be read or changed. Choose another login.",
+  "b6022babe526bacf": "The login this app reads and changes pull requests and issues in {repository} as. Default follows the {owner} owner in Source control settings. Agents, terminals, and Git push and pull are not affected.",
+  "ee6b90e6f14ca6b5": [
+    "Default (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
+  "affaa9baf4210546": "Default",
+  "41326c544d3e9910": [
+    "This login is not signed in on the server, so ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " can't be read or changed. Choose another login or remove the override."
+  ],
+  "1c62629150f90c20": "All of this owner's repositories",
+  "d474542c17ada902": "Add override",
+  "8c55d525001ecbb6": "Repository owners",
+  "4e15e440ba9dc3f5": "Repositories",
+  "a53fb5c2c4ea1862": "Default account",
+  "db7510b9fd01d062": "Overrides",
+  "46e22b36c46dcc3b": "An override picks the login this app reads and changes pull requests and issues as, for one owner or repository. It is the only login used there, even with a saved token. Agents, terminals, and Git push and pull are not affected.",
+  "5aa7c9b16c032d0f": "Every repository uses the default account.",
+  "188d016a1c464760": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " is set on the server, so it replaces the default account until it is unset. Overrides keep their own login."
+  ]
 }

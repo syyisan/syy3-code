@@ -14811,5 +14811,47 @@
   "145a343680336790": "Could not send \"{reply}\"",
   "ce7d78e07d8c4785": "Suggested replies",
   "90e121a5c829d347": "Sending in {seconds}s",
-  "050b3ddfc248144b": "Dismiss suggested replies"
+  "050b3ddfc248144b": "Dismiss suggested replies",
+  "7e93979b8ae08e42": "Supprimer le remplacement pour {name}",
+  "de81492d0ed87b4d": "Compte {label} pour {owner} sur {host}",
+  "3298555b9da2bb9e": "Compte {label} pour {repository} sur {host}",
+  "acd62b9f0eceeb0d": "Compte {label} pour {repository}",
+  "1637e0632f4a8e6e": "Compte {label} · {environment}",
+  "d346daa1bd35bb57": "Compte {label}",
+  "f2dec6ddcf3f80d1": "Le compte choisi pour {repository} n’est pas connecté sur le serveur : ses pull requests et ses issues ne peuvent être ni lues ni modifiées. Choisissez un autre compte.",
+  "b6022babe526bacf": "Le compte avec lequel cette application lit et modifie les pull requests et les issues de {repository}. « Par défaut » suit le propriétaire {owner} dans les réglages de Gestion de versions. Les agents, les terminaux et les push et pull Git ne sont pas concernés.",
+  "ee6b90e6f14ca6b5": [
+    "Par défaut (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
+  "affaa9baf4210546": "Par défaut",
+  "41326c544d3e9910": [
+    "Ce compte n’est pas connecté sur le serveur : ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ne peut être ni lu ni modifié. Choisissez un autre compte ou supprimez le remplacement."
+  ],
+  "1c62629150f90c20": "Tous les dépôts de ce propriétaire",
+  "d474542c17ada902": "Ajouter un remplacement",
+  "8c55d525001ecbb6": "Propriétaires de dépôts",
+  "4e15e440ba9dc3f5": "Dépôts",
+  "a53fb5c2c4ea1862": "Compte par défaut",
+  "db7510b9fd01d062": "Remplacements",
+  "46e22b36c46dcc3b": "Un remplacement choisit le compte avec lequel cette application lit et modifie les pull requests et les issues d’un propriétaire ou d’un dépôt. Seul ce compte y est utilisé, même si un jeton est enregistré. Les agents, les terminaux et les push et pull Git ne sont pas concernés.",
+  "5aa7c9b16c032d0f": "Chaque dépôt utilise le compte par défaut.",
+  "188d016a1c464760": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " est défini sur le serveur et remplace le compte par défaut tant qu’il n’est pas supprimé. Les remplacements gardent leur propre compte."
+  ]
 }

@@ -242,6 +242,7 @@ export const make = Effect.gen(function* () {
       reviewFileGroups: true,
       gitLabIssueSummaries: true,
       issueTrackerAccounts: true,
+      repositoryAccounts: true,
       sideChats: true,
       promoteSideChat: true,
       vcsBranchStatus: true,

@@ -345,4 +345,17 @@ describe("an account chosen for a repository", () => {
       expect(bodies.join(" ")).toContain("author:personal");
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect("names the signed-out account when an issue cannot be read as it", () => {
+    const { layer, sent } = harness({ hosts: { "github.com": { owners: { acme: "gone" } } } });
+    return Effect.gen(function* () {
+      const issues = yield* GitHubIssueTracker.make;
+      const error = yield* Effect.flip(
+        issues.getIssue({ cwd: "/w", host: "github.com", scope: "acme/web", key: "1" }),
+      );
+      expect(error).toMatchObject({ reason: "unauthenticated" });
+      expect(error.detail).toContain("gone on github.com");
+      expect(sent).toEqual([]);
+    }).pipe(Effect.provide(layer));
+  });
 });

@@ -301,13 +301,53 @@ function mergeSettingsEntries<Value>(
 }
 
 // Secret persistence keys tokens by trimmed, lowercased host, so merge on the same key.
-const byHost = (tokens: unknown) =>
+const byHost = (tokens: unknown): Record<string, unknown> =>
   Object.fromEntries(
     Object.entries(Predicate.isObject(tokens) ? tokens : {}).map(([host, token]) => [
       host.trim().toLowerCase(),
       token,
     ]),
   );
+
+const ACCOUNT_RULE_KEYS = ["owners", "repositories"] as const;
+
+/**
+ * The hosts a patch leaves behind. Clients that predate the logins chosen per owner and repository
+ * read the settings without them and send every host back that way, or leave a host out once
+ * nothing they know is set. Dropping a choice would read its repositories as another account, so
+ * it goes only when a client names it: an empty map clears.
+ */
+const hostsKeepingAccountRules = (saved: unknown, patched: unknown) => {
+  const savedHosts = byHost(saved);
+  const hosts = byHost(patched);
+  for (const [host, choice] of Object.entries(savedHosts)) {
+    if (!Predicate.isObject(choice)) continue;
+    const sent = Object.hasOwn(hosts, host) ? hosts[host] : { enabled: true };
+    if (!Predicate.isObject(sent)) continue;
+    const kept = ACCOUNT_RULE_KEYS.filter(
+      (key) =>
+        !Object.hasOwn(sent, key) &&
+        Predicate.isObject(choice[key]) &&
+        Object.keys(choice[key]).length > 0,
+    );
+    if (kept.length > 0) {
+      hosts[host] = { ...sent, ...Object.fromEntries(kept.map((key) => [key, choice[key]])) };
+    }
+  }
+  return Object.fromEntries(
+    Object.entries(hosts).flatMap(([host, choice]) => {
+      if (!Predicate.isObject(choice)) return [[host, choice]];
+      const cleared = ACCOUNT_RULE_KEYS.filter(
+        (key) => Predicate.isObject(choice[key]) && Object.keys(choice[key]).length === 0,
+      );
+      if (cleared.length === 0) return [[host, choice]];
+      const rest = Object.fromEntries(
+        Object.entries(choice).filter(([key]) => !cleared.some((name) => name === key)),
+      );
+      return Object.keys(rest).length === 1 && rest.enabled === true ? [] : [[host, rest]];
+    }),
+  );
+};
 
 /** A project's overrides as a client sends them. */
 type ProjectSettingsOverridesWrite = NonNullable<
@@ -805,6 +845,9 @@ export function applyServerSettingsPatch(
                   {
                     ...saved,
                     ...fields,
+                    ...(Predicate.isObject(fields.hosts)
+                      ? { hosts: hostsKeepingAccountRules(saved?.hosts, fields.hosts) }
+                      : {}),
                     // Older clients send the whole token map; a host missing from it keeps its saved
                     // token. An empty map still clears them all.
                     ...(Predicate.isObject(fields.tokens) && Object.keys(fields.tokens).length > 0

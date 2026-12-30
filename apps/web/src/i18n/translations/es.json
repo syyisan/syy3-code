@@ -14807,5 +14807,47 @@
   "145a343680336790": "Could not send \"{reply}\"",
   "ce7d78e07d8c4785": "Suggested replies",
   "90e121a5c829d347": "Sending in {seconds}s",
-  "050b3ddfc248144b": "Dismiss suggested replies"
+  "050b3ddfc248144b": "Dismiss suggested replies",
+  "7e93979b8ae08e42": "Quitar anulación de {name}",
+  "de81492d0ed87b4d": "Cuenta de {label} para {owner} en {host}",
+  "3298555b9da2bb9e": "Cuenta de {label} para {repository} en {host}",
+  "acd62b9f0eceeb0d": "Cuenta de {label} para {repository}",
+  "1637e0632f4a8e6e": "Cuenta de {label} · {environment}",
+  "d346daa1bd35bb57": "Cuenta de {label}",
+  "f2dec6ddcf3f80d1": "La cuenta elegida para {repository} no tiene la sesión iniciada en el servidor, así que no se pueden leer ni modificar sus pull requests ni sus issues. Elige otra cuenta.",
+  "b6022babe526bacf": "La cuenta con la que esta aplicación lee y modifica las pull requests y los issues de {repository}. Predeterminada sigue la del propietario {owner} en la configuración de Control de versiones. No afecta a los agentes, los terminales ni a los push y pull de Git.",
+  "ee6b90e6f14ca6b5": [
+    "Predeterminada (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
+  "affaa9baf4210546": "Predeterminada",
+  "41326c544d3e9910": [
+    "Esta cuenta no tiene la sesión iniciada en el servidor, así que no se puede leer ni modificar ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ". Elige otra cuenta o quita la anulación."
+  ],
+  "1c62629150f90c20": "Todos los repositorios de este propietario",
+  "d474542c17ada902": "Añadir anulación",
+  "8c55d525001ecbb6": "Propietarios de repositorios",
+  "4e15e440ba9dc3f5": "Repositorios",
+  "a53fb5c2c4ea1862": "Cuenta predeterminada",
+  "db7510b9fd01d062": "Anulaciones",
+  "46e22b36c46dcc3b": "Una anulación elige la cuenta con la que esta aplicación lee y modifica las pull requests y los issues de un propietario o repositorio. Allí solo se usa esa cuenta, aunque haya un token guardado. No afecta a los agentes, los terminales ni a los push y pull de Git.",
+  "5aa7c9b16c032d0f": "Todos los repositorios usan la cuenta predeterminada.",
+  "188d016a1c464760": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " está definida en el servidor, así que sustituye a la cuenta predeterminada hasta que se quite. Las anulaciones conservan su propia cuenta."
+  ]
 }

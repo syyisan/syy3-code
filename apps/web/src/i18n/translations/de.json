@@ -14812,5 +14812,47 @@
   "145a343680336790": "Could not send \"{reply}\"",
   "ce7d78e07d8c4785": "Suggested replies",
   "90e121a5c829d347": "Sending in {seconds}s",
-  "050b3ddfc248144b": "Dismiss suggested replies"
+  "050b3ddfc248144b": "Dismiss suggested replies",
+  "7e93979b8ae08e42": "Überschreibung für {name} entfernen",
+  "de81492d0ed87b4d": "{label}-Konto für {owner} auf {host}",
+  "3298555b9da2bb9e": "{label}-Konto für {repository} auf {host}",
+  "acd62b9f0eceeb0d": "{label}-Konto für {repository}",
+  "1637e0632f4a8e6e": "{label}-Konto · {environment}",
+  "d346daa1bd35bb57": "{label}-Konto",
+  "f2dec6ddcf3f80d1": "Das für {repository} gewählte Konto ist auf dem Server nicht angemeldet. Pull Requests und Issues dort können daher weder gelesen noch geändert werden. Wähle ein anderes Konto.",
+  "b6022babe526bacf": "Das Konto, mit dem diese App Pull Requests und Issues in {repository} liest und ändert. „Standard“ folgt der Einstellung für den Besitzer {owner} in den Einstellungen zur Versionskontrolle. Agenten, Terminals sowie Git-Push und -Pull sind nicht betroffen.",
+  "ee6b90e6f14ca6b5": [
+    "Standard (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
+  "affaa9baf4210546": "Standard",
+  "41326c544d3e9910": [
+    "Dieses Konto ist auf dem Server nicht angemeldet, daher kann ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " weder gelesen noch geändert werden. Wähle ein anderes Konto oder entferne die Überschreibung."
+  ],
+  "1c62629150f90c20": "Alle Repositorys dieses Besitzers",
+  "d474542c17ada902": "Überschreibung hinzufügen",
+  "8c55d525001ecbb6": "Repository-Besitzer",
+  "4e15e440ba9dc3f5": "Repositorys",
+  "a53fb5c2c4ea1862": "Standardkonto",
+  "db7510b9fd01d062": "Überschreibungen",
+  "46e22b36c46dcc3b": "Eine Überschreibung legt für einen Besitzer oder ein Repository fest, mit welchem Konto diese App Pull Requests und Issues liest und ändert. Dort wird nur dieses Konto verwendet, auch wenn ein Token gespeichert ist. Agenten, Terminals sowie Git-Push und -Pull sind nicht betroffen.",
+  "5aa7c9b16c032d0f": "Jedes Repository verwendet das Standardkonto.",
+  "188d016a1c464760": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ist auf dem Server gesetzt und ersetzt das Standardkonto, bis die Variable entfernt wird. Überschreibungen behalten ihr eigenes Konto."
+  ]
 }

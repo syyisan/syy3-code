@@ -126,6 +126,12 @@ function reasonFor(
   }
 }
 
+/** Failures that only make sense with the account, or the setting, that caused them. */
+const namesChosenAccount = (error: { readonly _tag: string }) =>
+  error._tag === "GitHubCliOutdatedError" ||
+  error._tag === "GitHubAccountChoiceUnreadableError" ||
+  (error._tag === "GitHubNotSignedInError" && "account" in error && error.account !== undefined);
+
 const FAILURE_DETAIL: Record<IssueTrackerError["reason"], string> = {
   "missing-tool": "GitHub CLI is not installed.",
   unauthenticated: "GitHub authentication is unavailable. Sign in and retry.",
@@ -152,7 +158,9 @@ export const make = Effect.gen(function* () {
         reason: reasonFor(error),
         detail: GraphQLClientError.isGraphQLClientError(error)
           ? `GitHub returned an unreadable ${operation} response.`
-          : FAILURE_DETAIL[reasonFor(error)],
+          : namesChosenAccount(error)
+            ? error.message
+            : FAILURE_DETAIL[reasonFor(error)],
         ...("retryAt" in error && error.retryAt !== undefined ? { retryAt: error.retryAt } : {}),
         cause: error,
       });
