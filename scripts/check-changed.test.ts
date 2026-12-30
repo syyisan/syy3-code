@@ -438,7 +438,7 @@ function launcherFixture() {
     import fs from 'node:fs';
     import path from 'node:path';
     const args = process.argv.slice(2);
-    fs.writeFileSync(path.join(process.env.RECORDS, process.pid + '.json'), JSON.stringify({ args, cwd: process.cwd() }));
+    fs.writeFileSync(path.join(process.env.RECORDS, crypto.randomUUID() + '.json'), JSON.stringify({ args, cwd: process.cwd() }));
     if (process.env.FORMAT_ADD_FILE && args[0] === 'fmt' && !args.includes('--check')) {
       const dest = path.join(process.cwd(), process.env.FORMAT_ADD_FILE);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
