@@ -88,6 +88,7 @@ const FONT_DATA_SERVICE_FEATURE = "FontDataServiceLinux";
 // Electron 44 leaves the signal behind a WebAssembly trap unhandled on Linux, which kills the page
 // (Electron issue `56025`, fixed in 46). Without this feature V8 checks bounds in code instead.
 const WASM_TRAP_HANDLER_FEATURE = "WebAssemblyTrapHandler";
+const INPUT_VOLUME_FEATURE = "WebRtcAllowInputVolumeAdjustment";
 
 const featureListNames = (value: string | null): ReadonlyArray<string> =>
   (value ?? "").split(",").flatMap((entry) => entry.trim().match(/^\*?([^<:]+)/)?.[1] ?? []);
@@ -129,7 +130,8 @@ const hasBrokenColorManager = (readHyprctlVersionJson: () => string): boolean =>
   }
 };
 
-export function resolveLinuxDisableFeaturesSwitch(input: {
+export function resolveDisableFeaturesSwitch(input: {
+  readonly platform: NodeJS.Platform;
   readonly env: NodeJS.ProcessEnv;
   readonly ozonePlatform: string | null;
   readonly enableFeatures: string | null;
@@ -139,9 +141,13 @@ export function resolveLinuxDisableFeaturesSwitch(input: {
   const enabled = featureListNames(input.enableFeatures);
   const disabled = featureListNames(input.disableFeatures);
   const isUnlisted = (feature: string) => !enabled.includes(feature) && !disabled.includes(feature);
-  const additions = [FONT_DATA_SERVICE_FEATURE, WASM_TRAP_HANDLER_FEATURE].filter(isUnlisted);
+  const additions = [
+    INPUT_VOLUME_FEATURE,
+    ...(input.platform === "linux" ? [FONT_DATA_SERVICE_FEATURE, WASM_TRAP_HANDLER_FEATURE] : []),
+  ].filter(isUnlisted);
   // The probe runs hyprctl synchronously, so skip it when the user already chose.
   if (
+    input.platform === "linux" &&
     input.ozonePlatform === "wayland" &&
     isHyprlandSession(input.env) &&
     isUnlisted(WAYLAND_COLOR_MANAGER_FEATURE) &&

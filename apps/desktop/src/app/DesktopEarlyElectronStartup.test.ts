@@ -5,7 +5,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   restoreEarlyLinuxDeviceScaleFactor,
   resolveEarlyLinuxPasswordStorePreference,
-  resolveLinuxDisableFeaturesSwitch,
+  resolveDisableFeaturesSwitch,
 } from "./DesktopEarlyElectronStartup.ts";
 
 describe("DesktopEarlyElectronStartup", () => {
@@ -52,7 +52,7 @@ describe("DesktopEarlyElectronStartup", () => {
     assert.equal(preference, "auto");
   });
 
-  describe("resolveLinuxDisableFeaturesSwitch", () => {
+  describe("resolveDisableFeaturesSwitch", () => {
     const hyprland = { XDG_CURRENT_DESKTOP: "Hyprland", XDG_SESSION_TYPE: "wayland" };
     const releaseCommits: Record<string, string> = {
       "0.48.0": "5ee35f914f921e5696030698e74fb5566a804768",
@@ -71,6 +71,7 @@ describe("DesktopEarlyElectronStartup", () => {
           ...overrides,
         });
     const brokenHyprland = {
+      platform: "linux" as const,
       env: hyprland,
       ozonePlatform: "wayland",
       enableFeatures: null,
@@ -80,28 +81,29 @@ describe("DesktopEarlyElectronStartup", () => {
 
     it.each(["0.48.0", "0.50.1"])("disables the color manager on Hyprland %s", (version) => {
       assert.equal(
-        resolveLinuxDisableFeaturesSwitch({
+        resolveDisableFeaturesSwitch({
           ...brokenHyprland,
           readHyprctlVersionJson: hyprctlVersion(version),
         }),
-        "FontDataServiceLinux,WebAssemblyTrapHandler,WaylandWpColorManagerV1",
+        "WebRtcAllowInputVolumeAdjustment,FontDataServiceLinux,WebAssemblyTrapHandler,WaylandWpColorManagerV1",
       );
     });
 
     it("disables the font data service and WebAssembly trap handler on every Linux session, keeping the user's list", () => {
       const session = { ...brokenHyprland, env: {}, ozonePlatform: "x11" };
       assert.equal(
-        resolveLinuxDisableFeaturesSwitch(session),
-        "FontDataServiceLinux,WebAssemblyTrapHandler",
+        resolveDisableFeaturesSwitch(session),
+        "WebRtcAllowInputVolumeAdjustment,FontDataServiceLinux,WebAssemblyTrapHandler",
       );
       assert.equal(
-        resolveLinuxDisableFeaturesSwitch({ ...session, disableFeatures: "Foo" }),
-        "Foo,FontDataServiceLinux,WebAssemblyTrapHandler",
+        resolveDisableFeaturesSwitch({ ...session, disableFeatures: "Foo" }),
+        "Foo,WebRtcAllowInputVolumeAdjustment,FontDataServiceLinux,WebAssemblyTrapHandler",
       );
       assert.equal(
-        resolveLinuxDisableFeaturesSwitch({
+        resolveDisableFeaturesSwitch({
           ...session,
-          enableFeatures: "FontDataServiceLinux,WebAssemblyTrapHandler",
+          enableFeatures:
+            "WebRtcAllowInputVolumeAdjustment,FontDataServiceLinux,WebAssemblyTrapHandler",
         }),
         null,
       );
@@ -115,8 +117,8 @@ describe("DesktopEarlyElectronStartup", () => {
       },
     ])("detects Hyprland via $label", ({ env }) => {
       assert.equal(
-        resolveLinuxDisableFeaturesSwitch({ ...brokenHyprland, env }),
-        "FontDataServiceLinux,WebAssemblyTrapHandler,WaylandWpColorManagerV1",
+        resolveDisableFeaturesSwitch({ ...brokenHyprland, env }),
+        "WebRtcAllowInputVolumeAdjustment,FontDataServiceLinux,WebAssemblyTrapHandler,WaylandWpColorManagerV1",
       );
     });
 
@@ -135,7 +137,8 @@ describe("DesktopEarlyElectronStartup", () => {
       {
         label: "already disabled features",
         disableFeatures: "Vulkan, WaylandWpColorManagerV1",
-        expected: "Vulkan, WaylandWpColorManagerV1,FontDataServiceLinux,WebAssemblyTrapHandler",
+        expected:
+          "Vulkan, WaylandWpColorManagerV1,WebRtcAllowInputVolumeAdjustment,FontDataServiceLinux,WebAssemblyTrapHandler",
       },
       { label: "an explicitly enabled feature", enableFeatures: "Vulkan,WaylandWpColorManagerV1" },
       {
@@ -144,11 +147,14 @@ describe("DesktopEarlyElectronStartup", () => {
       },
     ])(
       "skips the Hyprland probe for $label",
-      ({ expected = "FontDataServiceLinux,WebAssemblyTrapHandler", ...overrides }) => {
+      ({
+        expected = "WebRtcAllowInputVolumeAdjustment,FontDataServiceLinux,WebAssemblyTrapHandler",
+        ...overrides
+      }) => {
         // The probe's errors are swallowed, so a throwing stub cannot show that it ran.
         let probes = 0;
         assert.equal(
-          resolveLinuxDisableFeaturesSwitch({
+          resolveDisableFeaturesSwitch({
             ...brokenHyprland,
             ...overrides,
             readHyprctlVersionJson: () => {
