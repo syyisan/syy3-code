@@ -792,6 +792,10 @@ export class BootServiceUpdatePendingError extends Schema.TaggedError<BootServic
     }
     return "A remote server update is still pending. Wait for it to finish, then retry.";
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class BootServiceDowngradeRefusedError extends Schema.TaggedError<BootServiceDowngradeRefusedError>()(

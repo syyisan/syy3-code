@@ -4,8 +4,11 @@ import type { ManagedUpdatesPolicy } from "@t3tools/contracts";
 import { APP_CLI_COMMAND } from "@t3tools/shared/appIdentity";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Duration from "effect/Duration";
+import * as Console from "effect/Console";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -19,7 +22,8 @@ import { afterEach, vi } from "vite-plus/test";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
-import { SERVICE_LAUNCHER_PROTOCOL } from "../cloud/serviceProtocol.ts";
+import { SERVICE_LAUNCHER_PROTOCOL, SERVICE_STATE_FILE } from "../cloud/serviceProtocol.ts";
+import { ServiceSelectionLockedError } from "../cloud/serviceSelectionLock.ts";
 import {
   pinnedRuntimePaths,
   posixLauncherScript,
@@ -29,7 +33,9 @@ import {
 } from "../cloud/pinnedRuntime.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import { plainError } from "./plainError.ts";
 import {
+  CliUpdateError,
   repointLauncher,
   resolveMirrorVersion,
   resolveNewestVersion,
@@ -809,6 +815,225 @@ it.layer(NodeServices.layer)("t3 update with a background service", (it) => {
       Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provideService(HostProcess.Environment, { PATH: "" }),
     ),
+  );
+});
+
+it.layer(NodeServices.layer)("t3 update while another update runs", (it) => {
+  const target = "99.0.0";
+  const fromVersion = "1.0.0";
+  const recorded = (update: Record<string, string>, activeVersion = fromVersion) =>
+    JSON.stringify({
+      protocol: SERVICE_LAUNCHER_PROTOCOL,
+      activeVersion,
+      update: { id: "update-1", fromVersion, targetVersion: target, ...update },
+    });
+  const pending = recorded({ status: "pending", dbPath: "/data/statev2.sqlite" });
+
+  const start = Effect.fnUntraced(function* (options: {
+    readonly state: string | undefined;
+    readonly problems?: BootService.BootServiceStatus["problems"];
+    readonly install?: Effect.Effect<never, BootService.BootServiceError>;
+  }) {
+    yield* withoutTerminals;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-" });
+    const runtime = pinnedRuntimePaths(path, baseDir, target, "linux");
+    yield* fs.makeDirectory(runtime.versionDir, { recursive: true });
+    yield* fs.writeFileString(runtime.entryPath, "");
+    yield* fs.writeFileString(runtime.sentinelPath, `${target}\n`);
+    const statePath = path.join(baseDir, "runtime", SERVICE_STATE_FILE);
+    if (options.state !== undefined) yield* fs.writeFileString(statePath, options.state);
+    let installs = 0;
+    const service = Layer.mock(BootService.BootService, {
+      status: Effect.succeed<BootService.BootServiceStatus>({
+        supported: true,
+        installed: true,
+        current: false,
+        installedVersion: fromVersion,
+        installedBaseDir: baseDir,
+        problems: options.problems ?? [],
+        unitPath: path.join(baseDir, "syy3code.service"),
+        logPath: "/logs/boot-service.log",
+      }),
+      install: () => {
+        installs += 1;
+        return options.install ?? Effect.die("unexpected service install");
+      },
+    });
+    vi.spyOn(BootService, "layer").mockReturnValue(service);
+    const waiting = yield* Deferred.make<void>();
+    const lines: Array<string> = [];
+    const output: Console.Console = {
+      ...globalThis.console,
+      log: (line: unknown) => {
+        lines.push(String(line));
+        if (String(line).includes("already in progress")) Deferred.doneUnsafe(waiting, Exit.void);
+      },
+    };
+    const runner = ProcessRunner.ProcessRunner.of({
+      run: (input) =>
+        input.args?.includes("__service-preflight") === true
+          ? unrelatedLsof.run(input).pipe(
+              Effect.map((result) => ({
+                ...result,
+                stdout: JSON.stringify({
+                  status: "ready",
+                  version: target,
+                  launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
+                }),
+              })),
+            )
+          : unrelatedLsof.run(input),
+    });
+    const update = yield* runUpdate({
+      baseDir,
+      logsDir: baseDir,
+      databasePath: path.join(baseDir, "statev2.sqlite"),
+      serverRuntimeStatePath: path.join(baseDir, "server-runtime.json"),
+      channel: undefined,
+      requestedVersion: target,
+      allowDowngrade: false,
+      assumeYes: true,
+    }).pipe(
+      Effect.exit,
+      Effect.provide(
+        Layer.mergeAll(
+          service,
+          Layer.succeed(ProcessRunner.ProcessRunner, runner),
+          ManagedPolicy.layerTest(),
+          Layer.succeed(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Effect.die("unexpected release lookup")),
+          ),
+        ),
+      ),
+      Effect.provideService(Console.Console, output),
+      Effect.forkScoped,
+    );
+    return {
+      waiting: Deferred.await(waiting),
+      record: (state: string) => fs.writeFileString(statePath, state),
+      /** Advances the clock until the command ends, for at most `seconds`. */
+      finish: Effect.fnUntraced(function* (seconds: number) {
+        for (let second = 0; second < seconds && update.pollUnsafe() === undefined; second++) {
+          yield* TestClock.adjust("1 second");
+          // The poll reads a real file, which the test clock does not drive.
+          yield* fs.exists(statePath);
+        }
+        return yield* Fiber.join(update);
+      }),
+      output: () => lines.join("\n"),
+      installs: () => installs,
+    };
+  });
+  const failureOf = (exit: Exit.Exit<unknown, unknown>) => {
+    const error = Option.getOrUndefined(Exit.findErrorOption(exit));
+    assert.instanceOf(error, CliUpdateError);
+    return error;
+  };
+  const onLinux = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provideService(HostProcess.Environment, { PATH: "" }),
+    );
+
+  it.effect("waits for an update to the same version, then reports it", () =>
+    Effect.gen(function* () {
+      const run = yield* start({ state: pending });
+      yield* run.waiting;
+      yield* run.record(recorded({ status: "committed" }, target));
+      assert.isTrue(Exit.isSuccess(yield* run.finish(10_000)));
+      assert.include(run.output(), `Background service already on ${target}`);
+      assert.equal(run.installs(), 0);
+    }).pipe(onLinux),
+  );
+
+  it.effect("says when the update it waited for rolled back", () =>
+    Effect.gen(function* () {
+      const run = yield* start({ state: pending });
+      yield* run.waiting;
+      yield* run.record(recorded({ status: "rolled-back", reason: "prepared-timeout" }));
+      const error = failureOf(yield* run.finish(10_000));
+      assert.include(error.message, `did not complete (prepared-timeout)`);
+      assert.include(error.message, `the background service is on ${fromVersion}`);
+      assert.isTrue(error[plainError]);
+      assert.equal(run.installs(), 0);
+    }).pipe(onLinux),
+  );
+
+  it.effect("stops waiting for an update that never ends and says what to do", () =>
+    Effect.gen(function* () {
+      const run = yield* start({ state: pending });
+      yield* run.waiting;
+      const error = failureOf(yield* run.finish(10_000));
+      assert.include(error.message, "is still in progress");
+      assert.include(error.message, "syy3code service restart");
+      assert.include(error.message, "/logs/boot-service.log");
+      assert.isTrue(error[plainError]);
+      assert.equal(run.installs(), 0);
+    }).pipe(onLinux),
+  );
+
+  it.effect.each([
+    {
+      name: "does not wait for an update to another version",
+      state: recorded({
+        status: "pending",
+        dbPath: "/data/statev2.sqlite",
+        targetVersion: "98.0.0",
+      }),
+      problems: [],
+      expected: "Another update to 98.0.0 is in progress. Wait for it to finish",
+    },
+    {
+      name: "does not wait for a record a newer version wrote",
+      state: JSON.stringify({ protocol: 99, update: { status: "pending" } }),
+      problems: [],
+      expected: "Another update is in progress. Wait for it to finish",
+    },
+    {
+      name: "does not wait for an update no launcher is running",
+      state: pending,
+      problems: ["service-stopped"] as const,
+      expected: `An earlier update to ${target} did not finish, and the background service is stopped. Run \`syy3code service restart\``,
+    },
+  ])("$name", ({ state, problems, expected }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ state, problems });
+      const error = failureOf(yield* run.finish(0));
+      assert.include(error.message, expected);
+      assert.isTrue(error[plainError]);
+      assert.equal(run.installs(), 0);
+    }).pipe(onLinux),
+  );
+
+  it.effect.each([
+    {
+      name: "a pending update",
+      error: new BootService.BootServiceUpdatePendingError(),
+      plain: true,
+    },
+    {
+      name: "a held selection lock",
+      error: new BootService.BootServiceInstallError({
+        cause: new ServiceSelectionLockedError("locked"),
+      }),
+      plain: true,
+    },
+    {
+      name: "an unexpected failure",
+      error: new BootService.BootServiceInstallError({ cause: new Error("EACCES") }),
+      plain: false,
+    },
+  ])("keeps the stack only where it helps: $name", ({ error, plain }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ state: undefined, install: Effect.fail(error) });
+      const failure = failureOf(yield* run.finish(0));
+      assert.equal(failure[plainError], plain);
+      assert.equal(failure.message.includes("Wait for"), plain);
+      assert.equal(run.installs(), 1);
+    }).pipe(onLinux),
   );
 });
 

@@ -9,6 +9,9 @@ import * as NodePath from "node:path";
 // Coarse boot time: a lease from an earlier boot is dead even when its PID is live again.
 const bootEpochSeconds = () => Math.round(Date.now() / 1000 - NodeOS.uptime());
 
+/** Another install or update held the lock for the whole wait. */
+export class ServiceSelectionLockedError extends Error {}
+
 /** Serialize durable selection and unit writes, never manager stop/start commands. */
 export async function acquireServiceSelectionLock(
   selectionPath: string,
@@ -93,7 +96,7 @@ export async function acquireServiceSelectionLock(
       }
       removeEmptyLock();
       if (Date.now() >= deadline)
-        throw new Error(
+        throw new ServiceSelectionLockedError(
           `Service selection is locked at ${lock}. Retry when the other operation finishes.`,
         );
       await waitForRetry();
