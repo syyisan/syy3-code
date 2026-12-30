@@ -9726,7 +9726,7 @@
   "13e86eb5d8287a71": "Visa ett förutsagt nästa meddelande i det tomma inmatningsfältet efter en omgång med Claude eller Codex. Tab använder det. Varje förslag är en extra cachad begäran i ditt abonnemang. Kräver Codex 0.165+. Claude-trådar uppdateras vid omstart.",
   "d4b2a2ec812aafb0": "Föreslå nästa prompt",
   "298c7150a7621c80": "Simlock-enhetsvärdar",
-  "aaad7c3cd99e2184": "På en Mac klonas nya worktrees från en utcheckning som cachas i datamappen i stället för att varje fil skrivs. Använder Gits vanliga utcheckning när det inte går. Om du stänger av det tas cachen bort.",
+  "b9d45dd6085f0569": "På Windows och Linux förbereds en ny tråds worktree medan du skriver. Om du inte skickar raderas den efter fem minuter. På en Mac klonas nya worktrees från en cachad utcheckning, som raderas när du stänger av detta.",
   "f9904f78d3003f58": "Snabb utcheckning av worktree",
   "12955cd20ffa8d31": [
     "Dela en tråd med en gäst som följer den live i en webbläsare och skickar meddelanden som du godkänner. Kräver Remote Connect: logga in och länka den här datorn under",

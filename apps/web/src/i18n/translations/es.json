@@ -9718,7 +9718,7 @@
   "13e86eb5d8287a71": "Muestra un mensaje siguiente previsto en el cuadro de mensaje vacío tras un turno de Claude o Codex. Tab lo usa. Cada uno es una solicitud extra en caché de tu plan. Requiere Codex 0.165+. Los hilos de Claude se actualizan al reiniciar.",
   "d4b2a2ec812aafb0": "Sugerir el siguiente prompt",
   "298c7150a7621c80": "Hosts de dispositivos Simlock",
-  "aaad7c3cd99e2184": "En un Mac, clona los nuevos worktrees desde un checkout en caché en la carpeta de datos en lugar de escribir cada archivo. Usa el checkout normal de Git cuando no puede. Al desactivarlo se elimina la caché.",
+  "b9d45dd6085f0569": "En Windows y Linux, prepara el worktree de un hilo nuevo mientras escribes. Si no envías, se elimina a los cinco minutos. En un Mac, clona los nuevos worktrees desde un checkout en caché, que se elimina al desactivar esta opción.",
   "f9904f78d3003f58": "Checkout rápido de worktrees",
   "12955cd20ffa8d31": [
     "Comparte un hilo con un invitado que lo ve en directo en un navegador y envía mensajes que tú apruebas. Requiere Remote Connect: inicia sesión y vincula esta máquina en",

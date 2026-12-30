@@ -9728,7 +9728,7 @@
   "13e86eb5d8287a71": "Show a predicted next message in the empty composer after a Claude or Codex turn. Tab uses it. Each is an extra cached request on your plan. Needs Codex 0.165+. Claude threads update on restart.",
   "d4b2a2ec812aafb0": "Suggest next prompt",
   "298c7150a7621c80": "Simlock device hosts",
-  "aaad7c3cd99e2184": "On a Mac, clone new worktrees from a checkout cached in the data folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.",
+  "b9d45dd6085f0569": "On Windows and Linux, prepares a new thread’s worktree while you type. If you don’t send, it’s deleted after five minutes. On a Mac, clones new worktrees from a cached checkout, which is deleted when you turn this off.",
   "f9904f78d3003f58": "Fast worktree checkout",
   "12955cd20ffa8d31": [
     "Share a thread with a guest who watches it live and sends messages you approve. Needs Remote Connect: sign in and link this machine in",
