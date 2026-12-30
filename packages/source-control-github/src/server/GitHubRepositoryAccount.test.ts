@@ -28,6 +28,7 @@ import * as GitHubPullRequestProvider from "./GitHubPullRequestProvider.ts";
 import * as GitHubQuota from "./GitHubQuota.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubRest from "./GitHubRest.ts";
+import * as GitHubSourceControlProvider from "./GitHubSourceControlProvider.ts";
 
 const TOKENS: Readonly<Record<string, string>> = {
   work: "secret-work",
@@ -244,6 +245,31 @@ describe("an account chosen for a repository", () => {
       yield* readAs("github.com", "acme/web");
       yield* readAs("github.com", "acme/web");
       expect(sent.map(({ token }) => token)).toEqual(["secret-work", ACTIVE]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("creates a repository as the account that resolved its owner", () => {
+    const { layer, sent } = harness({
+      hosts: { "github.com": { owners: { work: "work" } } },
+      switchSettings: { after: 1, to: DEFAULT_SERVER_SETTINGS },
+      answer: () => ({
+        login: "work",
+        full_name: "work/new",
+        html_url: "https://github.com/work/new",
+        ssh_url: "git@github.com:work/new.git",
+      }),
+    });
+    return Effect.gen(function* () {
+      const provider = yield* GitHubSourceControlProvider.make;
+      yield* provider.createRepository({
+        cwd: "/w",
+        repository: "https://github.com/work/new",
+        visibility: "private",
+      });
+      expect(sent).toEqual([
+        { url: "https://api.github.com/user", token: "secret-work" },
+        { url: "https://api.github.com/user/repos", token: "secret-work" },
+      ]);
     }).pipe(Effect.provide(layer));
   });
 

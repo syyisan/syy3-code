@@ -427,14 +427,16 @@ export const make = Effect.gen(function* () {
       if (!repository || (yield* PinnedGitHubCredential) !== null) return yield* effect;
       const host = normalizeHost(input.host);
       const chosen = yield* Effect.result(credentials.chosenAccount(host, repository));
-      if (Result.isSuccess(chosen) && Option.isNone(chosen.success)) {
+      const credential = Result.isFailure(chosen)
+        ? Result.fail(chosen.failure)
+        : Option.isSome(chosen.success)
+          ? yield* Effect.result(personalCredential(host, repository, chosen.success.value))
+          : null;
+      if (credential === null) {
         return (yield* GitHubCredentialRepository) === null
           ? yield* effect
           : yield* effect.pipe(Effect.provideService(GitHubCredentialRepository, null));
       }
-      const credential = Result.isFailure(chosen)
-        ? Result.fail(chosen.failure)
-        : yield* Effect.result(personalCredential(host, repository, chosen.success.value));
       return yield* effect.pipe(
         Effect.provideService(GitHubCredentialRepository, { host, repository, credential }),
       );

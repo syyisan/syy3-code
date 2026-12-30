@@ -1337,35 +1337,35 @@ export const make = Effect.gen(function* () {
             new GitHubRepositoryLookupError({ userFacingDetail: detail }),
           );
         }
-        // An organization's repository is created by the account Settings choose for its owner.
-        const asOwner = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-          locator === null ? effect : asAccountOf(locator, effect);
-        const viewer = locator === null ? null : yield* asOwner(readViewerLogin(locator.host));
-        const owner = locator?.owner ?? viewer;
-        const name = locator?.name ?? input.repository.trim();
-        const host = locator?.host ?? (environment.GH_HOST?.trim().toLowerCase() || "github.com");
-        const isViewer = viewer !== null && owner?.toLowerCase() === viewer.toLowerCase();
-        const response = yield* asOwner(
-          rest(
+        const create = Effect.gen(function* () {
+          const host = locator?.host ?? (environment.GH_HOST?.trim().toLowerCase() || "github.com");
+          const viewer = locator === null ? null : yield* readViewerLogin(host);
+          const owner = locator?.owner;
+          const isViewer = viewer !== null && owner?.toLowerCase() === viewer.toLowerCase();
+          const response = yield* rest(
             {
               host,
               operation: "createRepository",
               method: "POST",
               allowReserve: true,
               path:
-                isViewer || owner === null
+                isViewer || owner === undefined
                   ? "user/repos"
                   : `orgs/${encodeURIComponent(owner)}/repos`,
-              body: { name, private: input.visibility === "private" },
+              body: {
+                name: locator?.name ?? input.repository.trim(),
+                private: input.visibility === "private",
+              },
             },
             `No organization named ${owner ?? "that"} that this account can create repositories in.`,
-          ),
-        );
-        const decoded = decodeRawRepository(response.body);
-        if (Result.isFailure(decoded)) {
-          return yield* failure("GitHub returned an invalid repository.", decoded.failure);
-        }
-        return repositoryCloneUrls(decoded.success);
+          );
+          const decoded = decodeRawRepository(response.body);
+          if (Result.isFailure(decoded)) {
+            return yield* failure("GitHub returned an invalid repository.", decoded.failure);
+          }
+          return repositoryCloneUrls(decoded.success);
+        });
+        return yield* locator === null ? create : asAccountOf(locator, create);
       },
       (effect, input) =>
         effect.pipe(
