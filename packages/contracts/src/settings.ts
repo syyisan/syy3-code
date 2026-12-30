@@ -2308,6 +2308,23 @@ export const ServerSettingsPatch = Schema.Struct({
   reviewGuideInstructions: Schema.optionalKey(TrimmedString),
   pullRequestMergeMethod: Schema.optionalKey(Schema.NullOr(PullRequestMergeMethod)),
   /** Merges per host, replacing patched fields whole; redaction markers retain secrets, empty secrets remove them. A non-empty token map keeps the saved tokens of hosts it omits; an empty map clears them all. */
+  setSourceControlAccount: Schema.optionalKey(
+    Schema.Struct({
+      kind: TrimmedNonEmptyString,
+      host: TrimmedNonEmptyString,
+      change: Schema.Struct({
+        enabled: Schema.optionalKey(Schema.Boolean),
+        account: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+        rule: Schema.optionalKey(
+          Schema.Struct({
+            map: Schema.Literals(["owners", "repositories"]),
+            key: TrimmedNonEmptyString,
+            account: Schema.NullOr(TrimmedNonEmptyString),
+          }),
+        ),
+      }),
+    }),
+  ),
   sourceControlHosts: Schema.optionalKey(Schema.Record(Schema.String, SourceControlHostSettings)),
   offeredSourceControlProviders: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
   // Replace whole maps to avoid half-merged driver configs.

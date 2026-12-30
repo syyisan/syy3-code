@@ -1,5 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ProjectId, SourceControlProviderAuth } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ProjectId,
+  ServerSettingsPatch,
+  SourceControlProviderAuth,
+} from "@t3tools/contracts";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { BookMarkedIcon, EyeIcon, EyeOffIcon, PlusIcon, UsersIcon, XIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
@@ -23,7 +28,6 @@ import {
   emptyHostAccountGroup,
   groupHostAccounts,
   hostDefaultAccount,
-  nextAccountRules,
   newOverrideAccount,
   nextHostAccountChoices,
   withSavedRuleHosts,
@@ -39,6 +43,8 @@ import {
   type SourceControlHostCredentials,
 } from "@t3tools/client-runtime/source-control-clients";
 import { redactedPlaceholder } from "./RedactedSensitiveText";
+
+type AccountEdit = NonNullable<ServerSettingsPatch["setSourceControlAccount"]>["change"];
 
 /** Sentinel select value for "follow the CLI's active login"; logins never contain spaces. */
 const ACTIVE_ACCOUNT = "active cli account";
@@ -293,16 +299,18 @@ export function SourceControlAccountSettings({
         .map((project) => project.repositoryIdentity)
     : [];
 
-  const save = async (host: string, change: Parameters<typeof nextHostAccountChoices>[2]) => {
+  const save = async (host: string, change: AccountEdit) => {
     setSaving(true);
     const result = await updateSettings({
       environmentId,
       input: {
-        patch: {
-          sourceControlHosts: {
-            [definition.kind]: { hosts: nextHostAccountChoices(hosts, host, change) },
-          },
-        },
+        patch: accountRules
+          ? { setSourceControlAccount: { kind: definition.kind, host, change } }
+          : {
+              sourceControlHosts: {
+                [definition.kind]: { hosts: nextHostAccountChoices(hosts, host, change) },
+              },
+            },
       },
     });
     setSaving(false);
@@ -521,14 +529,13 @@ export function SourceControlAccountSettings({
                     onAdd={(kind, name) => {
                       const account = newOverrideAccount(group, choice, kind, name);
                       if (account === null) return;
-                      void save(
-                        group.host,
-                        kind === "owner"
-                          ? { owners: nextAccountRules(choice?.owners, name, account) }
-                          : {
-                              repositories: nextAccountRules(choice?.repositories, name, account),
-                            },
-                      );
+                      void save(group.host, {
+                        rule: {
+                          map: kind === "owner" ? "owners" : "repositories",
+                          key: name,
+                          account,
+                        },
+                      });
                     }}
                   />
                 </div>
@@ -564,18 +571,13 @@ export function SourceControlAccountSettings({
                               })
                         }
                         onChange={(account) =>
-                          void save(
-                            group.host,
-                            override.kind === "owner"
-                              ? { owners: nextAccountRules(choice?.owners, override.name, account) }
-                              : {
-                                  repositories: nextAccountRules(
-                                    choice?.repositories,
-                                    override.name,
-                                    account,
-                                  ),
-                                },
-                          )
+                          void save(group.host, {
+                            rule: {
+                              map: override.kind === "owner" ? "owners" : "repositories",
+                              key: override.name,
+                              account,
+                            },
+                          })
                         }
                       />
                     ))}
@@ -681,12 +683,10 @@ export function ProjectSourceControlAccountRow({
       environmentId,
       input: {
         patch: {
-          sourceControlHosts: {
-            [ruled.kind]: {
-              hosts: nextHostAccountChoices(settings.hosts, host, {
-                repositories: nextAccountRules(choice?.repositories, repository, account),
-              }),
-            },
+          setSourceControlAccount: {
+            kind: ruled.kind,
+            host,
+            change: { rule: { map: "repositories", key: repository, account } },
           },
         },
       },

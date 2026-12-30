@@ -349,6 +349,40 @@ const hostsKeepingAccountRules = (saved: unknown, patched: unknown) => {
   );
 };
 
+function applySourceControlAccountEdit(
+  sourceControlHosts: ServerSettings["sourceControlHosts"],
+  { kind, host, change }: NonNullable<ServerSettingsPatch["setSourceControlAccount"]>,
+): ServerSettings["sourceControlHosts"] {
+  const key = host.trim().toLowerCase();
+  const fields = Object.hasOwn(sourceControlHosts, kind) ? sourceControlHosts[kind] : undefined;
+  const hosts = byHost(fields?.hosts);
+  const saved = Object.hasOwn(hosts, key) ? hosts[key] : undefined;
+  const next: Record<string, unknown> = {
+    enabled: true,
+    ...(Predicate.isObject(saved) ? saved : {}),
+  };
+  if (change.enabled !== undefined) next.enabled = change.enabled;
+  if (change.account === null) delete next.account;
+  else if (change.account !== undefined) next.account = change.account;
+  if (change.rule !== undefined) {
+    const { map, key: name, account } = change.rule;
+    const prior = next[map];
+    const { [name.trim().toLowerCase()]: _, ...rest } = Predicate.isObject(prior) ? prior : {};
+    if (account !== null) next[map] = { ...rest, [name.trim().toLowerCase()]: account };
+    else if (Object.keys(rest).length > 0) next[map] = rest;
+    else delete next[map];
+  }
+  delete hosts[key];
+  return {
+    ...sourceControlHosts,
+    [kind]: {
+      ...fields,
+      hosts:
+        Object.keys(next).length === 1 && next.enabled === true ? hosts : { ...hosts, [key]: next },
+    },
+  };
+}
+
 /** A project's overrides as a client sends them. */
 type ProjectSettingsOverridesWrite = NonNullable<
   NonNullable<ServerSettingsPatch["projectSettingsOverrides"]>[ProjectId]
@@ -649,6 +683,7 @@ export function applyServerSettingsPatch(
     textGenerators: textGeneratorsPatch,
     secretProviders: secretProvidersPatch,
     sourceControlHosts: sourceControlHostsPatch,
+    setSourceControlAccount,
     usagePriceOverrides: usagePriceOverridesPatch,
     usageModelAliases: usageModelAliasesPatch,
     mcpServers: mcpServersPatch,
@@ -960,6 +995,12 @@ export function applyServerSettingsPatch(
     ...(automaticGitFetchInterval !== undefined ? { automaticGitFetchInterval } : {}),
     ...(providerHealthRefreshInterval !== undefined ? { providerHealthRefreshInterval } : {}),
   };
+  if (setSourceControlAccount !== undefined) {
+    nextWithReplacementsBase.sourceControlHosts = applySourceControlAccountEdit(
+      nextWithReplacementsBase.sourceControlHosts,
+      setSourceControlAccount,
+    );
+  }
   const normalizedBackgroundActivity = normalizeBackgroundActivitySettings(
     nextWithReplacementsBase.backgroundActivity,
   );

@@ -327,6 +327,24 @@ describe("serverSettings helpers", () => {
     ).toEqual({});
   });
 
+  it("applies account edits to the latest settings", () => {
+    const edit = (settings: ServerSettings, account: string | null, key: string) =>
+      applyServerSettingsPatch(settings, {
+        setSourceControlAccount: {
+          kind: "github",
+          host: "GitHub.com",
+          change: { rule: { map: "repositories", key, account } },
+        },
+      });
+    const first = edit(DEFAULT_SERVER_SETTINGS, "work", "Acme/Web");
+    const both = edit(first, "docs", "Acme/Docs");
+    const rest = edit(both, null, "acme/web");
+    expect(rest.sourceControlHosts.github?.hosts).toEqual({
+      "github.com": { enabled: true, repositories: { "acme/docs": "docs" } },
+    });
+    expect(edit(rest, null, "acme/docs").sourceControlHosts.github?.hosts).toEqual({});
+  });
+
   it("keeps a source control host's saved tokens when a patch sets another host's token", () => {
     const reference = { provider: "vault", reference: "github/token" };
     const saved = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {

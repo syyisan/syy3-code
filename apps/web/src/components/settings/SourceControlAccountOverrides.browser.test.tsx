@@ -135,7 +135,11 @@ it("adds a login for an owner and removes it again", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Remove override for Acme" }));
   await expect.poll(savedHosts).toEqual({});
   expect(fake.patches.at(-1)).toEqual({
-    sourceControlHosts: { github: { hosts: { "github.com": { enabled: true, owners: {} } } } },
+    setSourceControlAccount: {
+      kind: "github",
+      host: "github.com",
+      change: { rule: { map: "owners", key: "Acme", account: null } },
+    },
   });
 });
 

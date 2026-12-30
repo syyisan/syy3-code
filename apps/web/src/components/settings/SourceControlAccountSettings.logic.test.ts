@@ -6,7 +6,6 @@ import {
   emptyHostAccountGroup,
   groupHostAccounts,
   newOverrideAccount,
-  nextAccountRules,
   nextHostAccountChoices,
   withSavedRuleHosts,
 } from "./SourceControlAccountSettings.logic";
@@ -67,8 +66,8 @@ describe("nextHostAccountChoices", () => {
 
 describe("account rules", () => {
   it("keeps rules through a host change, and names the emptied ones so the server drops them", () => {
-    const owners = nextAccountRules(undefined, "Acme", "work");
-    const repositories = nextAccountRules(undefined, "Acme/Handbook", "docs");
+    const owners = { acme: "work" };
+    const repositories = { "acme/handbook": "docs" };
     const ruled = nextHostAccountChoices(
       nextHostAccountChoices({}, "github.com", { owners }),
       "github.com",
@@ -86,8 +85,8 @@ describe("account rules", () => {
 
     const cleared = nextHostAccountChoices(pinned, "github.com", {
       account: null,
-      owners: nextAccountRules(owners, "acme", null),
-      repositories: nextAccountRules(repositories, "acme/handbook", null),
+      owners: {},
+      repositories: {},
     });
     expect(cleared).toEqual({ "github.com": { enabled: true, owners: {}, repositories: {} } });
   });

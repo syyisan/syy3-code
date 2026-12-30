@@ -91,17 +91,6 @@ export function nextHostAccountChoices(
   };
 }
 
-/** Sets or, with `null`, clears the login for an owner or `owner/name` repository. */
-export function nextAccountRules(
-  current: AccountRules | undefined,
-  key: string,
-  account: string | null,
-): AccountRules {
-  const normalized = key.trim().toLowerCase();
-  const { [normalized]: _replaced, ...rest } = current ?? {};
-  return account === null ? rest : { ...rest, [normalized]: account };
-}
-
 const sorted = (values: Iterable<string>) =>
   [...values].toSorted((left, right) => left.localeCompare(right));
 
