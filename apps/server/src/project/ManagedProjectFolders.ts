@@ -347,20 +347,10 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError((cause) => new ScratchFolderError({ folder, cause })));
 
   const isMissing = (folder: string) =>
-    fileSystem.stat(folder).pipe(
+    fileSystem.lstat(folder).pipe(
       Effect.as(false),
       Effect.catch((error) => Effect.succeed(error.reason._tag === "NotFound")),
     );
-
-  // A rename can leave a symlink at the old name. A project already at the current folder or its
-  // real path is the one scratchProjectRoot uses, so nothing may move onto it.
-  const isOldNameOf = Effect.fnUntraced(function* (previousRoot: string, root: string) {
-    const target = yield* fileSystem.realPath(root).pipe(Effect.option);
-    const previousTarget = yield* fileSystem.realPath(previousRoot).pipe(Effect.option);
-    if (Option.isNone(target) || !Option.contains(previousTarget, target.value)) return false;
-    const current = yield* projectStore.list({ workspaceRoots: [root, target.value] });
-    return current.length === 0;
-  });
 
   /** False when a needed move did not happen and can be tried again. */
   const relocateIfMoved = Effect.fn("ManagedProjectFolders.relocateIfMoved")(
@@ -371,10 +361,23 @@ const make = Effect.gen(function* () {
         scratchProjectCommandId(project.projectId),
       );
       if (!Option.exists(receipt, ({ status }) => status === "accepted")) return true;
+      // A database alone can be moved or restored without moving the Scratch files with it.
+      const target = yield* fileSystem
+        .realPath(root)
+        .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
+      if (target === undefined) return true;
+      if (target !== root) {
+        const owner = yield* projectStore.findActiveByWorkspaceRoot(target);
+        if (Option.exists(owner, (row) => row.projectId !== project.projectId)) return true;
+      }
       const missing = yield* isMissing(previousRoot);
-      if (!missing && !(yield* isOldNameOf(previousRoot, root))) return true;
+      // A rename can leave a symlink or junction at the old name.
+      if (
+        !missing &&
+        !Option.contains(yield* fileSystem.realPath(previousRoot).pipe(Effect.option), target)
+      )
+        return true;
       if (Result.isFailure(yield* scratchProbe)) return false;
-      yield* makeScratchFolder(root);
       yield* projects.update({
         commandId: CommandId.make(`scratch-project-relocate:${yield* random.uuidV4()}`),
         projectId: project.projectId,
@@ -419,13 +422,13 @@ const make = Effect.gen(function* () {
   const ensureScratchProject: ManagedProjectFolders["Service"]["ensureScratchProject"] = Effect.gen(
     function* () {
       const probedRoot = yield* scratchProbe.pipe(Effect.flatMap(Effect.fromResult));
-      yield* makeScratchFolder(probedRoot);
       if (!(yield* relocateOnce)) {
         return yield* new ScratchProjectError({
           workspaceRoot: probedRoot,
           cause: "The existing No project could not be moved to this folder.",
         });
       }
+      yield* makeScratchFolder(probedRoot);
       const workspaceRoot = yield* scratchProjectRoot(probedRoot);
       const id = yield* random
         .uuidV4()

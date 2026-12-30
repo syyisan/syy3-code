@@ -275,6 +275,8 @@ export interface EventSinkV2Shape {
     readonly event: UnsequencedProjectEvent;
     /** Runs before a new command commits, outside the transaction; a failure commits nothing. */
     readonly beforeCommit?: Effect.Effect<void, unknown>;
+    /** Related thread changes planned and committed with the project event. */
+    readonly threadEvents?: Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, unknown>;
   }) => Effect.Effect<
     { readonly receipt: CommandReceiptStore.ProjectCommandReceiptV2; readonly committed: boolean },
     EventSinkV2Error
@@ -1446,14 +1448,24 @@ const layerBase: Layer.Layer<
           if (!(yield* commandReceipts.insertIfAbsent(reserved))) {
             return { receipt: yield* existingProjectReceipt(input.commandId), event: undefined };
           }
+          const threadEvents =
+            input.threadEvents === undefined
+              ? []
+              : yield* eventStore.append({ events: yield* input.threadEvents });
+          if (threadEvents.length > 0) yield* applyStoredEvents(threadEvents);
           const event = yield* eventStore.appendProjectEvent(input.event);
           yield* projectStore.apply(event);
           const receipt = { ...reserved, resultSequence: event.sequence };
           yield* commandReceipts.upsert(receipt);
-          return { receipt, event };
+          return { receipt, event, threadEvents };
         }),
-        (result) =>
-          result.event === undefined ? Effect.void : eventStore.publishCommitted([result.event]),
+        (result) => {
+          if (result.event === undefined) return Effect.void;
+          const publishProject = eventStore.publishCommitted([result.event]);
+          return result.threadEvents.length === 0
+            ? publishProject
+            : publishStoredEvents(result.threadEvents).pipe(Effect.andThen(publishProject));
+        },
         "command",
       );
       return { receipt: result.receipt, committed: result.event !== undefined };

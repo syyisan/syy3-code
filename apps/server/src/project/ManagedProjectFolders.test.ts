@@ -383,96 +383,127 @@ it.effect("recreates the Scratch folder after it is deleted", () =>
   ),
 );
 
-it.effect("keeps the same Scratch project and thread folders after the data folder moves", () =>
-  Effect.gen(function* () {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-moved-home-" });
-    const oldBaseDir = path.join(home, "old");
-    const newBaseDir = path.join(home, "new");
-    yield* fileSystem.makeDirectory(oldBaseDir);
-    const ensure = ManagedProjectFolders.ManagedProjectFolders.pipe(
-      Effect.flatMap((scratch) => scratch.ensureScratchProject),
-    );
-    const threadId = ThreadId.make("thread-before-move");
-    let updates = 0;
-    const before = yield* Effect.gen(function* () {
-      const project = yield* ensure;
-      const now = yield* DateTime.now;
-      const events = yield* EventSink.EventSinkV2;
-      yield* events.write({
-        events: [
-          {
-            id: EventId.make("thread-before-move-created"),
-            type: "thread.created",
-            threadId,
-            occurredAt: now,
-            payload: makeThread(
-              threadId,
-              now,
-              project.projectId,
-              path.join(oldBaseDir, "scratch", "notes"),
-            ),
-          },
-        ],
-      });
-      return project;
-    }).pipe(
-      Effect.provide(
-        RuntimeLayer.layerEventSink.pipe(
-          Layer.provideMerge(
-            layer(oldBaseDir, { databasePath: path.join(oldBaseDir, "state.sqlite") }),
-          ),
-        ),
-      ),
-    );
-
-    yield* fileSystem.rename(oldBaseDir, newBaseDir);
-
-    yield* Effect.gen(function* () {
-      const scratch = yield* ManagedProjectFolders.ManagedProjectFolders;
-      // The first Git check fails, so the move waits for the next caller.
-      yield* scratch.relocateScratchProject;
-      // A failed move must not create a second project, and is tried again.
-      assert.isTrue(Exit.isFailure(yield* Effect.exit(ensure)));
-      assert.equal((yield* ensure).projectId, before.projectId);
-      const threads = yield* ProjectionStore.ProjectionStoreV2;
-      assert.equal(
-        (yield* threads.getThread(threadId)).worktreePath,
-        path.join(newBaseDir, "scratch", "notes"),
+it.effect.each(["moved", "owned", "missing"] as const)(
+  "relocates Scratch only to a usable destination (%s)",
+  (destination) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-moved-home-" });
+      const oldBaseDir = path.join(home, "old");
+      const newBaseDir = path.join(home, "new");
+      yield* fileSystem.makeDirectory(oldBaseDir);
+      const ensure = ManagedProjectFolders.ManagedProjectFolders.pipe(
+        Effect.flatMap((scratch) => scratch.ensureScratchProject),
       );
-      const folder = yield* scratch.folderForThread({
-        projectId: before.projectId,
-        threadId: ThreadId.make("thread-after-move"),
-        text: "Hello",
-      });
-      assert.equal(path.dirname(Option.getOrThrow(folder)), path.join(newBaseDir, "scratch"));
-    }).pipe(
-      Effect.provide(
-        ProjectionStore.layer.pipe(
-          Layer.provideMerge(
-            layer(newBaseDir, {
-              databasePath: path.join(newBaseDir, "state.sqlite"),
-              vcsProcess: layerFirstGitCheckTimesOut,
-              projects: (real) => ({
-                ...real,
-                update: (input) =>
-                  ++updates > 1
-                    ? real.update(input)
-                    : Effect.fail(
-                        new ProjectService.ProjectOperationError({
-                          operation: "dispatch-project-command",
-                          projectId: input.projectId,
-                          cause: "database is locked",
-                        }),
-                      ),
-              }),
-            }),
+      const threadId = ThreadId.make("thread-before-move");
+      let updates = 0;
+      const before = yield* Effect.gen(function* () {
+        const project = yield* ensure;
+        const now = yield* DateTime.now;
+        const events = yield* EventSink.EventSinkV2;
+        yield* events.write({
+          events: [
+            {
+              id: EventId.make("thread-before-move-created"),
+              type: "thread.created",
+              threadId,
+              occurredAt: now,
+              payload: makeThread(
+                threadId,
+                now,
+                project.projectId,
+                path.join(oldBaseDir, "scratch", "notes"),
+              ),
+            },
+          ],
+        });
+        return project;
+      }).pipe(
+        Effect.provide(
+          RuntimeLayer.layerEventSink.pipe(
+            Layer.provideMerge(
+              layer(oldBaseDir, { databasePath: path.join(oldBaseDir, "state.sqlite") }),
+            ),
           ),
         ),
-      ),
-    );
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      );
+
+      yield* fileSystem.rename(oldBaseDir, newBaseDir);
+      const newRoot = path.join(newBaseDir, "scratch");
+      if (destination === "missing") {
+        yield* fileSystem.rename(newRoot, path.join(newBaseDir, "saved-scratch"));
+      }
+
+      yield* Effect.gen(function* () {
+        const scratch = yield* ManagedProjectFolders.ManagedProjectFolders;
+        const threads = yield* ProjectionStore.ProjectionStoreV2;
+        if (destination !== "moved") {
+          const projects = yield* ProjectService.ProjectService;
+          if (destination === "owned") {
+            yield* projects.bootstrap({
+              commandId: CommandId.make("other-project:scratch-destination"),
+              projectId: ProjectId.make("other-project"),
+              title: "Other project",
+              workspaceRoot: newRoot,
+            });
+          }
+          yield* scratch.relocateScratchProject;
+          assert.equal(
+            Option.getOrThrow(yield* projects.getById(before.projectId)).workspaceRoot,
+            path.join(oldBaseDir, "scratch"),
+          );
+          assert.equal(
+            (yield* threads.getThread(threadId)).worktreePath,
+            path.join(oldBaseDir, "scratch", "notes"),
+          );
+          return;
+        }
+        // The first Git check fails, so the move waits for the next caller.
+        yield* scratch.relocateScratchProject;
+        // A failed move must not create a second project, and is tried again.
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(ensure)));
+        assert.equal((yield* ensure).projectId, before.projectId);
+        assert.equal(
+          (yield* threads.getThread(threadId)).worktreePath,
+          path.join(newBaseDir, "scratch", "notes"),
+        );
+        const folder = yield* scratch.folderForThread({
+          projectId: before.projectId,
+          threadId: ThreadId.make("thread-after-move"),
+          text: "Hello",
+        });
+        assert.equal(path.dirname(Option.getOrThrow(folder)), path.join(newBaseDir, "scratch"));
+      }).pipe(
+        Effect.provide(
+          ProjectionStore.layer.pipe(
+            Layer.provideMerge(
+              layer(newBaseDir, {
+                databasePath: path.join(newBaseDir, "state.sqlite"),
+                ...(destination === "moved"
+                  ? {
+                      vcsProcess: layerFirstGitCheckTimesOut,
+                      projects: (real: ProjectService.ProjectService["Service"]) => ({
+                        ...real,
+                        update: (input) =>
+                          ++updates > 1
+                            ? real.update(input)
+                            : Effect.fail(
+                                new ProjectService.ProjectOperationError({
+                                  operation: "dispatch-project-command",
+                                  projectId: input.projectId,
+                                  cause: "database is locked",
+                                }),
+                              ),
+                      }),
+                    }
+                  : {}),
+              }),
+            ),
+          ),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect("leaves the Scratch project alone when the data folder moves into a Git checkout", () =>

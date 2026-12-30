@@ -2,6 +2,7 @@ import {
   CommandId,
   isListedThreadLineage,
   linkOriginIsFenced,
+  type OrchestrationV2DomainEvent,
   type OrchestrationProjectShell,
   PROJECT_TRACKED_FOLDERS_MAX,
   ProjectId,
@@ -489,6 +490,7 @@ export const make = Effect.gen(function* () {
     // Runs under the same lock just before the command first commits; a failure commits nothing,
     // so a retry runs it again, while a retry of a committed command skips it.
     beforeCommit?: Effect.Effect<void, ProjectOperationError>,
+    threadEvents?: Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, ProjectOperationError>,
   ) {
     const { projectId } = initial;
     const dispatchError = (cause: unknown) =>
@@ -529,6 +531,7 @@ export const make = Effect.gen(function* () {
           acceptedAt: now,
           event: planned.success,
           ...(beforeCommit === undefined ? {} : { beforeCommit }),
+          ...(threadEvents === undefined ? {} : { threadEvents }),
         });
         return { receipt };
       }
@@ -739,43 +742,33 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  const moveThreadFolders = Effect.fn("ProjectService.moveThreadFolders")(
+  const planThreadFolderMove = Effect.fn("ProjectService.planThreadFolderMove")(
     function* (projectId: ProjectId, previousRoot: string, workspaceRoot: string) {
       const snapshot = yield* threadProjections.getShellSnapshot({ projectId });
-      yield* Effect.forEach(
-        [...snapshot.threads, ...snapshot.archivedThreads],
-        ({ id: threadId }) =>
-          threadCommands.withLock(
-            threadId,
-            Effect.gen(function* () {
-              const thread = yield* threadProjections.getThread(threadId);
-              if (
-                thread.projectId !== projectId ||
-                thread.worktreePath === null ||
-                !isWithinRoot(path, thread.worktreePath, previousRoot)
-              )
-                return;
-              yield* eventSink.write({
-                events: [
-                  {
-                    id: yield* idAllocator.allocate.event({ threadId }),
-                    type: "thread.metadata-updated",
-                    threadId,
-                    occurredAt: yield* DateTime.now,
-                    payload: {
-                      ...thread,
-                      worktreePath: path.join(
-                        workspaceRoot,
-                        path.relative(previousRoot, thread.worktreePath),
-                      ),
-                    },
-                  },
-                ],
-              });
-            }),
-          ),
-        { discard: true },
-      );
+      const changes: OrchestrationV2DomainEvent[] = [];
+      for (const { id: threadId } of [...snapshot.threads, ...snapshot.archivedThreads]) {
+        const thread = yield* threadProjections.getThread(threadId);
+        if (
+          thread.projectId !== projectId ||
+          thread.worktreePath === null ||
+          !isWithinRoot(path, thread.worktreePath, previousRoot)
+        )
+          continue;
+        changes.push({
+          id: yield* idAllocator.allocate.event({ threadId }),
+          type: "thread.metadata-updated",
+          threadId,
+          occurredAt: yield* DateTime.now,
+          payload: {
+            ...thread,
+            worktreePath: path.join(
+              workspaceRoot,
+              path.relative(previousRoot, thread.worktreePath),
+            ),
+          },
+        });
+      }
+      return changes;
     },
     (effect, projectId) =>
       Effect.mapError(
@@ -805,10 +798,6 @@ export const make = Effect.gen(function* () {
       if (workspaceRoot !== previousRoot) {
         yield* rejectUnreadableFolder(input.projectId, workspaceRoot);
         yield* rejectWorktreeContainer(input.projectId, workspaceRoot);
-        // Before the root: a move that stops halfway is still recognised by its old root and finished.
-        if (input.moveThreadFolders === true) {
-          yield* moveThreadFolders(input.projectId, previousRoot, workspaceRoot);
-        }
       }
       const command = {
         type: "project.meta.update",
@@ -835,6 +824,12 @@ export const make = Effect.gen(function* () {
         command,
         Effect.fnUntraced(function* (current) {
           if (current === undefined || current.deletedAt !== null) return command;
+          if (input.moveThreadFolders === true && current.workspaceRoot !== previousRoot) {
+            return yield* new ProjectInvalidError({
+              projectId: input.projectId,
+              detail: "The project directory changed during relocation.",
+            });
+          }
           if (input.expectedMissingWorkspaceRoot !== undefined) {
             const root = yield* fileSystem.stat(current.workspaceRoot).pipe(
               Effect.map((stat) => (stat.type === "Directory" ? "present" : "missing")),
@@ -893,6 +888,9 @@ export const make = Effect.gen(function* () {
           return { ...command, trackedFolders };
         }),
         saveProjectSettings(input.projectId, input),
+        input.moveThreadFolders === true && workspaceRoot !== previousRoot
+          ? planThreadFolderMove(input.projectId, previousRoot, workspaceRoot)
+          : undefined,
       );
       if (workspaceRoot !== previousRoot || input.faviconPath !== undefined) {
         yield* projectEnrichment.invalidate([previousRoot, workspaceRoot]);
