@@ -325,7 +325,10 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect.each([[199, "CREATE INDEX idx_orch_events_command_id"]] as const)(
+  it.effect.each([
+    [199, "CREATE INDEX idx_orch_events_command_id"],
+    [200, "orchestration_v2_projection_messages_resuming_idx"],
+  ] as const)(
     "a stop inside migration %s changes nothing, and the next start runs it",
     ([id, statement]) =>
       Effect.gen(function* () {
@@ -359,6 +362,24 @@ describe("runMigrations", () => {
         );
         assert.deepStrictEqual(recovered, fresh);
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("builds the resuming message index past a malformed user message", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 199 });
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES ('broken', 'thread-a', 'user', 0, '2026-01-01', '2026-01-01', 'not json')
+      `;
+      yield* runMigrations({ toMigrationInclusive: 200 });
+      const indexes = yield* sql`PRAGMA index_list(orchestration_v2_projection_messages)`;
+      assert.include(
+        indexes.map((index) => index.name),
+        "orchestration_v2_projection_messages_resuming_idx",
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
   it.effect.each([

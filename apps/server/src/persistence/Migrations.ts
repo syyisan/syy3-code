@@ -199,6 +199,7 @@ import Migration196 from "./Migrations/196_WorkflowOpenedRunReceipts.ts";
 import Migration197 from "./Migrations/197_PeerLinkReachabilityErrors.ts";
 import Migration198 from "./Migrations/198_WorkflowRunReferenceLookup.ts";
 import Migration199 from "./Migrations/199_FewerEventIndexWrites.ts";
+import Migration200 from "./Migrations/200_ResumingMessageIndex.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration001],
@@ -381,6 +382,7 @@ const migrationEntries = [
   [197, "PeerLinkReachabilityErrors", Migration197],
   [198, "WorkflowRunReferenceLookup", Migration198],
   [199, "FewerEventIndexWrites", Migration199],
+  [200, "ResumingMessageIndex", Migration200],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -390,7 +392,7 @@ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name]
 // new ones. The numbers are the fork's, which differ from upstream's past 80.
 const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
   60, 62, 64, 66, 68, 69, 72, 73, 103, 104, 107, 108, 110, 114, 116, 117, 121, 154, 156, 159, 168,
-  188, 189, 192, 193, 199,
+  188, 189, 192, 193, 199, 200,
 ]);
 
 // FewerEventIndexWrites, the newest migration that reads every event. Reading ahead built
