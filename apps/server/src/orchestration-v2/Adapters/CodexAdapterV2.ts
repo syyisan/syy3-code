@@ -3347,8 +3347,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           >(),
         );
         const turnWaiters = yield* Ref.make(new Map<string, Deferred.Deferred<void, never>>());
-        // Outlasts the caller's timeout, which keeps the turn open. A failure would end it here while
-        // Codex still runs it.
         const requestTurnInterrupt = (params: CodexSchema.V2TurnInterruptParams) =>
           client.request("turn/interrupt", params).pipe(
             Effect.retry({
@@ -11877,14 +11875,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       const request = requestTurnInterrupt({
                         threadId: yield* getNativeThreadId(context.providerThread),
                         turnId: context.nativeTurnId,
-                      });
-                      // A terminal notification can arrive without an RPC reply. The waiter
-                      // below still requires that notification before confirming Stop.
+                      }).pipe(Effect.raceFirst(Deferred.await(completion)));
+                      // The terminal notification also cancels pending retries for this native turn.
                       if (waitingForStart) {
-                        yield* request.pipe(
-                          Effect.raceFirst(Deferred.await(completion)),
-                          Effect.timeoutOption(CODEX_STOP_CONFIRM_TIMEOUT_MS),
-                        );
+                        yield* request.pipe(Effect.timeoutOption(CODEX_STOP_CONFIRM_TIMEOUT_MS));
                       } else {
                         yield* request;
                       }
