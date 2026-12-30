@@ -195,3 +195,18 @@ it("keeps a remote icon's loading image hidden inside chat markdown", async () =
     registry.dispose();
   }
 });
+
+it("keeps a project emoji size container eligible for immediate layout", async () => {
+  const project: ProjectFaviconProject = {
+    environmentId: EnvironmentId.make("test"),
+    workspaceRoot: "/project",
+    title: "Project",
+    faviconPath: null,
+    projectIcon: { kind: "emoji", emoji: "🌱" },
+  };
+  await using screen = await render(<ProjectFavicon project={project} />);
+  const sizeContainer = screen.container.querySelector('[class*="container-type:size"]')!;
+  expect(getComputedStyle(sizeContainer).getPropertyValue("scroll-marker-group")).toMatch(
+    /^after\b/,
+  );
+});

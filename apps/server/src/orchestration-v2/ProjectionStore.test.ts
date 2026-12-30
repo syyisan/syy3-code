@@ -63,6 +63,7 @@ import {
   projectedRowEncodedBytes,
   selectHistoryPageFromCursor,
   THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT,
+  THREAD_HISTORY_MAX_FOLDED_RUN_ITEMS,
   THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
   THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT,
@@ -5226,6 +5227,140 @@ it.effect("a history window reads only the subagents it shows out of many finish
         assert.include(detail, "COVERING INDEX", plan.join("\n"));
       else assert.match(detail, /rowid=\?|parent_node_id=\?/, plan.join("\n"));
     }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("an oversized completed run opens and pages without folding away its work", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:oversized-run");
+    const runId = RunId.make("run:oversized-run");
+    const nodeId = NodeId.make("node:oversized-run");
+    const at = recordsAt(1);
+    const userMessageId = MessageId.make("message:oversized-run");
+    const lastOrdinal = THREAD_HISTORY_MAX_FOLDED_RUN_ITEMS + 1;
+    yield* store.apply(recordsThreadCreated(threadId));
+    yield* store.apply({
+      id: EventId.make("event:oversized-run:run"),
+      type: "run.updated",
+      threadId,
+      runId,
+      occurredAt: at,
+      payload: {
+        id: runId,
+        threadId,
+        ordinal: 1,
+        providerInstanceId,
+        modelSelection,
+        providerThreadId: null,
+        userMessageId,
+        rootNodeId: nodeId,
+        activeAttemptId: null,
+        status: "completed",
+        requestedAt: at,
+        startedAt: at,
+        completedAt: at,
+        checkpointId: null,
+        contextHandoffId: null,
+      },
+    });
+    const base = {
+      threadId,
+      runId,
+      nodeId,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      status: "completed",
+      title: null,
+      startedAt: at,
+      completedAt: at,
+      updatedAt: at,
+    } as const;
+    yield* store.apply({
+      id: EventId.make("event:oversized-run:prompt"),
+      type: "turn-item.updated",
+      threadId,
+      runId,
+      occurredAt: at,
+      payload: {
+        ...base,
+        id: TurnItemId.make("item:oversized-run:1"),
+        ordinal: 1,
+        type: "user_message",
+        createdBy: "user",
+        creationSource: "web",
+        messageId: userMessageId,
+        inputIntent: "turn_start",
+        text: "Start",
+        attachments: [],
+      },
+    });
+    yield* store.apply({
+      id: EventId.make("event:oversized-run:tool"),
+      type: "turn-item.updated",
+      threadId,
+      runId,
+      occurredAt: at,
+      payload: {
+        ...base,
+        id: TurnItemId.make("item:oversized-run:2"),
+        ordinal: 2,
+        type: "dynamic_tool",
+        toolName: "tool",
+        input: { argument: "kept" },
+      },
+    });
+    yield* sql`
+      WITH RECURSIVE copies(ordinal) AS (
+        SELECT 3 UNION ALL SELECT ordinal + 1 FROM copies WHERE ordinal < ${lastOrdinal}
+      )
+      INSERT INTO orchestration_v2_projection_turn_items (
+        turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json
+      )
+      SELECT 'item:oversized-run:' || copies.ordinal, thread_id, run_id, copies.ordinal,
+        type, status, updated_at, json_set(payload_json, '$.id',
+          'item:oversized-run:' || copies.ordinal, '$.ordinal', copies.ordinal)
+      FROM copies CROSS JOIN orchestration_v2_projection_turn_items AS item
+      WHERE item.turn_item_id = 'item:oversized-run:2'
+    `;
+    const rowLimit = THREAD_HISTORY_SNAPSHOT_ROW_LIMIT;
+    const window = yield* store.getThreadSnapshotWindow(threadId, {
+      rowLimit,
+      userTurnLimit: 10,
+      deferWork: true,
+    });
+    const rows = window.projection.visibleTurnItems;
+    const oldest = rows[0]!;
+    assert.lengthOf(rows, rowLimit);
+    assert.equal(oldest.item.ordinal, lastOrdinal - rowLimit + 1);
+    assert.isTrue(rows.every(({ item }) => item.deferredWork === undefined));
+
+    const { statements, tracer } = traceSqlStatements();
+    const page = yield* store
+      .getThreadHistoryPage(
+        threadId,
+        encodeThreadHistoryCursor({
+          snapshotSequence: 0,
+          sourceThreadId: threadId,
+          sourceItemId: oldest.sourceItemId,
+          position: oldest.item.ordinal - 1,
+        }),
+        undefined,
+        false,
+        "deferred",
+      )
+      .pipe(Effect.withTracer(tracer));
+    assert.equal(page.items.at(-1)?.item.ordinal, oldest.item.ordinal - 1);
+    assert.isTrue(page.hasMoreHistory);
+    for (const { item } of page.items) {
+      assert.isUndefined(item.deferredWork);
+      assert.equal(item.type, "dynamic_tool");
+      if (item.type === "dynamic_tool") assert.deepEqual(item.input, { argument: "kept" });
+    }
+    assert.isFalse(statements.some((query) => query.includes("MIN(run.lower)")));
   }).pipe(Effect.provide(layerTest)),
 );
 
