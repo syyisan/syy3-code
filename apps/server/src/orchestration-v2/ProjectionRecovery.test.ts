@@ -371,6 +371,66 @@ it.effect.each([
     }).pipe(Effect.provide(layerRecoveryTest)),
 );
 
+it.effect("isolates unreadable threads only in shell reads that ask for it", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const settled = { settledOverride: "settled", settledAt: now } as const;
+    const healthy = yield* createThread("healthy", { worktreePath: "/worktrees/shared" });
+    const older = yield* createThread("older", settled);
+    const damaged = yield* createThread("damaged", settled);
+    const undecodable = yield* createThread("undecodable");
+    const archived = yield* createThread("archived", { archivedAt: now });
+    const damagedArchived = yield* createThread("damaged-archived", { archivedAt: now });
+    const deleted = yield* createThread("deleted", { deletedAt: now });
+    yield* sql`
+      UPDATE orchestration_v2_projection_threads SET payload_json = '{"id":'
+      WHERE thread_id IN (${damaged}, ${damagedArchived}, ${deleted})
+    `;
+    yield* sql`
+      UPDATE orchestration_v2_projection_threads SET payload_json = '{}'
+      WHERE thread_id = ${undecodable}
+    `;
+
+    const active = yield* projections.getShellSnapshot({
+      location: "active",
+      isolateUnreadable: true,
+    });
+    assert.sameMembers(
+      active.threads.map((thread) => thread.id),
+      [healthy, older, damaged, undecodable],
+    );
+    assert.deepEqual(active.archivedThreads, []);
+    assert.deepInclude(
+      active.threads.find((thread) => thread.id === damaged),
+      { title: "damaged", projectId: ProjectId.make("project:recovery"), deletedAt: null },
+    );
+    const archive = yield* projections.getShellSnapshot({
+      location: "archive",
+      isolateUnreadable: true,
+    });
+    assert.sameMembers(
+      archive.archivedThreads.map((thread) => thread.id),
+      [archived, damagedArchived],
+    );
+
+    // A page must neither fail nor repeat the damaged thread the active shell already lists.
+    const page = yield* projections.listOlderSettledThreads({
+      before: { settledAt: DateTime.formatIso(DateTime.add(now, { days: 1 })) },
+      limit: 10,
+    });
+    assert.deepEqual(page.threadIds, [older]);
+
+    // Callers that act on "no thread uses this" must still see the failure.
+    assert.strictEqual((yield* Effect.exit(projections.getShellSnapshot()))._tag, "Failure");
+    // Any other database failure must not turn threads into placeholders.
+    yield* sql`DROP TABLE orchestration_v2_projection_plans`;
+    const broken = yield* Effect.exit(projections.getShellSnapshot({ isolateUnreadable: true }));
+    assert.strictEqual(broken._tag, "Failure");
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("startup keeps other usage limits when one limited thread cannot be decoded", () =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
