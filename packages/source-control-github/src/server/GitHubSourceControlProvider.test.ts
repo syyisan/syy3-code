@@ -233,6 +233,7 @@ function harness(input: {
               })),
           saved: () => Effect.succeedNone,
           fingerprint: (host, token) => Effect.succeed(`${host}:${token}`),
+          chosenAccount: () => Effect.succeedNone,
           invalidate: () => Effect.void,
         }),
         GitHubQuota.layer,
@@ -244,7 +245,10 @@ function harness(input: {
   const layer = Layer.mergeAll(
     host,
     appSignedOut,
-    Layer.mock(GitHubRest.GitHubRest)(input.api ?? {}),
+    Layer.mock(GitHubRest.GitHubRest)({
+      withRepositoryAccount: (_input, effect) => effect,
+      ...input.api,
+    }),
     policy,
     Layer.succeed(HttpClient.HttpClient, graphQlHttp(graphql, graphqlCalls)),
     NodeServices.layer,

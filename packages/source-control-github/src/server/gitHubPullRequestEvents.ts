@@ -70,9 +70,16 @@ export const make = Effect.gen(function* () {
   /** Keyed by host for account-wide refusals, and by pull request for one it cannot read. */
   const pausedUntil = new Map<string, number>();
 
+  // Only the app sign-in subscribes, and a repository with an account of its own never uses it.
+  const readAsOwnAccount = (input: PullRequestEventsInput) =>
+    rest
+      .credentialScope(input.host, input.repository)
+      .pipe(Effect.map((account) => account !== ""));
+
   const subscribe = Effect.fn("GitHubPullRequestEvents.subscribe")(function* (
     input: PullRequestEventsInput,
   ) {
+    if (yield* readAsOwnAccount(input)) return Option.none();
     const resourceUrl = `https://${input.host}/${input.repository}/pull/${input.number}`;
     const now = yield* Clock.currentTimeMillis;
     if (Math.max(pausedUntil.get(input.host) ?? 0, pausedUntil.get(resourceUrl) ?? 0) > now) {
@@ -130,13 +137,14 @@ export const make = Effect.gen(function* () {
 
   /** One SSE connection: "changed" when it opens and per event, and last, how it ended. */
   const connection = (
-    host: string,
+    input: PullRequestEventsInput,
     eventsUrl: string,
     personal: boolean,
   ): Stream.Stream<"changed" | Ending> =>
     Stream.unwrap(
       Effect.gen(function* () {
-        const held = yield* rest.credential(host, { personal });
+        if (yield* readAsOwnAccount(input)) return Stream.succeed<Ending>("stop");
+        const held = yield* rest.credential(input.host, { personal });
         const response = yield* (
           httpClient
             .execute(
@@ -202,7 +210,7 @@ export const make = Effect.gen(function* () {
           Effect.map((openedAt) => {
             let ending: Ending = "reconnect";
             let changes = 0;
-            return connection(target.host, eventsUrl, personal).pipe(
+            return connection(target, eventsUrl, personal).pipe(
               Stream.flatMap((element) => {
                 if (element === "changed") {
                   changes += 1;

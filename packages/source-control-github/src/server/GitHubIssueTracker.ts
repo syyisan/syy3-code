@@ -232,7 +232,7 @@ export const make = Effect.gen(function* () {
     );
   };
 
-  return {
+  const tracker = {
     kind: KIND,
     capabilities: CAPABILITIES,
 
@@ -615,4 +615,42 @@ export const make = Effect.gen(function* () {
         ),
       ),
   } satisfies IssueTrackerApi;
+
+  const inRepository =
+    <I extends { readonly host: string; readonly scope: string }, A>(
+      call: (input: I) => Effect.Effect<A, IssueTrackerError>,
+    ) =>
+    (input: I) =>
+      api.withRepositoryAccount({ host: input.host, repository: input.scope }, call(input));
+
+  // Every key is required here, so a method added to `tracker` fails to compile until it is
+  // wrapped instead of silently running as the host's account.
+  return {
+    kind: tracker.kind,
+    capabilities: tracker.capabilities,
+    getViewer: tracker.getViewer,
+    // `viewer` is the host's account; a repository with its own is narrowed to that one.
+    listIssues: inRepository((input: Parameters<typeof tracker.listIssues>[0]) =>
+      input.involvement === "all"
+        ? tracker.listIssues(input)
+        : api.credentialScope(input.host, input.scope).pipe(
+            Effect.flatMap((account) =>
+              account === ""
+                ? Effect.succeed(input.viewer)
+                : tracker.getViewer({ cwd: input.cwd, host: input.host }),
+            ),
+            Effect.flatMap((viewer) => tracker.listIssues({ ...input, viewer })),
+          ),
+    ),
+    getIssue: inRepository(tracker.getIssue),
+    getIssueLink: inRepository(tracker.getIssueLink),
+    getComments: inRepository(tracker.getComments),
+    create: inRepository(tracker.create),
+    comment: inRepository(tracker.comment),
+    update: inRepository(tracker.update),
+    setState: inRepository(tracker.setState),
+    setReaction: inRepository(tracker.setReaction),
+    listTemplates: inRepository(tracker.listTemplates),
+    listCandidates: inRepository(tracker.listCandidates),
+  } satisfies { readonly [K in keyof typeof tracker]: IssueTrackerApi[K] };
 });
