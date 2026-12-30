@@ -294,6 +294,57 @@ describe("serverSettings helpers", () => {
     });
   });
 
+  it("keeps logins chosen per owner and repository until a client clears them by name", () => {
+    const owners = { acme: "work" };
+    const repositories = { "acme/handbook": "docs" };
+    const patchHosts = (current: ServerSettings, hosts: Record<string, unknown>) =>
+      applyServerSettingsPatch(current, { sourceControlHosts: { github: { hosts } } });
+    const hostsOf = (settings: ServerSettings) => settings.sourceControlHosts.github?.hosts;
+    const saved = patchHosts(DEFAULT_SERVER_SETTINGS, {
+      "github.com": { enabled: true, account: "personal", owners, repositories },
+    });
+
+    // What a client that does not know the choices sends: the host without them, or no host.
+    expect(hostsOf(patchHosts(saved, { "GitHub.com": { enabled: false } }))).toEqual({
+      "github.com": { enabled: false, owners, repositories },
+    });
+    expect(hostsOf(patchHosts(saved, {}))).toEqual({
+      "github.com": { enabled: true, owners, repositories },
+    });
+
+    const withoutOwners = patchHosts(saved, {
+      "github.com": { enabled: true, account: "personal", owners: {}, repositories },
+    });
+    expect(hostsOf(withoutOwners)).toEqual({
+      "github.com": { enabled: true, account: "personal", repositories },
+    });
+    expect(
+      hostsOf(
+        patchHosts(withoutOwners, {
+          "github.com": { enabled: true, owners: {}, repositories: {} },
+        }),
+      ),
+    ).toEqual({});
+  });
+
+  it("applies account edits to the latest settings", () => {
+    const edit = (settings: ServerSettings, account: string | null, key: string) =>
+      applyServerSettingsPatch(settings, {
+        setSourceControlAccount: {
+          kind: "github",
+          host: "GitHub.com",
+          change: { rule: { map: "repositories", key, account } },
+        },
+      });
+    const first = edit(DEFAULT_SERVER_SETTINGS, "work", "Acme/Web");
+    const both = edit(first, "docs", "Acme/Docs");
+    const rest = edit(both, null, "acme/web");
+    expect(rest.sourceControlHosts.github?.hosts).toEqual({
+      "github.com": { enabled: true, repositories: { "acme/docs": "docs" } },
+    });
+    expect(edit(rest, null, "acme/docs").sourceControlHosts.github?.hosts).toEqual({});
+  });
+
   it("keeps a source control host's saved tokens when a patch sets another host's token", () => {
     const reference = { provider: "vault", reference: "github/token" };
     const saved = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {

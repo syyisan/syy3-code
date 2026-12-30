@@ -62,6 +62,7 @@ function harness(respond: (request: HttpClientRequest.HttpClientRequest) => Resp
         }),
       saved: () => Effect.succeedNone,
       fingerprint: (host, token) => Effect.succeed(`${host}:${token}`),
+      chosenAccount: () => Effect.succeedNone,
       invalidate: () =>
         Effect.sync(() => {
           invalidations++;

@@ -37,6 +37,7 @@ it.effect("keeps branch deletion on the credential that passed source repository
           })),
         saved: () => Effect.succeedNone,
         fingerprint: (host, token) => Effect.succeed(`${host}:${token}`),
+        chosenAccount: () => Effect.succeedNone,
         invalidate: () => Effect.void,
       }),
     );
@@ -114,7 +115,7 @@ it.effect("keeps branch deletion on the credential that passed source repository
         GitHubPullRequestApi.layer.pipe(
           Layer.provideMerge(GitHubAppAccess.layer),
           // GraphQL reads go over `http` too, through the same credential and quota as REST.
-          Layer.provide(
+          Layer.provideMerge(
             GitHubRest.layer.pipe(
               Layer.provideMerge(Layer.mergeAll(credentials, http, appSignedOut)),
               Layer.provideMerge(GitHubQuota.layer),

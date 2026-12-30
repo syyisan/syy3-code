@@ -14834,5 +14834,48 @@
   "145a343680336790": "Could not send \"{reply}\"",
   "ce7d78e07d8c4785": "Suggested replies",
   "90e121a5c829d347": "Sending in {seconds}s",
-  "050b3ddfc248144b": "Dismiss suggested replies"
+  "050b3ddfc248144b": "Dismiss suggested replies",
+  "7e93979b8ae08e42": "移除 {name} 的覆盖",
+  "de81492d0ed87b4d": "{host} 上 {owner} 使用的 {label} 账户",
+  "3298555b9da2bb9e": "{host} 上 {repository} 使用的 {label} 账户",
+  "acd62b9f0eceeb0d": "{repository} 使用的 {label} 账户",
+  "1637e0632f4a8e6e": "{label} 账户 · {environment}",
+  "d346daa1bd35bb57": "{label} 账户",
+  "f2dec6ddcf3f80d1": "为 {repository} 选择的账户未在服务器上登录，因此无法读取或更改其拉取请求和议题。请选择其他账户。",
+  "b6022babe526bacf": "此应用读取和更改 {repository} 的拉取请求与议题时使用的账户。默认值遵循版本控制设置中 {owner} 所有者的设置。智能体、终端以及 Git 推送和拉取不受影响。",
+  "ee6b90e6f14ca6b5": [
+    "默认（",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    "）"
+  ],
+  "affaa9baf4210546": "默认",
+  "41326c544d3e9910": [
+    "此账户未在服务器上登录，因此无法读取或更改 ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "。请选择其他账户或移除覆盖。"
+  ],
+  "1c62629150f90c20": "此所有者的所有仓库",
+  "d474542c17ada902": "添加覆盖",
+  "8c55d525001ecbb6": "仓库所有者",
+  "4e15e440ba9dc3f5": "仓库",
+  "a53fb5c2c4ea1862": "默认账户",
+  "db7510b9fd01d062": "覆盖",
+  "46e22b36c46dcc3b": "覆盖用于为某个所有者或仓库选择此应用读取和更改拉取请求与议题时使用的账户。即使保存了令牌，那里也只使用该账户。智能体、终端以及 Git 推送和拉取不受影响。",
+  "5aa7c9b16c032d0f": "所有仓库都使用默认账户。",
+  "188d016a1c464760": [
+    "服务器上设置了 ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "，在取消设置前它会代替默认账户。覆盖项仍使用各自的账户。"
+  ]
 }

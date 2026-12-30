@@ -21,6 +21,7 @@ function fakeRest(
     count: number,
   ) => Effect.Effect<string, GitHubApiResponseError | GitHubApiNotFoundError>,
   signedIn = true,
+  scope = "",
 ) {
   const posts: Array<unknown> = [];
   const deletes: Array<string> = [];
@@ -43,6 +44,8 @@ function fakeRest(
               invalidUtf8: false,
             })),
           ),
+    withRepositoryAccount: (_input, effect) => effect,
+    credentialScope: () => Effect.succeed(scope),
     credential: (_host, options) =>
       Effect.succeed(
         options?.personal === true
@@ -146,6 +149,15 @@ it.effect("gives up on a silent stream and deletes its subscription", () =>
     assert.equal(connections, 7);
     assert.equal(posts.length, 1);
     assert.deepEqual(deletes, ["event-subscriptions/1"]);
+  }),
+);
+
+it.effect("never subscribes for a repository read as an account of its own", () =>
+  Effect.gen(function* () {
+    const httpClient = HttpClient.make(() => Effect.die("no stream without a subscription"));
+    const chosen = fakeRest(subscription, true, "github.com:work");
+    assert.equal(yield* Stream.runCount((yield* eventsOf(chosen.rest, httpClient))(target)), 0);
+    assert.equal(chosen.posts.length, 0);
   }),
 );
 

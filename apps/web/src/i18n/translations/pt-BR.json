@@ -14816,5 +14816,47 @@
   "145a343680336790": "Could not send \"{reply}\"",
   "ce7d78e07d8c4785": "Suggested replies",
   "90e121a5c829d347": "Sending in {seconds}s",
-  "050b3ddfc248144b": "Dismiss suggested replies"
+  "050b3ddfc248144b": "Dismiss suggested replies",
+  "7e93979b8ae08e42": "Remover substituição de {name}",
+  "de81492d0ed87b4d": "Conta do {label} para {owner} em {host}",
+  "3298555b9da2bb9e": "Conta do {label} para {repository} em {host}",
+  "acd62b9f0eceeb0d": "Conta do {label} para {repository}",
+  "1637e0632f4a8e6e": "Conta do {label} · {environment}",
+  "d346daa1bd35bb57": "Conta do {label}",
+  "f2dec6ddcf3f80d1": "A conta escolhida para {repository} não está conectada no servidor, então não é possível ler nem alterar os pull requests e as issues dele. Escolha outra conta.",
+  "b6022babe526bacf": "A conta com que este app lê e altera os pull requests e as issues de {repository}. Padrão segue o proprietário {owner} nas configurações de Controle de versão. Agentes, terminais e push e pull do Git não são afetados.",
+  "ee6b90e6f14ca6b5": [
+    "Padrão (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
+  "affaa9baf4210546": "Padrão",
+  "41326c544d3e9910": [
+    "Esta conta não está conectada no servidor, então não é possível ler nem alterar ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ". Escolha outra conta ou remova a substituição."
+  ],
+  "1c62629150f90c20": "Todos os repositórios deste proprietário",
+  "d474542c17ada902": "Adicionar substituição",
+  "8c55d525001ecbb6": "Proprietários de repositórios",
+  "4e15e440ba9dc3f5": "Repositórios",
+  "a53fb5c2c4ea1862": "Conta padrão",
+  "db7510b9fd01d062": "Substituições",
+  "46e22b36c46dcc3b": "Uma substituição escolhe a conta com que este app lê e altera os pull requests e as issues de um proprietário ou repositório. Só essa conta é usada ali, mesmo com um token salvo. Agentes, terminais e push e pull do Git não são afetados.",
+  "5aa7c9b16c032d0f": "Todos os repositórios usam a conta padrão.",
+  "188d016a1c464760": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " está definida no servidor, então substitui a conta padrão até ser removida. As substituições mantêm a própria conta."
+  ]
 }

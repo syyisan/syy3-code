@@ -14824,5 +14824,47 @@
   "145a343680336790": "Could not send \"{reply}\"",
   "ce7d78e07d8c4785": "Suggested replies",
   "90e121a5c829d347": "Sending in {seconds}s",
-  "050b3ddfc248144b": "Dismiss suggested replies"
+  "050b3ddfc248144b": "Dismiss suggested replies",
+  "7e93979b8ae08e42": "Ta bort åsidosättning för {name}",
+  "de81492d0ed87b4d": "{label}-konto för {owner} på {host}",
+  "3298555b9da2bb9e": "{label}-konto för {repository} på {host}",
+  "acd62b9f0eceeb0d": "{label}-konto för {repository}",
+  "1637e0632f4a8e6e": "{label}-konto · {environment}",
+  "d346daa1bd35bb57": "{label}-konto",
+  "f2dec6ddcf3f80d1": "Kontot som valts för {repository} är inte inloggat på servern, så dess pull requests och issues kan varken läsas eller ändras. Välj ett annat konto.",
+  "b6022babe526bacf": "Kontot som den här appen läser och ändrar pull requests och issues i {repository} med. Standard följer ägaren {owner} i inställningarna för versionshantering. Agenter, terminaler samt push och pull i Git påverkas inte.",
+  "ee6b90e6f14ca6b5": [
+    "Standard (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
+  "affaa9baf4210546": "Standard",
+  "41326c544d3e9910": [
+    "Det här kontot är inte inloggat på servern, så ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " kan varken läsas eller ändras. Välj ett annat konto eller ta bort åsidosättningen."
+  ],
+  "1c62629150f90c20": "Alla repon som ägaren har",
+  "d474542c17ada902": "Lägg till åsidosättning",
+  "8c55d525001ecbb6": "Ägare av repon",
+  "4e15e440ba9dc3f5": "Repon",
+  "a53fb5c2c4ea1862": "Standardkonto",
+  "db7510b9fd01d062": "Åsidosättningar",
+  "46e22b36c46dcc3b": "En åsidosättning väljer vilket konto den här appen läser och ändrar pull requests och issues med, för en ägare eller ett repo. Bara det kontot används där, även om en token är sparad. Agenter, terminaler samt push och pull i Git påverkas inte.",
+  "5aa7c9b16c032d0f": "Alla repon använder standardkontot.",
+  "188d016a1c464760": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " är satt på servern, så den ersätter standardkontot tills den tas bort. Åsidosättningar behåller sitt eget konto."
+  ]
 }

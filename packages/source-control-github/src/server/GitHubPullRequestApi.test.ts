@@ -159,6 +159,8 @@ const mockApi = Layer.succeed(
     rest: (input) => mockedExecute({ kind: "rest", ...input }),
     credential: (host) => mockedCredential(host),
     appCredential: () => Effect.succeedNone,
+    withRepositoryAccount: (_input, effect) => effect,
+    credentialScope: () => Effect.succeed(""),
   }),
 );
 
@@ -237,6 +239,7 @@ const layer = it.layer(
           ),
         saved: () => Effect.succeedNone,
         fingerprint: (host, token) => Effect.succeed(`${host}:${token}`),
+        chosenAccount: () => Effect.succeedNone,
         invalidate: () => Effect.void,
       }),
     ),
@@ -718,6 +721,7 @@ it.effect(
             })),
           saved: () => Effect.succeedNone,
           fingerprint: (host, token) => Effect.succeed(`${host}:${token}`),
+          chosenAccount: () => Effect.succeedNone,
           invalidate: () => Effect.void,
         }),
       );

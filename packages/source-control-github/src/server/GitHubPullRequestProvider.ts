@@ -6,6 +6,7 @@ import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Hash from "effect/Hash";
 import * as Effect from "effect/Effect";
+import * as Result from "effect/Result";
 import type {
   PullRequestActor,
   PullRequestCapabilities,
@@ -16,6 +17,7 @@ import type {
 
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
+import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import {
   PullRequestProviderError,
   type PullRequestProviderFailure,
@@ -252,7 +254,7 @@ const SEARCH_COVERAGE_CAPACITY = 4096;
 const SEARCH_COVERAGE_CONCURRENCY = 4;
 
 /**
- * Whether GitHub search covers a repository. `cwd` only says where to ask, so equality ignores
+ * Whether GitHub search covers a repository for one viewer. `cwd` only says where to ask, so equality ignores
  * it and `lookup`, and every checkout of a repository shares one answer.
  */
 class SearchCoverage {
@@ -262,9 +264,10 @@ class SearchCoverage {
   constructor(
     host: string,
     repository: string,
+    viewer: string,
     lookup: Effect.Effect<boolean, GitHubPullRequestApi.GitHubPullRequestApiError>,
   ) {
-    this.key = `${host.toLowerCase()}\n${repository.trim().toLowerCase()}`;
+    this.key = `${host.toLowerCase()}\n${repository.trim().toLowerCase()}\n${viewer}`;
     this.lookup = lookup;
   }
 
@@ -278,6 +281,7 @@ class SearchCoverage {
 
 export const make = Effect.gen(function* () {
   const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+  const policy = yield* GitHubRequestPolicy.GitHubRequestPolicy;
 
   // GitHub does not index every repository for search: a renamed one answers for its old name
   // with silence rather than with an error. Where search has any pull request for a repository it
@@ -294,6 +298,7 @@ export const make = Effect.gen(function* () {
     new SearchCoverage(
       input.host,
       repository,
+      input.viewer,
       Effect.suspend(() =>
         cli.searchPullRequests({
           cwd: input.cwd,
@@ -435,23 +440,38 @@ export const make = Effect.gen(function* () {
     };
   });
 
-  const provider: PullRequestProviderApi = {
+  const asRepository = (input: {
+    readonly host: string;
+    readonly repository?: string | undefined;
+  }) => ({ host: input.host, repository: input.repository?.trim() || null });
+
+  const provider = {
     kind: SourceControlProviderKind.make("github"),
     capabilities: CAPABILITIES,
     unavailableRequirement: UNAVAILABLE_REQUIREMENT,
     readsPublicHostWithoutCheckout: true,
     batchesReads: true,
     mergeMessageRewrite: removeAgentCredits,
+    // Repositories read with one credential share a viewer and batched reads.
+    credentialScope: ({ host, repository }) => policy.credentialScope(host, repository),
     getRoutingIdentity: (input) =>
-      cli.getRoutingIdentity(input).pipe(Effect.mapError(fail("routeIdentity"))),
+      policy
+        .withRepositoryAccount(asRepository(input), cli.getRoutingIdentity(input))
+        .pipe(Effect.mapError(fail("routeIdentity"))),
     withVerifiedCredential: (input, use) =>
-      cli
-        .withVerifiedCredential(input, (identity) => use(identity).pipe(Effect.result))
+      policy
+        .withRepositoryAccount(
+          asRepository(input),
+          cli.withVerifiedCredential(input, (identity) => use(identity).pipe(Effect.result)),
+        )
         .pipe(Effect.mapError(fail("routeIdentity")), Effect.flatMap(Effect.fromResult)),
 
     getViewer: (input) =>
-      cli
-        .getViewerLogin({ cwd: input.cwd, host: input.host ?? "github.com" })
+      policy
+        .withRepositoryAccount(
+          asRepository({ host: input.host ?? "github.com", repository: input.repository }),
+          cli.getViewerLogin({ cwd: input.cwd, host: input.host ?? "github.com" }),
+        )
         .pipe(Effect.mapError(fail("getViewer"))),
 
     listChangeRequests: (input) =>
@@ -869,7 +889,116 @@ export const make = Effect.gen(function* () {
           resolved: input.resolved,
         })
         .pipe(Effect.mapError(fail("setThreadResolution"))),
-  };
+  } satisfies PullRequestProviderApi;
 
-  return provider;
+  // One batch is one request with one credential. Callers group by `credentialScope`; an account
+  // chosen since then must not read the repositories it was not chosen for.
+  const asOneAccount =
+    <I extends { readonly host: string }, A>(
+      operation: string,
+      call: (input: I) => Effect.Effect<A, PullRequestProviderError>,
+      repositoriesOf: (input: I) => ReadonlyArray<string>,
+    ) =>
+    (input: I) =>
+      Effect.gen(function* () {
+        const repositories = [...new Set(repositoriesOf(input))];
+        const scopes = yield* Effect.forEach(repositories, (repository) =>
+          policy.credentialScope(input.host, repository),
+        );
+        if (new Set(scopes).size > 1) {
+          return yield* new PullRequestProviderError({
+            provider: SourceControlProviderKind.make("github"),
+            operation,
+            reason: "failed",
+            detail: "These repositories are read as different accounts.",
+          });
+        }
+        return yield* policy.withRepositoryAccount(
+          asRepository({ host: input.host, repository: repositories[0] }),
+          Effect.gen(function* () {
+            const scoped = yield* GitHubRequestPolicy.GitHubCredentialRepository;
+            const fingerprint =
+              scoped === null ? "" : Result.getOrUndefined(scoped.credential)?.fingerprint;
+            if (repositories.length > 0 && fingerprint !== scopes[0]) {
+              return yield* new PullRequestProviderError({
+                provider: SourceControlProviderKind.make("github"),
+                operation,
+                reason: "failed",
+                detail: "The repository account could not be confirmed for this batch.",
+              });
+            }
+            return yield* call(input);
+          }),
+        );
+      });
+  const inRepository =
+    <I extends ProviderRepositoryRef, Args extends ReadonlyArray<unknown>, A, E>(
+      call: (input: I, ...args: Args) => Effect.Effect<A, E>,
+    ) =>
+    (input: I, ...args: Args) =>
+      policy.withRepositoryAccount(asRepository(input), call(input, ...args));
+
+  // Every key is required here, so a method added to `provider` fails to compile until it is
+  // wrapped instead of silently running as the host's account.
+  const scoped: { readonly [K in keyof typeof provider]: Required<PullRequestProviderApi>[K] } = {
+    kind: provider.kind,
+    capabilities: provider.capabilities,
+    unavailableRequirement: provider.unavailableRequirement,
+    readsPublicHostWithoutCheckout: provider.readsPublicHostWithoutCheckout,
+    batchesReads: provider.batchesReads,
+    mergeMessageRewrite: provider.mergeMessageRewrite,
+    forgetListedChangeRequests: provider.forgetListedChangeRequests,
+    credentialScope: provider.credentialScope,
+    // These choose the account themselves.
+    getRoutingIdentity: provider.getRoutingIdentity,
+    withVerifiedCredential: provider.withVerifiedCredential,
+    getViewer: provider.getViewer,
+    changeRequestEvents: provider.changeRequestEvents,
+    listChangeRequests: inRepository(provider.listChangeRequests),
+    listChangeRequestsAcross: asOneAccount(
+      "listChangeRequestsAcross",
+      provider.listChangeRequestsAcross,
+      (input) => input.repositories,
+    ),
+    listChangeRequestStats: asOneAccount(
+      "listChangeRequestStats",
+      provider.listChangeRequestStats,
+      (input) => input.changeRequests.map(({ repository }) => repository),
+    ),
+    admitsRead: inRepository(provider.admitsRead),
+    getChangeRequestSummary: inRepository(provider.getChangeRequestSummary),
+    getChangeRequestStack: inRepository(provider.getChangeRequestStack),
+    linkChangeRequestStack: inRepository(provider.linkChangeRequestStack),
+    getChangeRequestWatchFingerprint: inRepository(provider.getChangeRequestWatchFingerprint),
+    getChangeRequestPreview: inRepository(provider.getChangeRequestPreview),
+    getChangeRequestChecks: inRepository(provider.getChangeRequestChecks),
+    getChangeRequest: inRepository(provider.getChangeRequest),
+    getChangeRequestArtifacts: inRepository(provider.getChangeRequestArtifacts),
+    getChangeRequestActivity: inRepository(provider.getChangeRequestActivity),
+    getReviewThreadComments: inRepository(provider.getReviewThreadComments),
+    getViewerPermissions: inRepository(provider.getViewerPermissions),
+    getDiff: inRepository(provider.getDiff),
+    getDiffFileContents: inRepository(provider.getDiffFileContents),
+    getFilesViewed: inRepository(provider.getFilesViewed),
+    getFileStats: inRepository(provider.getFileStats),
+    setFilesViewed: inRepository(provider.setFilesViewed),
+    listReviewerCandidates: inRepository(provider.listReviewerCandidates),
+    setReviewerRequest: inRepository(provider.setReviewerRequest),
+    listLabelCandidates: inRepository(provider.listLabelCandidates),
+    listRepositoryLabels: inRepository(provider.listRepositoryLabels),
+    searchRepositoryAuthors: inRepository(provider.searchRepositoryAuthors),
+    searchRepositoryReferences: inRepository(provider.searchRepositoryReferences),
+    setLabels: inRepository(provider.setLabels),
+    runAction: inRepository(provider.runAction),
+    getCheckLogs: inRepository(provider.getCheckLogs),
+    rerunChecks: inRepository(provider.rerunChecks),
+    updateChangeRequest: inRepository(provider.updateChangeRequest),
+    comment: inRepository(provider.comment),
+    updateComment: inRepository(provider.updateComment),
+    submitReview: inRepository(provider.submitReview),
+    replyToThread: inRepository(provider.replyToThread),
+    setReaction: inRepository(provider.setReaction),
+    setThreadResolution: inRepository(provider.setThreadResolution),
+  };
+  return scoped;
 });
