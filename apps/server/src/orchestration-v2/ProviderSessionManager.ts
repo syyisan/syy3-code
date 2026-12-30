@@ -4,6 +4,7 @@ import { canTurnOffAgentMcpServer, mcpFailureKey } from "@t3tools/shared/agentTo
 import { mcpVariablesUnsetMessage } from "@t3tools/shared/mcpServersLeftOut";
 import { backgroundWorkStoppedMessage } from "@t3tools/shared/backgroundWorkStopped";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { isNetworkPath } from "@t3tools/shared/path";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -60,6 +61,7 @@ import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { isUnreachableFolder } from "../workspace/WorkspacePaths.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import type {
   McpProviderSessionConfig,
@@ -4670,7 +4672,14 @@ export const layerWithOptions = (
               if (cwd !== null) {
                 const workspaceIsDirectory = yield* fileSystem.stat(cwd).pipe(
                   Effect.map((stat) => stat.type === "Directory"),
-                  Effect.catch((error) => Effect.succeed(error.reason._tag !== "NotFound")),
+                  // "Check again" skips probing UNC paths, so their transient errors still go to the provider.
+                  Effect.catch((error) =>
+                    Effect.succeed(
+                      isNetworkPath(cwd)
+                        ? error.reason._tag !== "NotFound"
+                        : !isUnreachableFolder(error),
+                    ),
+                  ),
                 );
                 if (!workspaceIsDirectory) {
                   return yield* new ProviderWorkspaceMissingError({

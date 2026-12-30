@@ -107,6 +107,20 @@ describe("DesktopPreReadyPlatform", () => {
     readlinkSyncMock.mockReset();
   });
 
+  it.effect("keeps Chromium from adjusting the system microphone on Windows", () =>
+    Effect.gen(function* () {
+      hasSwitchMock.mockImplementation((name) => name === "disable-features");
+      getSwitchValueMock.mockReturnValue("Vulkan");
+
+      yield* DesktopPreReadyPlatform.make;
+
+      assert.deepEqual(appendSwitchMock.mock.calls, [
+        ["disable-features", "Vulkan,WebRtcAllowInputVolumeAdjustment"],
+      ]);
+      assert.equal(execFileSyncMock.mock.calls.length, 0);
+    }).pipe(Effect.provideService(HostProcess.Platform, "win32")),
+  );
+
   it.effect("lifts the GPU crash limit only once Chromium has no fallback left", () =>
     Effect.gen(function* () {
       yield* DesktopPreReadyPlatform.make;
@@ -121,7 +135,10 @@ describe("DesktopPreReadyPlatform", () => {
       yield* crash("Utility");
       assert.equal(getGpuInfoMock.mock.calls.length, 0);
       yield* crash("GPU");
-      assert.equal(appendSwitchMock.mock.calls.length, 0);
+      assert.deepEqual(appendSwitchMock.mock.calls, [
+        ["disable-features", "WebRtcAllowInputVolumeAdjustment"],
+      ]);
+      appendSwitchMock.mockClear();
 
       getGpuInfoMock.mockRejectedValue(new Error("GPU access not allowed"));
       yield* crash("GPU");
@@ -214,11 +231,12 @@ describe("DesktopPreReadyPlatform", () => {
         yield* Layer.build(
           DesktopPreReadyPlatform.layer.pipe(
             Layer.provide(Layer.succeed(HostProcess.Platform, "linux")),
+            Layer.provide(Layer.succeed(HostProcess.HomeDirectory, "/home/alice")),
             Layer.provide(
               DesktopConfig.layerTest({
                 XDG_DATA_HOME: "/xdg",
                 APPIMAGE: "/Applications/current.AppImage",
-                T3CODE_HOME: " /home/alice/.t3-desktop ",
+                T3CODE_HOME: " ~/.t3-desktop ",
               }),
             ),
           ),
@@ -388,7 +406,9 @@ describe("DesktopPreReadyPlatform", () => {
         });
         assert.deepEqual(events, ["pre-ready", "clerk"]);
         assert.equal(registerSchemesMock.mock.calls.length, 1);
-        assert.equal(appendSwitchMock.mock.calls.length, 0);
+        assert.deepEqual(appendSwitchMock.mock.calls, [
+          ["disable-features", "WebRtcAllowInputVolumeAdjustment"],
+        ]);
         assert.equal(setDesktopNameMock.mock.calls.length, 0);
       }),
   );

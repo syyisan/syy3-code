@@ -45,6 +45,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
@@ -973,6 +974,7 @@ function layerTest(input: {
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
   readonly commandOutputLayer?: Layer.Layer<CommandOutputHub.CommandOutputHub>;
   readonly toolCallSweepGate?: ToolCallSweepGate;
+  readonly fileSystemLayer?: Layer.Layer<FileSystem.FileSystem>;
   readonly releaseReadGate?: ReleaseReadGate;
 }) {
   const layerConfiguredEventSink =
@@ -1110,6 +1112,7 @@ function layerTest(input: {
           ...(input.toolCallSweepGate === undefined
             ? []
             : [layerGatedToolCallSweepProjectionStore(input.toolCallSweepGate)]),
+          ...(input.fileSystemLayer === undefined ? [] : [input.fileSystemLayer]),
           ...(input.releaseReadGate === undefined
             ? []
             : [layerGatedReleaseReadProjectionStore(input.releaseReadGate)]),
@@ -10349,7 +10352,7 @@ it.effect.each([
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.effect.each(["missing", "file"] as const)(
+it.effect.each(["missing", "file", "disconnected"] as const)(
   "rejects a %s workspace before opening a provider session",
   (workspaceState) =>
     Effect.gen(function* () {
@@ -10357,6 +10360,19 @@ it.effect.each(["missing", "file"] as const)(
       const root = yield* fileSystem.makeTempDirectoryScoped();
       const cwd = `${root}/workspace`;
       if (workspaceState === "file") yield* fileSystem.writeFileString(cwd, "not a directory");
+      const fileSystemLayer = Layer.succeed(FileSystem.FileSystem, {
+        ...fileSystem,
+        stat: (target) =>
+          workspaceState === "disconnected" && target === cwd
+            ? Effect.fail(
+                PlatformError.systemError({
+                  _tag: "Unknown",
+                  module: "FileSystem",
+                  method: "stat",
+                }),
+              )
+            : fileSystem.stat(target),
+      });
       const state = yield* Ref.make(emptyState);
       yield* Effect.gen(function* () {
         const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -10393,7 +10409,7 @@ it.effect.each(["missing", "file"] as const)(
           (yield* projectionStore.getThreadProjection(threadId)).providerSessions,
           [],
         );
-      }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
+      }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000, fileSystemLayer })));
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 

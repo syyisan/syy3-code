@@ -1,10 +1,13 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it, describe, expect } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as T3ProjectFileLoader from "./T3ProjectFileLoader.ts";
 
@@ -28,6 +31,44 @@ const writeProjectFile = Effect.fn("writeProjectFile")(function* (cwd: string, c
 
 it.layer(layerTest)("T3ProjectFileLoader", (it) => {
   describe("load", () => {
+    it.effect("times out a blocked read and holds the slot until the read returns", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<string>();
+        const finished = yield* Deferred.make<void>();
+        let reads = 0;
+        const loader = yield* T3ProjectFileLoader.make.pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            readFileString: () =>
+              Effect.sync(() => {
+                reads++;
+              }).pipe(
+                Effect.andThen(Deferred.succeed(started, undefined)),
+                Effect.andThen(Deferred.await(release)),
+                Effect.ensuring(Deferred.succeed(finished, undefined)),
+              ),
+          }),
+        );
+        const load = loader.load("/project", () => Effect.succeed(false));
+        yield* Effect.addFinalizer(() => Deferred.succeed(release, "{}"));
+        const first = yield* Effect.forkScoped(Effect.result(load));
+        yield* Deferred.await(started);
+        yield* TestClock.adjust("10 seconds");
+        expect(first.pollUnsafe()).toBeDefined();
+        expect(yield* Fiber.join(first)).toMatchObject({
+          _tag: "Failure",
+          failure: { _tag: "T3ProjectFileLoadError", operation: "read" },
+        });
+        expect(yield* Effect.result(load)).toMatchObject({ _tag: "Failure" });
+        expect(reads).toBe(1);
+        yield* Deferred.succeed(release, "{}");
+        yield* Deferred.await(finished);
+        expect(Option.isSome(yield* load)).toBe(true);
+      }),
+    );
+
     it.effect("returns none for malformed JSON without failing", () =>
       Effect.gen(function* () {
         const loader = yield* T3ProjectFileLoader.T3ProjectFileLoader;

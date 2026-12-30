@@ -14870,6 +14870,78 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    it.effect("reviews and commits ordinary files beside a Windows NUL file", () =>
+      Effect.gen(function* () {
+        const root = yield* makeTmpDir();
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        yield* initRepoWithCommit(root);
+        yield* writeTextFile(root, "packages/lib/removed.ts", "tracked\n");
+        yield* git(root, ["add", "."]);
+        yield* git(root, ["commit", "-m", "Add a file that will be deleted"]);
+        yield* writeTextFile(root, ".git/info/exclude", "removed.ts\n");
+        yield* fs.remove(path.join(root, "packages/lib/removed.ts"));
+        yield* writeTextFile(root, "README.md", "changed\n");
+        yield* writeTextFile(root, "packages/app/a.ts", "a\n");
+        yield* writeTextFile(root, "packages/lib/b.ts", "b\n");
+
+        for (const relative of ["NUL", "packages/lib/nul"]) {
+          const file = path.toNamespacedPath(path.join(root, relative));
+          yield* Effect.acquireRelease(fs.writeFileString(file, "stray"), () =>
+            fs.remove(file).pipe(Effect.orDie),
+          );
+        }
+        const cwd = path.join(root, "packages", "app");
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        let rejectNextAdd = false;
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make((command) =>
+              Effect.suspend(() => {
+                if (
+                  rejectNextAdd &&
+                  ChildProcess.isStandardCommand(command) &&
+                  command.args.includes("add") &&
+                  command.args.includes("-A")
+                ) {
+                  rejectNextAdd = false;
+                  return Effect.succeed(
+                    makeFailedHandle("error: unable to index file 'packages/lib/nul'"),
+                  );
+                }
+                return delegate.spawn(command);
+              }),
+            ),
+          ),
+          Effect.provide(layerServerConfig),
+        );
+
+        const preview = yield* driver.getReviewDiffPreview({ cwd, sourceKind: "working-tree" });
+        assert.isFalse(preview.sources[0]?.truncated);
+        assert.deepEqual(
+          preview.sources[0]?.files?.map((file) => file.path),
+          ["README.md", "packages/app/a.ts", "packages/lib/b.ts", "packages/lib/removed.ts"],
+        );
+
+        const committed = git(root, ["show", "--pretty=", "--name-only", "HEAD"]);
+        rejectNextAdd = true;
+        yield* driver.commit(cwd, "Add packages", "", {
+          stage: { filePaths: ["packages/app/", "packages/lib/", "NUL"] },
+        });
+        assert.equal(
+          yield* committed,
+          "packages/app/a.ts\npackages/lib/b.ts\npackages/lib/removed.ts",
+        );
+
+        rejectNextAdd = true;
+        yield* driver.commit(cwd, "Add the rest", "", { stage: {} });
+        assert.equal(yield* committed, "README.md");
+        assert.equal(yield* git(root, ["status", "--porcelain"]), "?? NUL\n?? packages/lib/nul");
+      }),
+    );
+
     it.effect.each(["root", "aliased-nested"] as const)(
       "prepares selected files without staging and commits only those files from %s",
       (location) =>
