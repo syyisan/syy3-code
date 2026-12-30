@@ -1,6 +1,7 @@
 import { type Canvas2D, createCanvas } from "~/lib/imageCanvas";
 import { encodeCanvas } from "~/lib/imageCompression";
 import { textDirection } from "~/textDirection";
+import { readPixelRatio } from "~/lib/pixelRatio";
 
 /*
  * Paints a rendered table onto a canvas from the layout the browser has already computed: one
@@ -294,7 +295,7 @@ export async function renderTablePng(table: HTMLTableElement): Promise<Blob> {
   const width = bounds.width + MARGIN * 2;
   const height = bounds.height + MARGIN * 2;
   const scale = Math.min(
-    Math.max(window.devicePixelRatio || 1, 1),
+    Math.max(readPixelRatio(table.ownerDocument.defaultView ?? window), 1),
     MAX_SCALE,
     MAX_CANVAS_SIDE / width,
     MAX_CANVAS_SIDE / height,
