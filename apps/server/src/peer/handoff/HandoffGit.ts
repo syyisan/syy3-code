@@ -19,6 +19,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { EXCLUDE_NUL_FILES, isNulFileFailure } from "../../vcs/gitNulFiles.ts";
 import { branchNameFromHeadRef } from "../../vcs/gitRefs.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import {
@@ -505,6 +506,7 @@ const make = Effect.gen(function* () {
       readonly onStdoutChunk?: (chunk: Uint8Array) => void;
       readonly timeoutMs?: number;
       readonly outputMode?: "error" | "truncate";
+      readonly classifyFailure?: VcsProcess.VcsProcessInput["classifyFailure"];
     } = {},
   ) =>
     processes
@@ -518,6 +520,9 @@ const make = Effect.gen(function* () {
         ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
         ...(options.onStdoutChunk === undefined ? {} : { onStdoutChunk: options.onStdoutChunk }),
         ...(options.outputMode === undefined ? {} : { outputMode: options.outputMode }),
+        ...(options.classifyFailure === undefined
+          ? {}
+          : { classifyFailure: options.classifyFailure }),
         ...(options.allowNonZeroExit === undefined
           ? {}
           : { allowNonZeroExit: options.allowNonZeroExit }),
@@ -1657,7 +1662,20 @@ const make = Effect.gen(function* () {
         yield* seedLeftOut;
       }
       // `:/` is the whole working tree, wherever in it the thread's checkout sits.
-      yield* git(topLevel, [...NO_HOOKS_ARGS, "add", "--all", ...addSparse, "--", ":/"], { env });
+      const addAll = [...NO_HOOKS_ARGS, "add", "--all", ...addSparse, "--", ":/"];
+      let nulFile = false;
+      yield* git(topLevel, addAll, {
+        env,
+        classifyFailure: (stderr) => {
+          nulFile = isNulFileFailure(stderr, hostPlatform);
+          return null;
+        },
+      }).pipe(
+        Effect.catchIf(
+          () => nulFile,
+          () => git(topLevel, [...addAll, EXCLUDE_NUL_FILES], { env }),
+        ),
+      );
       // `add --all` skips ignored paths that HEAD lacks, even when the user force-added them.
       // A directory now at a force-added path would pull in every ignored file beneath it.
       // A link is carried as itself, so it is not followed.

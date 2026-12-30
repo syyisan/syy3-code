@@ -6,6 +6,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { VcsProcessExitError } from "@t3tools/contracts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -235,6 +236,62 @@ const makeHttpSubmodule = (
   });
 
 it.layer(layer)("handing a thread's git work to another checkout", (it) => {
+  it.effect("moves a thread from a subdirectory when Git for Windows cannot open NUL", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const processes = yield* VcsProcess.VcsProcess;
+      const { laptop, outDir } = yield* repos;
+      const nested = path.join(laptop, "packages");
+      yield* fs.makeDirectory(nested);
+      yield* fs.writeFileString(path.join(nested, "lib.ts"), "export {};\n");
+      const nul = path.join(laptop, "NUL");
+      const devicePath =
+        HostProcess.Platform.defaultValue() === "win32" ? path.toNamespacedPath(nul) : nul;
+      yield* Effect.acquireRelease(fs.writeFileString(devicePath, "stray"), () =>
+        fs.remove(devicePath).pipe(Effect.orDie),
+      );
+      const handoff = yield* HandoffGit.HandoffGit.pipe(
+        Effect.provide(
+          Layer.fresh(HandoffGit.layer).pipe(
+            Layer.provide(Layer.succeed(HostProcess.Platform, "win32")),
+            Layer.provide(
+              Layer.succeed(VcsProcess.VcsProcess, {
+                ...processes,
+                run: (input) => {
+                  if (
+                    !input.args.includes("--all") ||
+                    !input.args.includes("add") ||
+                    input.args.some((arg) => arg.startsWith(":(exclude,"))
+                  ) {
+                    return processes.run(input);
+                  }
+                  const stderr = "error: unable to index file 'NUL'";
+                  input.classifyFailure?.(stderr);
+                  return Effect.fail(
+                    VcsProcessExitError.fromProcessExit(
+                      { operation: input.operation, command: input.command, cwd: input.cwd },
+                      { exitCode: 128, stderr, stderrTruncated: false },
+                      "command-failed",
+                    ),
+                  );
+                },
+              }),
+            ),
+          ),
+        ),
+      );
+
+      const packed = yield* handoff.pack({ cwd: nested, handoffId: "stray", outDir });
+
+      assert.deepEqual(
+        (yield* sh(laptop, ["ls-tree", "-r", "--name-only", packed.snapshot])).split("\n"),
+        ["app.ts", "old.ts", "packages/lib.ts"],
+      );
+      assert.equal(yield* fs.readFileString(devicePath), "stray");
+    }),
+  );
+
   it.effect("moves a sparse checkout containing orphaned gitlinks without .gitmodules", () =>
     Effect.scoped(
       Effect.gen(function* () {
