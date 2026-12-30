@@ -788,7 +788,11 @@ it("a waiting send follows Auto balance to another machine, but not a project sw
 });
 
 it("sends a first worktree message once with the default ref after the branch list arrives", async () => {
-  using _environment = installFakeEnvironment([]);
+  // Its own project, since the branch list of the shared one may already be cached.
+  const projectId = ProjectId.make("project-first-worktree");
+  using _environment = installFakeEnvironment([], {
+    extraProjects: [{ id: projectId, title: "first-worktree" }],
+  });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -796,7 +800,7 @@ it("sends a first worktree message once with the default ref after the branch li
   const draftId = DraftId.make("draft-first-worktree-send");
   useComposerDraftStore
     .getState()
-    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, projectId), draftId, {
       envMode: "worktree",
       environmentSelection: "manual",
     });
