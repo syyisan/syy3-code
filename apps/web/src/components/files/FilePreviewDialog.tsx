@@ -178,7 +178,8 @@ export function FilePreviewDialogHost(props: {
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
-    if (open) setOpener(readOpener(doc));
+    // An updater, so the compiler cannot reuse the first opener (see useNowAfter).
+    if (open) setOpener(() => readOpener(doc));
   }
   const openPanelFile = (relativePath: string, line?: number) => {
     useRightPanelStore.getState().openFile(threadRef, relativePath, line);
