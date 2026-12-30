@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import { dual } from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
@@ -270,7 +271,9 @@ export const batchKey = (context: Context.Context<GitHubGraphQlTarget>) => {
     Context.getOrElse(context, GitHubRequestPolicy.PinnedGitHubCredential, () => null)
       ?.credentialFingerprint ?? null,
     // A repository whose credential could not be chosen batches alone, never under another's.
-    scoped === null ? null : (scoped.held?.fingerprint ?? `unchosen:${scoped.repository}`),
+    scoped === null
+      ? null
+      : (Result.getOrUndefined(scoped.credential)?.fingerprint ?? `unchosen:${scoped.repository}`),
     Context.getOrElse(context, SourceControlRateLimit.CredentialScope, () => ""),
   ]);
 };

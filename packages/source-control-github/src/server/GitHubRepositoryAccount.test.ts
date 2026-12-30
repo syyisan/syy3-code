@@ -44,6 +44,7 @@ function harness(
     readonly savedToken?: string;
     readonly appToken?: string;
     readonly settingsUnreadable?: boolean;
+    readonly clearRulesAfterFirstRead?: boolean;
     readonly status?: number;
     readonly answer?: (authorization: string | undefined) => unknown;
   } = {},
@@ -98,24 +99,32 @@ function harness(
         }),
     },
   });
-  const settings = options.settingsUnreadable
-    ? Layer.effect(
-        SourceControlHost.SourceControlHost,
-        Effect.map(SourceControlHost.SourceControlHost, (real) => ({
-          ...real,
-          settings: {
-            ...real.settings,
-            get: Effect.fail(
-              new ServerSettingsError({
-                settingsPath: "settings.json",
-                operation: "read-file",
-                cause: "unreadable",
-              }),
-            ),
-          },
-        })),
-      ).pipe(Layer.provide(host))
-    : host;
+  let settingsReads = 0;
+  const settings =
+    options.settingsUnreadable || options.clearRulesAfterFirstRead
+      ? Layer.effect(
+          SourceControlHost.SourceControlHost,
+          Effect.map(SourceControlHost.SourceControlHost, (real) => ({
+            ...real,
+            settings: {
+              ...real.settings,
+              get: options.settingsUnreadable
+                ? Effect.fail(
+                    new ServerSettingsError({
+                      settingsPath: "settings.json",
+                      operation: "read-file",
+                      cause: "unreadable",
+                    }),
+                  )
+                : Effect.suspend(() =>
+                    settingsReads++ === 0
+                      ? real.settings.get
+                      : Effect.succeed(DEFAULT_SERVER_SETTINGS),
+                  ),
+            },
+          })),
+        ).pipe(Layer.provide(host))
+      : host;
   const layer = GitHubPullRequestApi.layer.pipe(
     Layer.provideMerge(GitHubAppAccess.layer),
     Layer.provideMerge(GitHubRest.layer),
@@ -203,6 +212,15 @@ describe("an account chosen for a repository", () => {
       }).pipe(Effect.provide(layer));
     },
   );
+
+  it.effect("uses one account choice throughout a repository read", () => {
+    const { layer, sent } = harness({ hosts: RULES, clearRulesAfterFirstRead: true });
+    return Effect.gen(function* () {
+      yield* readAs("github.com", "acme/web");
+      yield* readAs("github.com", "acme/web");
+      expect(sent.map(({ token }) => token)).toEqual(["secret-work", ACTIVE]);
+    }).pipe(Effect.provide(layer));
+  });
 
   it.effect("asks GitHub nothing when the chosen account is signed out", () => {
     vi.stubEnv("GH_TOKEN", "secret-env");

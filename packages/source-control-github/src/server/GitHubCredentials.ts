@@ -147,6 +147,7 @@ export class GitHubCredentials extends Context.Service<
     readonly get: (
       host: string,
       repository?: string | null,
+      account?: string,
     ) => Effect.Effect<GitHubCredential, GitHubCredentialUnavailableError>;
     /** The token saved in Settings for `host`, which outranks every other source. */
     readonly saved: (
@@ -370,9 +371,14 @@ export const make = Effect.gen(function* () {
   });
 
   return GitHubCredentials.of({
-    get: Effect.fn("GitHubCredentials.get")(function* (rawHost, repository) {
+    get: Effect.fn("GitHubCredentials.get")(function* (rawHost, repository, account) {
       const host = normalizeHost(rawHost);
-      const chosen = repository ? yield* chosenAccount(host, repository) : Option.none<string>();
+      const chosen =
+        account !== undefined
+          ? Option.some(account)
+          : repository
+            ? yield* chosenAccount(host, repository)
+            : Option.none<string>();
       if (Option.isSome(chosen)) {
         if (!isGitHubHost(host)) return yield* new GitHubNotSignedInError({ host });
         if ((yield* hostChoice(host))?.enabled === false) {

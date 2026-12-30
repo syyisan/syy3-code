@@ -35,13 +35,15 @@ export const PinnedGitHubCredential = Context.Reference<{
 
 /**
  * The repository the requests inside are about, set by `withRepositoryAccount` only for one with
- * an account of its own. `held` is absent when that account could not be read, which every
- * request inside then reports.
+ * an account of its own. The result includes any credential failure for requests in that scope.
  */
 export const GitHubCredentialRepository = Context.Reference<{
   readonly host: string;
   readonly repository: string;
-  readonly held: GitHubHeldCredential | undefined;
+  readonly credential: Result.Result<
+    GitHubHeldCredential,
+    GitHubCredentials.GitHubCredentialUnavailableError
+  >;
 } | null>("@t3tools/source-control-github/server/GitHubRequestPolicy/GitHubCredentialRepository", {
   defaultValue: () => null,
 });
@@ -318,8 +320,8 @@ export const make = Effect.gen(function* () {
   const limits = yield* SourceControlRateLimit.SourceControlRateLimit;
   const slots = yield* Semaphore.make(CONCURRENCY);
 
-  const personalCredential = (host: string, repository?: string) =>
-    credentials.get(host, repository).pipe(
+  const personalCredential = (host: string, repository?: string, account?: string) =>
+    credentials.get(host, repository, account).pipe(
       Effect.map((held): ChosenCredential => ({
         token: held.token,
         fingerprint: held.fingerprint,
@@ -358,13 +360,18 @@ export const make = Effect.gen(function* () {
       } satisfies ChosenCredential;
     }
     const outer = yield* GitHubCredentialRepository;
-    const scoped = explicitRepository == null && outer?.host === host ? outer : null;
-    if (scoped?.held !== undefined) {
-      return { ...scoped.held, fromApp: false } satisfies ChosenCredential;
+    if (
+      outer?.host === host &&
+      (explicitRepository == null ||
+        explicitRepository.toLowerCase() === outer.repository.toLowerCase())
+    ) {
+      const held = yield* Effect.fromResult(outer.credential);
+      return { ...held, fromApp: false } satisfies ChosenCredential;
     }
-    const repository = explicitRepository ?? scoped?.repository;
-    if (repository && Option.isSome(yield* credentials.chosenAccount(host, repository))) {
-      return yield* personalCredential(host, repository);
+    if (explicitRepository) {
+      const account = yield* credentials.chosenAccount(host, explicitRepository);
+      if (Option.isSome(account))
+        return yield* personalCredential(host, explicitRepository, account.value);
     }
     const saved = yield* credentials.saved(host);
     if (Option.isSome(saved)) {
@@ -399,9 +406,9 @@ export const make = Effect.gen(function* () {
       Effect.flatMap(
         Option.match({
           onNone: () => Effect.succeed(""),
-          onSome: () =>
+          onSome: (account) =>
             credentials
-              .get(normalizeHost(host), repository)
+              .get(normalizeHost(host), repository, account)
               .pipe(Effect.map((held) => held.fingerprint)),
         }),
       ),
@@ -424,12 +431,11 @@ export const make = Effect.gen(function* () {
           ? yield* effect
           : yield* effect.pipe(Effect.provideService(GitHubCredentialRepository, null));
       }
-      const held = yield* choose(host, false, repository).pipe(
-        Effect.map(({ fromApp: _, ...credential }): GitHubHeldCredential => credential),
-        Effect.orElseSucceed(() => undefined),
-      );
+      const credential = Result.isFailure(chosen)
+        ? Result.fail(chosen.failure)
+        : yield* Effect.result(personalCredential(host, repository, chosen.success.value));
       return yield* effect.pipe(
-        Effect.provideService(GitHubCredentialRepository, { host, repository, held }),
+        Effect.provideService(GitHubCredentialRepository, { host, repository, credential }),
       );
     });
 
