@@ -201,6 +201,9 @@ const callTool = (name: string, args: Record<string, unknown>) =>
 
 const callSnapshot = (args: Record<string, unknown>) => callTool("preview_snapshot", args);
 
+const screenshotFallback =
+  "If the device is still open, try once with the agent-device command device_open returned: screenshot <path> (after open <app>), then read the file. If that fails too, report both failures and stop.";
+
 it.effect.each([
   { input: {}, open: false, message: "No device is open in this thread. Call device_open first." },
   {
@@ -211,15 +214,13 @@ it.effect.each([
   {
     input: {},
     open: true,
-    message:
-      "Device screenshot failed: Could not communicate with device support. Try refreshing devices.",
+    message: `Device screenshot failed: Could not communicate with device support. Try refreshing devices. ${screenshotFallback}`,
   },
   {
     input: {},
     open: true,
     rejected: true,
-    message:
-      "Device screenshot failed: The device hub could not complete the request. Call device_list to check the device state, and device_open if it needs to be reopened.",
+    message: `Device screenshot failed: The device hub could not complete the request. Call device_list to check the device state, and device_open if it needs to be reopened. ${screenshotFallback}`,
   },
 ])(
   "preserves actionable screenshot failure text: $message",

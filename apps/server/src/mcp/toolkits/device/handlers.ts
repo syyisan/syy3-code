@@ -58,10 +58,9 @@ export function agentDeviceQuickStart(
   const platformNotes =
     host?.kind === "simlock"
       ? [
-          // An enrolled phone is not wiped and keeps its apps, so this would be wrong for one.
           device.physical
-            ? ""
-            : `This device is leased from a Simlock pool (alpha in ${APP_NAME}). The lease returns it to the pool, wiped, when it ends, so call device_close with shutdown: true when you are done. It starts with no apps installed.`,
+            ? "This is a real device leased from a Simlock pool. It is not wiped when the lease ends: Simlock removes apps that were not on it when it was enrolled (on an iPhone, not App Store or TestFlight apps) and leaves all other data, including keychain items, so call device_close with shutdown: true when you are done."
+            : "This device is leased from a Simlock pool. The lease returns it to the pool, wiped, when it ends, so call device_close with shutdown: true when you are done. It starts with no apps installed.",
           host.installDirectory
             ? `agent-device accepts install for this lease only when run from ${host.installDirectory}.`
             : "",
@@ -110,8 +109,7 @@ const requireDeviceAccess = McpInvocationContext.requireThreadMcpCapability("dev
     () =>
       // oxlint-disable-next-line t3code/require-error-cause -- tool failure is encoded to the agent; this instruction replaces the capability denial
       new DeviceToolUnavailableError({
-        reason:
-          "Agent device access is turned off for this environment. Ask the user to turn on the Device hub and Agent device access in Settings > Integrations > Devices; it applies when the agent session next starts, such as in a new thread.",
+        reason: `Agent device access is turned off for this environment. Ask the user to turn on the Device hub and Agent device access in Settings > Integrations > Devices in the ${APP_NAME} desktop or web app. It applies when the agent session next starts, such as in a new thread.`,
       }),
   ),
 );
@@ -260,36 +258,44 @@ const pickDevice = Effect.fn("handlers.pickDevice")(function* (
  * agent-device refuses a device another session holds, and a thread keeps its session after its
  * run ends. Releases the claims of threads that are no longer running.
  */
-const releaseIdleClaims = Effect.fn("handlers.releaseIdleClaims")(function* (opened: {
+const settleClaims = Effect.fn("handlers.settleClaims")(function* (opened: {
   readonly threadId: ThreadId;
   readonly hostId: DeviceHostId;
   readonly deviceId: DeviceId;
 }) {
   const devices = yield* DeviceService.DeviceService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const holders: Array<string> = [];
   for (const claim of yield* devices.agentClaims(opened)) {
-    // Read once the device lifecycle lock is held, so a holder that resumed while the release
-    // queued for the lock keeps its session. An unreadable thread is treated as running.
+    let holder: string | undefined;
+    // Check the run under the lifecycle lock. An unreadable thread keeps its claim.
     const idle = threads.getThreadShell(claim.threadId).pipe(
-      Effect.map(
-        (thread) =>
+      Effect.map((thread) => {
+        holder = thread ? `'${graphemePrefix(thread.title, 64)}' (${thread.id})` : claim.threadId;
+        return (
           !thread ||
-          // Work the thread resumes after keeps the device; a dev server left running does not.
           (thread.activeRunId === null &&
-            // activeRunId leaves out a run waiting for the user.
             (thread.activityRunStatus ?? null) === null &&
-            !backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])),
-      ),
-      Effect.orElseSucceed(() => false),
+            !backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []))
+        );
+      }),
+      Effect.orElseSucceed(() => {
+        holder = claim.threadId;
+        return false;
+      }),
     );
-    yield* devices
+    const released = yield* devices
       .releaseIdleClaim(claim, idle)
       .pipe(
         Effect.catch((cause) =>
-          Effect.logWarning("Could not release an idle thread's device claim", { cause }),
+          Effect.logWarning("Could not release an idle thread's device claim", { cause }).pipe(
+            Effect.as(false),
+          ),
         ),
       );
+    if (!released && holder) holders.push(holder);
   }
+  return holders;
 });
 
 const toolError = (error: DeviceError | DeviceToolUnavailableError) => error;
@@ -384,7 +390,7 @@ const handlers = {
         hostId: session.hostId,
         deviceId: session.deviceId,
       };
-      yield* releaseIdleClaims(opened);
+      const holders = yield* settleClaims(opened);
       const agent = yield* devices.agentTarget(opened);
       const hostKind = after.hosts.find((host) => host.id === device.hostId)?.kind;
       const targetArgs = [
@@ -404,20 +410,29 @@ const handlers = {
       return {
         device,
         agentDevice: { command, targetArgs, session: agent.session },
-        quickStart: agentDeviceQuickStart(
-          device,
-          [],
-          command,
-          hostKind === "simlock"
-            ? {
-                kind: "simlock",
-                ...(agent.installDirectory ? { installDirectory: agent.installDirectory } : {}),
-              }
-            : hostKind === "eas"
-              ? { kind: "eas" }
-              : undefined,
-          yield* HostProcess.Platform,
-        ),
+        quickStart: [
+          ...(holders.length > 0
+            ? [
+                holders.length === 1
+                  ? `Thread ${holders[0]} also has this device open and may be driving it. If a command fails with DEVICE_IN_USE, pick another authorized device from device_list or report that the requested device is busy. Do not reuse or close the other session.`
+                  : `Threads ${holders.join(", ")} also have this device open and may be driving it. If a command fails with DEVICE_IN_USE, pick another authorized device from device_list or report that the requested device is busy. Do not reuse or close the other sessions.`,
+              ]
+            : []),
+          agentDeviceQuickStart(
+            device,
+            [],
+            command,
+            hostKind === "simlock"
+              ? {
+                  kind: "simlock",
+                  ...(agent.installDirectory ? { installDirectory: agent.installDirectory } : {}),
+                }
+              : hostKind === "eas"
+                ? { kind: "eas" }
+                : undefined,
+            yield* HostProcess.Platform,
+          ),
+        ].join("\n"),
       };
     }).pipe(Effect.mapError(toolError)),
   ),

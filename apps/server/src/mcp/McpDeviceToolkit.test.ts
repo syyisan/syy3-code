@@ -241,7 +241,7 @@ it.effect("registers the device tools and returns the screenshot as image conten
       expect(denied.content).toEqual([
         {
           type: "text",
-          text: "Agent device access is turned off for this environment. Ask the user to turn on the Device hub and Agent device access in Settings > Integrations > Devices; it applies when the agent session next starts, such as in a new thread.",
+          text: "Agent device access is turned off for this environment. Ask the user to turn on the Device hub and Agent device access in Settings > Integrations > Devices in the syy3code desktop or web app. It applies when the agent session next starts, such as in a new thread.",
         },
       ]);
     }),
@@ -364,7 +364,8 @@ describe("Simlock quick start", () => {
 
   it("does not tell the agent that an enrolled phone is returned wiped", () => {
     expect(quickStart(false)).toContain("returns it to the pool, wiped");
-    expect(quickStart(true)).not.toContain("wiped");
+    expect(quickStart(true)).toContain("It is not wiped");
+    expect(quickStart(true)).toContain("leaves all other data, including keychain items");
     expect(quickStart(true)).toContain("only when run from /pool");
   });
 });
@@ -594,6 +595,14 @@ describe("device targeting across hosts", () => {
             const result = yield* call("device_open", { deviceId: "MAC-UDID" });
             expect(result.isError).toBe(false);
             expect(released).toEqual([idle, gone]);
+            const { quickStart } = result.structuredContent as { quickStart: string };
+            const notice = quickStart.split("\n")[0];
+            expect(notice).toContain("may be driving it");
+            expect(notice).toContain(running);
+            expect(notice).toContain(waking);
+            expect(notice).toContain(asking);
+            expect(notice).not.toContain(idle);
+            expect(notice).not.toContain(gone);
           }),
         {
           agentClaims: (opened) =>
@@ -880,6 +889,26 @@ describe("device targeting across hosts", () => {
         }),
       { locateSession: () => Effect.fail(onTwoHosts) },
     ),
+  );
+
+  it.effect.each(["request_failed", "hub_rejected"] as const)(
+    "points a %s screenshot at the bound agent-device command",
+    (reason) =>
+      run(
+        [session("mac-mini", "MAC-UDID", "ios")],
+        ({ call }) =>
+          Effect.gen(function* () {
+            const result = yield* call("device_screenshot", { deviceId: "MAC-UDID" });
+            expect(result.isError).toBe(true);
+            expect(text(result)).toMatch(/agent-device.*screenshot/);
+          }),
+        {
+          screenshot: () =>
+            Effect.fail(
+              new DeviceOperationError({ operation: "screenshot", reason, cause: "hub failure" }),
+            ),
+        },
+      ),
   );
 
   it.effect("closes an open device on its host and treats an unopened one as closed", () =>
