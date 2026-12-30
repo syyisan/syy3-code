@@ -1699,6 +1699,7 @@ interface ActiveCodexTurnContext {
   readonly fileChangeKindsByItem: Map<string, CodexFileChangeKinds>;
   readonly messagePhases: Map<string, "commentary" | "partial_answer" | "final_answer">;
   readonly asyncMessageIds: Set<string>;
+  closedAgentMessageIds?: Set<string>;
   readonly finalAnswerItemIds: Set<string>;
   readonly completedFinalAnswerTexts: Set<string>;
   readonly itemPositions: Map<
@@ -5869,10 +5870,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           context.promptItemId = promptItemId;
           context.promptPending = false;
           if (!steered) return;
+          const closed = (context.closedAgentMessageIds ??= new Set());
           yield* agentMessageDeltas.flushTurn(context.nativeTurnId, (id) => {
             if (context.asyncMessageIds.has(id)) return "skip";
+            closed.add(id);
             return id === context.latestAgentMessageId ? "interrupt" : "discard";
           });
+          for (const id of context.finalAnswerItemIds) {
+            if (!context.asyncMessageIds.has(id)) closed.add(id);
+          }
           context.latestAgentMessageId = undefined;
           context.supersededAgentMessageIds?.clear();
           context.finalAnswerItemIds.clear();
@@ -6828,6 +6834,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if (payload.delta.length === 0) return;
             const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
             if (context !== undefined) {
+              if (context.closedAgentMessageIds?.has(payload.itemId)) return;
               yield* completeProviderRetry(context, yield* DateTime.now);
               // Whitespace alone shows nothing, so it must not supersede a reply that showed text.
               if (!context.asyncMessageIds.has(payload.itemId) && payload.delta.trim().length > 0) {
@@ -7525,6 +7532,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if (context === undefined) {
               return;
             }
+            if (
+              payload.item.type === "agentMessage" &&
+              context.closedAgentMessageIds?.has(payload.item.id)
+            ) {
+              return;
+            }
 
             if (payload.item.type === "contextCompaction") {
               yield* emitCompactionItem(
@@ -7728,6 +7741,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               return;
             }
             const { context, settled } = resolved;
+            if (
+              payload.item.type === "agentMessage" &&
+              context.closedAgentMessageIds?.has(payload.item.id)
+            ) {
+              return;
+            }
 
             // A non-streaming reply may carry its first text only on completion.
             if (
