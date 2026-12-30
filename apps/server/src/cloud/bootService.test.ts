@@ -248,6 +248,7 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
     launcher?: { readonly close: () => void };
     /** Task Scheduler's own copy of the task. */
     task?: { xml: string; enabled: boolean };
+    taskUnloadable?: boolean;
     /** What Win32_Process lists for the launcher query. */
     processes?: ReadonlyArray<object>;
     /** The staged runtime reports that it cannot run on the database. */
@@ -297,6 +298,9 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
       // `--no-block` only queues the job, so systemd reports success even when it refuses it.
       const failed =
         command === control.failCommand ||
+        (control.taskUnloadable === true &&
+          input.command === SCHTASKS &&
+          input.args[0] === "/Create") ||
         (refusedStart && command === "systemctl --user restart syy3code.service");
       if (!failed && command.startsWith("loginctl enable-linger --no-ask-password ")) {
         control.linger = "yes";
@@ -310,7 +314,10 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
         control.enabled = true;
       }
       const taskMissing =
-        input.command === SCHTASKS && input.args[0] !== "/Create" && control.task === undefined;
+        input.command === SCHTASKS &&
+        input.args[0] !== "/Create" &&
+        control.task === undefined &&
+        !(input.args[0] === "/Delete" && control.taskUnloadable === true);
       if (input.command === SCHTASKS && !failed) {
         if (input.args[0] === "/Create") {
           const xml = decodeServiceUnit(yield* fs.readFile(input.args[2] ?? ""));
@@ -319,7 +326,10 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
         if (control.task !== undefined && input.args[0] === "/Change") {
           control.task.enabled = input.args.includes("/ENABLE");
         }
-        if (input.args[0] === "/Delete") delete control.task;
+        if (input.args[0] === "/Delete" && !taskMissing) {
+          delete control.task;
+          control.taskUnloadable = false;
+        }
         // Ending a task that is not registered does not reach a launcher it started.
         if (input.args[0] === "/End" && !taskMissing) control.launcher?.close();
       }
@@ -2263,6 +2273,26 @@ process.disconnect();
       expect(commands.filter((command) => command.startsWith(TASKKILL))).toEqual([
         `${TASKKILL} /PID 4242 /F`,
       ]);
+    }),
+  );
+
+  it.effect("install replaces a Windows task that Task Scheduler cannot load", () =>
+    Effect.gen(function* () {
+      const { service, control, invocations } = yield* makeHarness("win32");
+      control.taskUnloadable = true;
+
+      yield* service.install();
+
+      expect(
+        invocations
+          .filter(
+            ({ command, args }) =>
+              command === SCHTASKS &&
+              (["/Create", "/Delete"].includes(args[0] ?? "") || args.includes("/HRESULT")),
+          )
+          .map(({ args }) => args[0]),
+      ).toEqual(["/Create", "/Query", "/Delete", "/Create"]);
+      expect(control.task).toMatchObject({ enabled: true });
     }),
   );
 
