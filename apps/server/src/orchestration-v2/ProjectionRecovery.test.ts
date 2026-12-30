@@ -460,6 +460,23 @@ it.effect("decodes unreadable shells from the same read as the snapshot sequence
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("fails the shell read when it cannot preserve an unreadable thread's entry", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const damaged = yield* createThread("damaged");
+    yield* sql`
+      UPDATE orchestration_v2_projection_threads
+      SET payload_json = '{}', runtime_mode = 'invalid'
+      WHERE thread_id = ${damaged}
+    `;
+    const result = yield* Effect.exit(
+      projections.getShellSnapshot({ threadIds: [damaged], isolateUnreadable: true }),
+    );
+    assert.strictEqual(result._tag, "Failure");
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("startup keeps other usage limits when one limited thread cannot be decoded", () =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;

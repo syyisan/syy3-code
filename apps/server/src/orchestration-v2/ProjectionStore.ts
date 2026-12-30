@@ -12305,9 +12305,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       yield* Effect.logWarning("Listed threads with unreadable rows without their details", {
         threadIds: rows.map((row) => row.thread_id),
       });
-      const shells: Array<OrchestrationV2ThreadShell> = [];
-      for (const row of rows) {
-        const shell = yield* decodeThreadRow(row).pipe(
+      return yield* Effect.forEach(rows, (row) =>
+        decodeThreadRow(row).pipe(
           Effect.catch(() =>
             decodeThreadPayload(
               JSON.stringify({
@@ -12368,16 +12367,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               visibleItemCount: 0,
             }),
           ),
-          Effect.exit,
-        );
-        if (shell._tag === "Success") shells.push(shell.value);
-        else {
-          yield* Effect.logWarning("Left out a thread whose columns are unreadable too", {
-            threadId: row.thread_id,
-          });
-        }
-      }
-      return shells;
+        ),
+      );
     });
 
     const readShellSnapshotRows = Effect.fn("ProjectionStore.readShellSnapshotRows")(function* (
@@ -12429,20 +12420,28 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const shells: Array<OrchestrationV2ThreadShell> = [];
       const unreadableRows = [...unreadableSqlRows];
       for (const part of parts) {
-        const decoded = yield* Effect.exit(decodeShells(part));
-        if (decoded._tag === "Success") {
-          shells.push(...decoded.value);
+        const decoded = yield* decodeShells(part).pipe(
+          Effect.map(Option.some),
+          Effect.catchIf(
+            () => isolateUnreadable,
+            () => Effect.succeedNone,
+          ),
+        );
+        if (Option.isSome(decoded)) {
+          for (const shell of decoded.value) shells.push(shell);
           continue;
         }
-        if (!isolateUnreadable) return yield* Effect.failCause(decoded.cause);
         for (const single of splitShellRows(part)) {
-          const shell = yield* Effect.exit(decodeShells(single));
-          if (shell._tag === "Success") shells.push(...shell.value);
-          else unreadableRows.push(single.threadRows[0]!);
+          const decodedSingle = yield* Effect.option(decodeShells(single));
+          if (Option.isSome(decodedSingle)) {
+            for (const shell of decodedSingle.value) shells.push(shell);
+          } else {
+            unreadableRows.push(single.threadRows[0]!);
+          }
         }
       }
       if (unreadableRows.length > 0) {
-        shells.push(...(yield* decodeUnreadableShells(unreadableRows)));
+        for (const shell of yield* decodeUnreadableShells(unreadableRows)) shells.push(shell);
         // Same order as selectShellThreadRows.
         shells.sort(
           (left, right) =>
