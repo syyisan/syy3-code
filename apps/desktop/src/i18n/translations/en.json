@@ -191,5 +191,6 @@
   "4cb6a712bff71cc3": "Plain HTTP can expose your code and hot reload traffic. Use HTTPS or Tailscale on shared networks.",
   "c7fb9448962e20a7": "Compare this fingerprint with the one printed in the server terminal. Only continue if they match and you trust the network.",
   "75ba3051b3b4bf9d": "The frontend server identity has changed",
-  "cb8318f552ac7399": "Trust this frontend server?"
+  "cb8318f552ac7399": "Trust this frontend server?",
+  "7fba2829db0e6b71": "Open {appName}"
 }

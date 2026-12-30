@@ -140,6 +140,7 @@ function makeFakeBrowserWindow() {
     getBackgroundColor: vi.fn(() => "#000000"),
     getBounds: vi.fn(() => ({ x: 0, y: 0, width: 1100, height: 780 })),
     getNormalBounds: vi.fn(() => ({ x: 0, y: 0, width: 1100, height: 780 })),
+    hide: vi.fn(),
     isDestroyed: vi.fn(() => false),
     isFullScreen: vi.fn(() => false),
     isMaximized: vi.fn(() => false),
@@ -177,6 +178,7 @@ function makeFakeBrowserWindow() {
     close: window.close,
     getBounds: window.getBounds,
     getNormalBounds: window.getNormalBounds,
+    hide: window.hide,
     isDestroyed: window.isDestroyed,
     isFullScreen: window.isFullScreen,
     isMaximized: window.isMaximized,
@@ -313,6 +315,7 @@ function layerTest(input: {
     owner?: Electron.BrowserWindow,
   ) => Effect.Effect<Electron.MessageBoxReturnValue>;
   readonly quitting?: Ref.Ref<boolean>;
+  readonly prepareTray?: Effect.Effect<boolean>;
   readonly onSimpleEvent?: ElectronPowerMonitor.ElectronPowerMonitor["Service"]["onSimpleEvent"];
 }) {
   let desktopSettings = input.desktopSettings ?? DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS;
@@ -423,6 +426,7 @@ function layerTest(input: {
                   Effect.service(DesktopState.DesktopState),
                   DesktopState.layer,
                 );
+                if (input.prepareTray) yield* Ref.set(base.prepareTray, input.prepareTray);
                 return { ...base, quitting: input.quitting! };
               }),
             ),
@@ -2445,6 +2449,122 @@ describe("DesktopWindow", () => {
         }
       }),
   );
+
+  describe("closing to the tray", () => {
+    const makeTrayScenario = Effect.fnUntraced(function* (input: {
+      readonly platform?: NodeJS.Platform;
+      readonly prepareTray?: Effect.Effect<boolean>;
+    }) {
+      const fakeWindow = makeFakeBrowserWindow();
+      const quitting = yield* Ref.make(false);
+      const revealed: Electron.BrowserWindow[] = [];
+      const left = yield* Queue.unbounded<"hide" | "minimize">();
+      fakeWindow.hide.mockImplementation(() => Queue.offerUnsafe(left, "hide"));
+      fakeWindow.minimize.mockImplementation(() => Queue.offerUnsafe(left, "minimize"));
+      const workChecked = vi.fn();
+      const layer = layerTest({
+        window: fakeWindow.window,
+        createCount: yield* Ref.make(0),
+        mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+        platform: input.platform ?? "win32",
+        quitting,
+        clientSettings: Option.some({ ...DEFAULT_CLIENT_SETTINGS, windowCloseBehavior: "tray" }),
+        activeWork: Effect.sync(() => {
+          workChecked();
+          return DesktopActiveWork.EMPTY_ACTIVE_WORK;
+        }),
+        onReveal: (window) => revealed.push(window),
+        ...(input.prepareTray ? { prepareTray: input.prepareTray } : {}),
+      });
+      const close = () => {
+        const preventDefault = vi.fn();
+        fakeWindow.windowListeners.get("close")?.({ preventDefault });
+        return preventDefault.mock.calls.length === 1;
+      };
+      return { fakeWindow, quitting, revealed, left, workChecked, layer, close };
+    });
+
+    it.effect("hides even with no work running, and opening the app again shows the window", () =>
+      Effect.gen(function* () {
+        const scenario = yield* makeTrayScenario({ prepareTray: Effect.succeed(true) });
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+          scenario.fakeWindow.windowListeners.get("ready-to-show")?.();
+          scenario.revealed.length = 0;
+
+          assert.isTrue(scenario.close());
+          assert.equal(yield* Queue.take(scenario.left), "hide");
+          assert.equal(scenario.fakeWindow.close.mock.calls.length, 0);
+          assert.equal(scenario.workChecked.mock.calls.length, 0);
+
+          // A backend restart must not pop the window up.
+          yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+          assert.deepEqual(scenario.revealed, []);
+
+          // A second launch and the tray icon both activate.
+          yield* desktopWindow.activate;
+          assert.deepEqual(scenario.revealed, [scenario.fakeWindow.window]);
+        }).pipe(Effect.provide(scenario.layer));
+      }),
+    );
+
+    it.effect.each(["win32", "linux"] as const)(
+      "keeps the window reachable on %s when no tray icon can be shown",
+      (platform) =>
+        Effect.gen(function* () {
+          const scenario = yield* makeTrayScenario({ platform });
+          yield* Effect.gen(function* () {
+            yield* (yield* DesktopWindow.DesktopWindow).createMain;
+            assert.isTrue(scenario.close());
+            assert.equal(yield* Queue.take(scenario.left), "minimize");
+            assert.equal(scenario.fakeWindow.hide.mock.calls.length, 0);
+            assert.equal(scenario.fakeWindow.close.mock.calls.length, 0);
+          }).pipe(Effect.provide(scenario.layer));
+        }),
+    );
+
+    it.effect("lets a quit, an update install and a Windows logoff close the window", () =>
+      Effect.gen(function* () {
+        const scenario = yield* makeTrayScenario({ prepareTray: Effect.succeed(true) });
+        yield* Effect.gen(function* () {
+          yield* (yield* DesktopWindow.DesktopWindow).createMain;
+          // Quit and update install set this before they close the page, which saves drafts on unload.
+          yield* Ref.set(scenario.quitting, true);
+          assert.isFalse(scenario.close());
+          yield* Ref.set(scenario.quitting, false);
+
+          scenario.fakeWindow.windowListeners.get("session-end")?.();
+          assert.isFalse(scenario.close());
+          assert.equal(yield* Queue.size(scenario.left), 0);
+        }).pipe(Effect.provide(scenario.layer));
+      }),
+    );
+
+    it.effect("does not hide when a quit starts while the tray is being checked", () =>
+      Effect.gen(function* () {
+        const checking = yield* Deferred.make<void>();
+        const checked = yield* Deferred.make<boolean>();
+        const scenario = yield* makeTrayScenario({
+          prepareTray: Deferred.succeed(checking, undefined).pipe(
+            Effect.andThen(Deferred.await(checked)),
+          ),
+        });
+        yield* Effect.gen(function* () {
+          yield* (yield* DesktopWindow.DesktopWindow).createMain;
+          assert.isTrue(scenario.close());
+          yield* Deferred.await(checking);
+          // A second click on the close button waits for the same check.
+          assert.isTrue(scenario.close());
+          yield* Ref.set(scenario.quitting, true);
+          yield* Deferred.succeed(checked, true);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          assert.equal(yield* Queue.size(scenario.left), 0);
+        }).pipe(Effect.provide(scenario.layer));
+      }),
+    );
+  });
 
   it.effect.each([
     { platform: "linux" as const, expectedHeight: 52 },

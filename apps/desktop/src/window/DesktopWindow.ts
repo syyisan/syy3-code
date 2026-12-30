@@ -1187,6 +1187,18 @@ export const make = Effect.gen(function* () {
         return;
       }
 
+      if (behavior === "tray") {
+        const canHide = yield* Effect.flatten(Ref.get(desktopState.prepareTray));
+        if (window.isDestroyed() || (yield* Ref.get(desktopState.quitting))) return;
+        if (canHide) {
+          window.hide();
+        } else {
+          // Hidden without an icon, the app would run with no way to see or stop it.
+          window.minimize();
+        }
+        return;
+      }
+
       // Fail open: a stalled or broken check must never trap the window open.
       const workSummary = yield* activeWork.check.pipe(
         Effect.timeoutOrElse({
