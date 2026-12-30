@@ -11,6 +11,7 @@ import type {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
+import type * as Result from "effect/Result";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 export interface SourceControlProcessInput {
@@ -61,6 +62,14 @@ export interface SourceControlGitRemoteBranch {
   readonly remoteName: string;
   readonly remoteBranch: string;
 }
+
+/** Keeps repository account choices consistent across a read and its cache key. */
+export const RepositorySettingsSnapshot = Context.Reference<Result.Result<
+  ServerSettings,
+  ServerSettingsError
+> | null>("@t3tools/source-control-core/server/SourceControlHost/RepositorySettingsSnapshot", {
+  defaultValue: () => null,
+});
 
 export class SourceControlHost extends Context.Service<
   SourceControlHost,

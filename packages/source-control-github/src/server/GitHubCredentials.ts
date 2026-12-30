@@ -273,15 +273,21 @@ export const make = Effect.gen(function* () {
   const ownEntry = <T>(entries: Readonly<Record<string, T>>, host: string): T | undefined =>
     Object.hasOwn(entries, host) ? entries[host] : undefined;
 
+  const repositorySettings = SourceControlHost.RepositorySettingsSnapshot.pipe(
+    Effect.flatMap((snapshot) =>
+      snapshot === null ? sourceControlHost.settings.get : Effect.fromResult(snapshot),
+    ),
+  );
+
   const hostChoice = (host: string) =>
-    sourceControlHost.settings.get.pipe(
+    repositorySettings.pipe(
       Effect.map((settings) => ownEntry(readSettings(settings).hosts, host)),
       Effect.orElseSucceed(() => undefined),
     );
 
   const chosenAccount: GitHubCredentials["Service"]["chosenAccount"] = (rawHost, repository) => {
     const host = normalizeHost(rawHost);
-    return sourceControlHost.settings.get.pipe(
+    return repositorySettings.pipe(
       Effect.map((settings) =>
         Option.fromUndefinedOr(
           hostAccountRuleFor(ownEntry(readSettings(settings).hosts, host), repository),

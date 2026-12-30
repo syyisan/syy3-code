@@ -492,6 +492,7 @@ function makeService(input: {
   readonly resolveRepositoryIdentity?: RepositoryIdentityResolver.RepositoryIdentityResolver["Service"]["resolve"];
   readonly onProjectRead?: () => void;
   readonly settingsChanges?: PubSub.PubSub<ServerSettings>;
+  readonly readSettings?: Effect.Effect<ServerSettings>;
 }) {
   // Build in the test scope; per-call Effect.provide would close the marks database on service acquisition.
   const settingsChanges =
@@ -502,7 +503,8 @@ function makeService(input: {
     Layer.build(
       Layer.mergeAll(
         Layer.mock(ServerSettingsService.ServerSettingsService)({
-          getSettings: Effect.succeed(input.settings ?? DEFAULT_SERVER_SETTINGS),
+          getSettings:
+            input.readSettings ?? Effect.succeed(input.settings ?? DEFAULT_SERVER_SETTINGS),
           subscribeChanges: settingsChanges.pipe(
             Effect.flatMap(PubSub.subscribe),
             Effect.map((subscription) => Stream.fromSubscription(subscription)),
@@ -1016,6 +1018,33 @@ it.effect("reads again as the new account when the account settings change", () 
     yield* TestClock.adjust("1 second");
     assert.strictEqual(yield* viewer(), "work");
     assert.deepStrictEqual(asked, ["personal", "work"]);
+  }),
+);
+
+it.effect("uses the saved account for listings before the settings notification arrives", () =>
+  Effect.gen(function* () {
+    let settings = DEFAULT_SERVER_SETTINGS;
+    const service = yield* makeService({
+      readSettings: Effect.sync(() => settings),
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          credentialScope: () =>
+            Effect.sync(() => (settings === DEFAULT_SERVER_SETTINGS ? "" : "work")),
+          getViewer: ({ repository }) =>
+            Effect.succeed(repository === undefined ? "personal" : "work"),
+        }),
+      ],
+    });
+    const input = { state: "open", involvement: "all" } as const;
+    assert.strictEqual((yield* service.list(input)).viewers["github.com"], "personal");
+    settings = {
+      ...settings,
+      sourceControlHosts: {
+        github: { hosts: { "github.com": { enabled: true, owners: { acme: "work" } } } },
+      },
+    };
+    assert.strictEqual((yield* service.list(input)).viewers["github.com"], "work");
   }),
 );
 
