@@ -6,6 +6,7 @@ import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Hash from "effect/Hash";
 import * as Effect from "effect/Effect";
+import * as Result from "effect/Result";
 import type {
   PullRequestActor,
   PullRequestCapabilities,
@@ -914,7 +915,20 @@ export const make = Effect.gen(function* () {
         }
         return yield* policy.withRepositoryAccount(
           asRepository({ host: input.host, repository: repositories[0] }),
-          call(input),
+          Effect.gen(function* () {
+            const scoped = yield* GitHubRequestPolicy.GitHubCredentialRepository;
+            const fingerprint =
+              scoped === null ? "" : Result.getOrUndefined(scoped.credential)?.fingerprint;
+            if (repositories.length > 0 && fingerprint !== scopes[0]) {
+              return yield* new PullRequestProviderError({
+                provider: SourceControlProviderKind.make("github"),
+                operation,
+                reason: "failed",
+                detail: "The repository account could not be confirmed for this batch.",
+              });
+            }
+            return yield* call(input);
+          }),
         );
       });
   const inRepository =

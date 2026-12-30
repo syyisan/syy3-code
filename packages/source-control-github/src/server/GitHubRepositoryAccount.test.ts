@@ -1,6 +1,10 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "@effect/vitest";
-import { DEFAULT_SERVER_SETTINGS, ServerSettingsError } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type ServerSettings,
+  ServerSettingsError,
+} from "@t3tools/contracts";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
@@ -44,7 +48,7 @@ function harness(
     readonly savedToken?: string;
     readonly appToken?: string;
     readonly settingsUnreadable?: boolean;
-    readonly clearRulesAfterFirstRead?: boolean;
+    readonly switchSettings?: { readonly after: number; readonly to: ServerSettings };
     readonly status?: number;
     readonly answer?: (authorization: string | undefined) => unknown;
   } = {},
@@ -101,7 +105,7 @@ function harness(
   });
   let settingsReads = 0;
   const settings =
-    options.settingsUnreadable || options.clearRulesAfterFirstRead
+    options.settingsUnreadable || options.switchSettings
       ? Layer.effect(
           SourceControlHost.SourceControlHost,
           Effect.map(SourceControlHost.SourceControlHost, (real) => ({
@@ -117,9 +121,9 @@ function harness(
                     }),
                   )
                 : Effect.suspend(() =>
-                    settingsReads++ === 0
-                      ? real.settings.get
-                      : Effect.succeed(DEFAULT_SERVER_SETTINGS),
+                    options.switchSettings && settingsReads++ >= options.switchSettings.after
+                      ? Effect.succeed(options.switchSettings.to)
+                      : real.settings.get,
                   ),
             },
           })),
@@ -214,7 +218,10 @@ describe("an account chosen for a repository", () => {
   );
 
   it.effect("uses one account choice throughout a repository read", () => {
-    const { layer, sent } = harness({ hosts: RULES, clearRulesAfterFirstRead: true });
+    const { layer, sent } = harness({
+      hosts: RULES,
+      switchSettings: { after: 1, to: DEFAULT_SERVER_SETTINGS },
+    });
     return Effect.gen(function* () {
       yield* readAs("github.com", "acme/web");
       yield* readAs("github.com", "acme/web");
@@ -325,6 +332,31 @@ describe("an account chosen for a repository", () => {
         }),
       );
       expect(error.message).toContain("different accounts");
+      expect(sent).toEqual([]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("keeps batched reads on the account checked for the batch", () => {
+    const { layer, sent } = harness({
+      switchSettings: {
+        after: 2,
+        to: applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+          sourceControlHosts: { github: { hosts: RULES } },
+        }),
+      },
+    });
+    return Effect.gen(function* () {
+      const provider = yield* GitHubPullRequestProvider.make;
+      yield* Effect.exit(
+        provider.listChangeRequestStats({
+          cwd: "/w",
+          host: "github.com",
+          changeRequests: [
+            { repository: "acme/web", number: 1 },
+            { repository: "other/web", number: 2 },
+          ],
+        }),
+      );
       expect(sent).toEqual([]);
     }).pipe(Effect.provide(layer));
   });
