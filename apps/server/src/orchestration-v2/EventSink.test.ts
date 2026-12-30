@@ -801,6 +801,72 @@ it.effect.each([
     }).pipe(Effect.provide(layer)),
 );
 
+it.effect("settles only the provider turns that have not ended when asked to keep ended ones", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:abandoned-turns");
+    const runId = RunId.make("run:recovering-start");
+    const activeAttemptId = RunAttemptId.make("attempt:recovering-start");
+    const turnEvent = (
+      name: string,
+      ordinal: number,
+      event: string,
+      status: "running" | "completed" | "interrupted",
+    ) => ({
+      id: EventId.make(`event:${name}:${event}`),
+      type: "provider-turn.updated" as const,
+      threadId,
+      runId,
+      occurredAt: now,
+      payload: {
+        id: ProviderTurnId.make(`turn:${name}`),
+        providerThreadId: ProviderThreadId.make("provider-thread:abandoned"),
+        nodeId: NodeId.make(`node:${name}`),
+        runAttemptId: RunAttemptId.make(`attempt:${name}`),
+        nativeTurnRef: null,
+        ordinal,
+        status,
+        startedAt: now,
+        completedAt: status === "running" ? null : now,
+      },
+    });
+    yield* sink.write({
+      events: [
+        threadCreatedEvent("event:abandoned:thread", makeThread(threadId, now)),
+        runEvent(
+          "event:abandoned:current",
+          makeRun(threadId, runId, now, { status: "starting", activeAttemptId }),
+        ),
+        turnEvent("reported", 1, "stored", "completed"),
+        turnEvent("silent", 2, "stored", "running"),
+      ],
+    });
+    const repaired = yield* sink.writeIfRunCurrent({
+      threadId,
+      runId,
+      activeAttemptId,
+      expectedStatus: "starting",
+      keepEndedProviderTurns: true,
+      events: [
+        turnEvent("reported", 1, "repair", "interrupted"),
+        turnEvent("silent", 2, "repair", "interrupted"),
+      ],
+    });
+    assert.isTrue(repaired.committed);
+    assert.deepEqual(
+      repaired.storedEvents.map(({ event }) => event.id),
+      [EventId.make("event:silent:repair")],
+    );
+    const { providerTurns } = yield* projectionStore.getThreadProjection(threadId);
+    assert.deepEqual(
+      providerTurns.map((turn) => turn.status),
+      ["completed", "interrupted"],
+    );
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect("keeps a prompt whose provider completion is already being stored", () =>
   Effect.gen(function* () {
     const sink = yield* EventSink.EventSinkV2;

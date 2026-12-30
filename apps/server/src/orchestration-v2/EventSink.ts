@@ -178,6 +178,8 @@ export interface EventSinkV2Shape {
     readonly loadedFromBackgroundTasks?: OrchestrationV2ProviderThread["pendingBackgroundTasks"];
     /** Like writeWithEffects' keepStoredContextUsage. */
     readonly keepStoredContextUsage?: boolean;
+    /** Leaves out each provider-turn.updated whose stored turn has already ended. */
+    readonly keepEndedProviderTurns?: boolean;
     /** Let pending completions settle, then refuse unless each turn is still cancelled or interrupted. */
     readonly whileProviderTurnsStopped?: ReadonlyArray<ProviderTurnId>;
   }) => Effect.Effect<
@@ -654,6 +656,17 @@ const layerBase: Layer.Layer<
       return { ...event, payload: { ...event.payload, goal: stored.goal ?? null } };
     });
 
+    const isStoredProviderTurnEnded = Effect.fnUntraced(function* (id: ProviderTurnId) {
+      const rows = yield* sql<{ readonly status: string }>`
+        SELECT status
+        FROM orchestration_v2_projection_provider_turns
+        WHERE provider_turn_id = ${id}
+          AND status NOT IN ('pending', 'running')
+        LIMIT 1
+      `;
+      return rows.length > 0;
+    });
+
     const normalizeEvents = (
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
       moveTurnItemToEnd?: OrchestrationV2TurnItem["id"],
@@ -949,12 +962,20 @@ const layerBase: Layer.Layer<
               }
             }
 
-            const events =
-              input.expectedStatus === "starting"
-                ? yield* Effect.forEach(input.events, (event) =>
-                    keepStoredBackgroundTasks(event, input.loadedFromBackgroundTasks),
+            const requested =
+              input.keepEndedProviderTurns === true
+                ? yield* Effect.filter(input.events, (event) =>
+                    event.type === "provider-turn.updated"
+                      ? Effect.map(isStoredProviderTurnEnded(event.payload.id), (ended) => !ended)
+                      : Effect.succeed(true),
                   )
                 : input.events;
+            const events =
+              input.expectedStatus === "starting"
+                ? yield* Effect.forEach(requested, (event) =>
+                    keepStoredBackgroundTasks(event, input.loadedFromBackgroundTasks),
+                  )
+                : requested;
             const normalized = yield* normalizeEvents(
               input.guardPendingRequestCancellations === true
                 ? yield* guardRequestCancellations(events)

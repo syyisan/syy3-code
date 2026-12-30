@@ -1761,7 +1761,13 @@ function makeLocalCommandHarness(input: {
         ),
   );
   const writeIfRunCurrent = vi.fn<EventSink.EventSinkV2["Service"]["writeIfRunCurrent"]>(
-    ({ events: incoming, activeAttemptId, expectedStatus, whileProviderTurnsStopped }) =>
+    ({
+      events: incoming,
+      activeAttemptId,
+      expectedStatus,
+      keepEndedProviderTurns,
+      whileProviderTurnsStopped,
+    }) =>
       "writeFailure" in input
         ? Effect.fail(
             new EventSink.EventSinkWriteError({
@@ -1781,14 +1787,30 @@ function makeLocalCommandHarness(input: {
                   turn.status !== "cancelled" &&
                   turn.status !== "interrupted",
               );
-            if (committed) {
-              for (const event of incoming) {
-                expect(isDomainEvent(event)).toBe(true);
-                events.push(event);
-                projection = ProjectionStore.applyToProjection(projection, event);
-              }
+            if (!committed) return { committed, storedEvents: [] };
+            const stored = incoming.filter(
+              (event) =>
+                keepEndedProviderTurns !== true ||
+                event.type !== "provider-turn.updated" ||
+                projection.providerTurns.some(
+                  (turn) => turn.id === event.payload.id && turn.status === "running",
+                ),
+            );
+            for (const event of stored) {
+              expect(isDomainEvent(event)).toBe(true);
+              events.push(event);
+              projection = ProjectionStore.applyToProjection(projection, event);
             }
-            return { committed, storedEvents: [] };
+            return {
+              committed,
+              storedEvents: stored.map((event, sequence) => ({
+                sequence,
+                commandId: null,
+                causationEventId: null,
+                correlationId: null,
+                event,
+              })),
+            };
           }),
   );
   const resolveRuntimePolicy = vi.fn(
@@ -3194,6 +3216,40 @@ effectIt.effect("keeps a completion reported while a stopped turn's history is c
     const stopped = harness.projection().providerTurns[0]!;
     expect(stopped.status).toBe("completed");
     expect(stopped.promptDropped).toBeUndefined();
+    expect(harness.projection().runs.at(-1)?.status).toBe("running");
+    expect(harness.startRootRun).toHaveBeenCalledOnce();
+  }),
+);
+
+effectIt.effect("keeps a completion reported while a start waits for the last turn to stop", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "Continue",
+      previousTurn: { runStatus: "interrupted", turnStatus: "running" },
+    });
+    const interrupt = harness.interruptTurn.getMockImplementation()!;
+    harness.interruptTurn.mockImplementation((request) =>
+      interrupt(request).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            const projection = harness.projection();
+            harness.setProjection({
+              ...projection,
+              providerTurns: projection.providerTurns.map((turn) => ({
+                ...turn,
+                status: "completed" as const,
+                completedAt: projection.updatedAt,
+              })),
+            });
+          }),
+        ),
+      ),
+    );
+
+    yield* harness.start;
+
+    expect(harness.interruptTurn).toHaveBeenCalledOnce();
+    expect(harness.projection().providerTurns[0]?.status).toBe("completed");
     expect(harness.projection().runs.at(-1)?.status).toBe("running");
     expect(harness.startRootRun).toHaveBeenCalledOnce();
   }),
