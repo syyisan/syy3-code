@@ -2903,25 +2903,34 @@ it.effect("a launch refusing a sent attachment says how to prepare a fresh uploa
   Effect.scoped(
     Effect.gen(function* () {
       const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
-      const { projectId, modelSelection, call } = yield* clientLaunchHarness({
+      const { projectId, modelSelection, dependencies } = clientLaunchHarness({
         runtimeModeCeiling: "full-access",
         launched,
       });
-      const result = yield* call("t3_thread_launch", {
-        projectId,
-        modelSelection,
-        title: "Reuse",
-        message: "Look at this",
-        attachments: [
-          {
-            type: "image",
-            id: "thread-source-c4d0134a-3f9e-4384-bcc1-74a09c5eadc7",
-            name: "shot.png",
-            mimeType: "image/png",
-            sizeBytes: 68,
-          },
-        ],
-      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const result = yield* toolkit
+        .handle("t3_thread_launch", {
+          projectId,
+          modelSelection,
+          title: "Reuse",
+          message: "Look at this",
+          attachments: [
+            {
+              type: "image",
+              id: "thread-source-c4d0134a-3f9e-4384-bcc1-74a09c5eadc7",
+              name: "shot.png",
+              mimeType: "image/png",
+              sizeBytes: 68,
+            },
+          ],
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
 
       expect(launched).toHaveLength(0);
       expect(result.at(-1)?.result).toMatchObject({

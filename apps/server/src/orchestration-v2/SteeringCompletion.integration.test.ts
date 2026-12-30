@@ -1,3 +1,4 @@
+import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as TestClock from "effect/testing/TestClock";
@@ -57,6 +58,7 @@ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { SNOOZED_WAKE_NOTE } from "./pullRequestWatch.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -1039,6 +1041,73 @@ it.effect.each([
         assert.deepEqual(message?.notification, notification);
         if (steers) assert.equal(message?.runId, started[0]?.runId);
         assert.deepEqual(after.thread.modelSelection, composerSelection);
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect.each([
+  { name: "timed", snoozedUntil: "2099-07-25T09:00:00.000Z", noted: false },
+  { name: "indefinite", snoozedUntil: INDEFINITE_SNOOZE_UNTIL, noted: true },
+])(
+  "a pull request wake tells the agent its thread stays snoozed only with no end ($name)",
+  ({ name, snoozedUntil, noted }) =>
+    Effect.gen(function* () {
+      const { cwd, started, layer } = yield* nextTurnSelectionHarness(`snoozed-wake-${name}`);
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = ThreadId.make(`thread:snoozed-wake-${name}`);
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create"),
+          threadId,
+          projectId: ProjectId.make(`project:snoozed-wake-${name}`),
+          title: "Watch the PR",
+          modelSelection: runSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.snooze",
+          commandId: CommandId.make("snooze"),
+          threadId,
+          snoozedUntil,
+        });
+        const text = "Pull request #7 has a conflict";
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("wake"),
+          threadId,
+          messageId: MessageId.make("message:wake"),
+          text,
+          notification: {
+            source: {
+              kind: "monitor",
+              pullRequest: {
+                host: "github.com",
+                repository: "example/repo",
+                number: 7,
+                watchStartedAt: "2026-07-24T09:00:00.000Z",
+                headSha: null,
+              },
+            },
+            outcome: "failed",
+            summary: "#7: merge conflict",
+          },
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        yield* worker.drain();
+        assert.equal(started[0]?.message.text, noted ? `${text}\n\n${SNOOZED_WAKE_NOTE}` : text);
+        const { thread, messages } = yield* orchestrator.getThreadProjection(threadId);
+        assert.isNotNull(thread.snoozedUntil);
+        assert.equal(messages.at(-1)?.text, text);
       }).pipe(Effect.provide(layer));
     }),
 );

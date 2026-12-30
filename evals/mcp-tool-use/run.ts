@@ -137,6 +137,7 @@ import {
   servedModel,
 } from "./pi.ts";
 import { changeRequestsCreatedBy } from "../../apps/server/src/orchestration-v2/PullRequestSyncReactor.ts";
+import { SNOOZED_WAKE_NOTE } from "../../apps/server/src/orchestration-v2/pullRequestWatch.ts";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import {
   codexLocalCall,
@@ -577,6 +578,8 @@ export const McpToolUseCase = Schema.Struct({
     serverFailureInterrupt: Schema.optional(Schema.Literal(true)),
     /** The thread so far ran on another provider: T3 puts this history ahead of `prompt`. */
     providerSwitch: Schema.optional(Schema.Array(ProviderSwitchItem)),
+    /** true: `prompt` is a pull request wake on a thread snoozed with no end, so T3 adds its note. */
+    snoozedWake: Schema.optional(Schema.Literal(true)),
     remoteQuestion: Schema.optional(
       Schema.Struct({
         taskId: Schema.String,
@@ -1816,10 +1819,13 @@ export const buildMessages = (sample: Sample) => {
     if (turn.text) push(turn.role, text(turn.text));
     if (resumesTask && turn === priorTurns[0]) pushSubagentContext();
   }
-  const userText =
+  const requestText =
     testCase.promptContext === undefined
       ? testCase.prompt
       : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
+  const userText = testCase.setup.snoozedWake
+    ? `${requestText}\n\n${SNOOZED_WAKE_NOTE}`
+    : requestText;
   const { precedingScheduledResponse, serverFailureInterrupt, providerSwitch } = testCase.setup;
   const turnContext = [
     sideChatContext,
