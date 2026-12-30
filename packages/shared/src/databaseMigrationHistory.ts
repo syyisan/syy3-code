@@ -174,6 +174,7 @@ export const migrationManifest = [
   [198, "WorkflowRunReferenceLookup"],
   [199, "FewerEventIndexWrites"],
   [200, "ResumingMessageIndex"],
+  [201, "RunningNativeSubagentIndex"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
