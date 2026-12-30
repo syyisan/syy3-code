@@ -1624,6 +1624,27 @@ describe("movedThreadCopyKeys", () => {
     ]);
     expect([...keys]).toEqual([threadKey({ environmentId, threadId: stale.id })]);
   });
+
+  it("hides the first copy of a thread that moved twice while the machine in between is off", () => {
+    const middle = {
+      environmentId: EnvironmentId.make("environment-middle"),
+      threadId: ThreadId.make("thread-second"),
+    };
+    const first = {
+      environmentId,
+      id: ThreadId.make("thread-first"),
+      handoff: { state: "departed" as const, handoffId: "handoff-1", label: "Middle", ...middle },
+    };
+    const keys = movedThreadCopyKeys([
+      first,
+      {
+        environmentId: EnvironmentId.make("environment-last"),
+        id: ThreadId.make("thread-third"),
+        movedFrom: middle,
+      },
+    ]);
+    expect(keys.has(threadKey({ environmentId, threadId: first.id }))).toBe(true);
+  });
 });
 
 describe("resolveListedAncestorThreadRef", () => {
