@@ -259,15 +259,21 @@ such as another drive, set **Settings → Worktrees → Worktree location** to a
 `D:\worktrees` or `~/worktrees`. The setting is per machine. Existing worktrees stay where they
 are, and cleanup covers both the default folder and the custom one.
 
-## Fast worktree checkout on macOS
+## Fast worktree checkout
 
-Fast worktree checkout is a beta. Turn it on for each Mac in **Settings → Labs → Fast worktree
-checkout**. syy3code then keeps a few recent checkouts of each repository in the `caches` folder of
+Fast worktree checkout is a beta that starts new worktree threads sooner. Turn it on for each
+machine in **Settings → Labs → Fast worktree checkout**.
+
+On Windows and Linux, syy3code prepares the worktree while you type a new thread's first message, so
+it is ready when you send. If you don't send, it is deleted after five minutes. It needs Git 2.36 or
+newer. Projects that track several repositories create their worktrees after you send, as before.
+
+On a Mac, syy3code keeps a few recent checkouts of each repository in the `caches` folder of
 the syy3code home directory. A new worktree is cloned from one of them with APFS copy-on-write, which is
 about twice as fast as writing every file and makes the first `git status` in it fast as well.
 Turning it off deletes the cache.
 
-The first worktree of a repository uses Git's normal checkout and fills the cache. It needs Git 2.42
+The first worktree of a repository on a Mac uses Git's normal checkout and fills the cache. It needs Git 2.42
 or newer. Git's normal checkout is also used for worktrees on a different drive from the syy3code home
 directory, sparse checkouts, repositories whose attributes use filters such as Git LFS, and
 repositories whose checkout settings changed.

@@ -76,9 +76,10 @@ import {
   unsetInheritedRepositoryEnv,
   WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
 } from "./VcsProcess.ts";
-import { makeWorktreeCheckoutCache } from "./worktreeCheckoutCache.ts";
+import { makeWorktreeCheckoutCache, runPostCheckoutHook } from "./worktreeCheckoutCache.ts";
 import {
   CREATION_LOCK_REASON,
+  linkedAdminDir,
   removeLinkedWorktree,
   WORKTREE_REMOVE_TIMEOUT_MS,
 } from "./worktreeRemoval.ts";
@@ -613,6 +614,9 @@ function splitNullSeparatedPaths(input: string, truncated: boolean): string[] {
 
   return parts.filter((value) => value.length > 0);
 }
+
+const EARLY_WORKTREE_PREFIX = ".early-";
+const EARLY_WORKTREE_ABANDONED_MS = 60 * 60 * 1_000;
 
 // Parses "git version 2.24.3 (Apple Git-128)" or "git version 2.45.1.windows.1".
 export const gitVersionAtLeast = (versionOutput: string, minor: number): boolean => {
@@ -10366,6 +10370,24 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return directory === null ? null : path.join(directory, path.basename(path.resolve(cwd)));
   });
 
+  // Keep ownership outside the checkout so it never appears in status or collides with a tracked file.
+  const earlyWorktreeMarker = (folder: string) =>
+    linkedAdminDir(folder).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      Effect.map(Option.map((admin) => path.join(admin, "t3-early"))),
+      Effect.map(Option.getOrUndefined),
+    );
+
+  // By project folder: a worktree created while the message that will use it is typed.
+  const makeEarlyWorktree = (path: string, commitSha: string) => ({
+    path,
+    commitSha,
+    ready: Deferred.makeUnsafe<string | undefined, GitCommandError>(),
+    used: Deferred.makeUnsafe<void>(),
+  });
+  const earlyWorktrees = new Map<string, ReturnType<typeof makeEarlyWorktree>>();
+
   const createWorktree = Effect.fn("createWorktree")(function* (
     input: Parameters<GitVcsDriver.GitVcsDriver["Service"]["createWorktree"]>[0],
     options: Parameters<GitVcsDriver.GitVcsDriver["Service"]["createWorktree"]>[1],
@@ -10546,6 +10568,61 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             worktreePath = `${basePath}-${suffix}`;
           }
         }
+        const early = input.path == null ? earlyWorktrees.get(input.cwd) : undefined;
+        if (early && newRefName) {
+          const ref = `refs/heads/${newRefName}`;
+          const git = (cwd: string, ...args: string[]) =>
+            runGit("GitVcsDriver.createWorktree.useEarly", cwd, args);
+          const { commitSha } = yield* resolveCommit({ cwd: input.cwd, revision: ref });
+          const taken = Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              // Only one move can succeed, so neither a second send nor its deletion can share it.
+              const moved = yield* restore(Deferred.await(early.ready)).pipe(
+                // Its refresh holds the index lock, and on Windows its folder.
+                Effect.tap(FiberMap.remove(indexRefreshes, early.path)),
+                Effect.tap(git(input.cwd, "worktree", "move", "--", early.path, worktreePath)),
+                Effect.tap((marker) =>
+                  marker ? fileSystem.remove(marker).pipe(Effect.ignore) : Effect.void,
+                ),
+                Effect.isSuccess,
+              );
+              if (!moved) return false;
+              yield* Deferred.succeed(early.used, undefined);
+              const target = { cwd: input.cwd, path: worktreePath, force: true };
+              yield* git(worktreePath, "symbolic-ref", "HEAD", ref).pipe(
+                Effect.onError(() => removeWorktree(target).pipe(Effect.ignore)),
+              );
+              // As a new checkout: a retry after a crash finds what this creation left by its lock.
+              const locked =
+                lockReason !== undefined &&
+                (yield* git(
+                  input.cwd,
+                  "worktree",
+                  "lock",
+                  "--reason",
+                  lockReason,
+                  "--",
+                  worktreePath,
+                ).pipe(Effect.isSuccess));
+              const remove = (
+                locked
+                  ? releaseWorktreeRegistration(input.cwd, resolveCommonDir, lockReason, true)
+                  : removeWorktree(target)
+              ).pipe(Effect.ignore);
+              // Held back until now, as the hook may use the branch or keep the folder's path.
+              yield* restore(
+                runPostCheckoutHook(execute, { cwd: input.cwd, worktreePath, commit: commitSha }),
+              ).pipe(Effect.onInterrupt(() => remove));
+              if (onWorktreeClaimed) {
+                yield* onWorktreeClaimed(worktreePath, checkoutRef);
+                claimed = true;
+              }
+              return true;
+            }),
+          );
+          if (commitSha === early.commitSha && (yield* taken))
+            return { worktreePath, cloned: null };
+        }
         const stockCheckout = executeGitWithStableDiagnostics(
           "GitVcsDriver.createWorktree",
           input.cwd,
@@ -10725,6 +10802,141 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       },
     };
   });
+
+  // Removal without force would still drop ignored files and commits that no ref holds.
+  const removeIfAbandoned = Effect.fn("GitVcsDriver.removeIfAbandoned")(function* (
+    cwd: string,
+    folder: string,
+  ) {
+    const marker = yield* earlyWorktreeMarker(folder);
+    if (!marker) return;
+    const contents = yield* readBoundedMetadataFile(marker, 256);
+    const [name, commit, extra] = contents?.split("\n") ?? [];
+    const folderName = path.basename(folder);
+    if (!commit || extra !== undefined || (folderName !== name && folderName !== `${name}-unused`))
+      return;
+    const operation = "GitVcsDriver.removeAbandonedEarlyWorktrees";
+    const status = [
+      "status",
+      "--porcelain=v2",
+      "--branch",
+      "--ignored",
+      "--untracked-files=normal",
+    ];
+    const expected = `# branch.oid ${commit}\n# branch.head (detached)\n`;
+    if ((yield* runGitStdout(operation, folder, status)) !== expected) return;
+    const refs = ["--branches", "--remotes", "--tags"];
+    const unsaved = ["rev-list", "--max-count=1", "HEAD", "--not", ...refs];
+    if ((yield* runGitStdout(operation, folder, unsaved)) !== "") return;
+
+    // A concurrent commit can leave status clean. Recheck the detached HEAD under Git's lock
+    // and hold it through removal. Reftable uses a placeholder HEAD and ignores this lock.
+    const head = path.join(path.dirname(marker), "HEAD");
+    const lock = `${head}.lock`;
+    yield* Effect.acquireUseRelease(
+      fileSystem.writeFile(lock, new Uint8Array(), { flag: "wx" }),
+      () =>
+        Effect.gen(function* () {
+          if ((yield* readBoundedMetadataFile(head, 128)) !== `${commit}\n`) return;
+          yield* removeWorktree({ cwd, path: folder });
+        }),
+      () => fileSystem.remove(lock).pipe(Effect.ignore),
+    );
+  });
+
+  /** Deletes this repository's early worktrees that a killed server left, unless they hold work. */
+  const removeAbandonedEarlyWorktrees = Effect.fn("removeAbandonedEarlyWorktrees")(
+    function* (cwd: string, directory: string) {
+      const now = yield* Clock.currentTimeMillis;
+      for (const name of yield* fileSystem.readDirectory(directory)) {
+        if (!name.startsWith(EARLY_WORKTREE_PREFIX)) continue;
+        const folder = path.join(directory, name);
+        yield* fileSystem.lstat(folder).pipe(
+          Effect.map(
+            // Another server can share this directory, and its own is minutes old at most.
+            ({ type, mtime }) =>
+              type === "Directory" &&
+              now - (Option.getOrUndefined(mtime)?.getTime() ?? now) > EARLY_WORKTREE_ABANDONED_MS,
+          ),
+          Effect.flatMap((old) => (old ? removeIfAbandoned(cwd, folder) : Effect.void)),
+          Effect.uninterruptible,
+          Effect.ignore,
+        );
+      }
+    },
+    (effect) => Effect.ignore(effect),
+  );
+
+  /** Keeps a worktree until a thread moves it, five minutes pass or the caller goes. */
+  const createWorktreeAhead = Effect.fn("createWorktreeAhead")(
+    function* (
+      input: Parameters<GitVcsDriver.GitVcsDriver["Service"]["createWorktree"]>[0],
+      options?: GitVcsDriver.CreateWorktreeOptions,
+    ) {
+      const { cwd } = input;
+      if (!(yield* gitAtLeast(cwd, 36))) {
+        return yield* new GitCommandError({
+          operation: "GitVcsDriver.createWorktreeAhead",
+          command: "git hook run",
+          cwd,
+          detail: "Preparing a worktree while typing needs Git 2.36 or newer.",
+        });
+      }
+      const { commitSha } =
+        (input.startFromOrigin ? yield* fetchWorktreeBaseCommit(input) : null) ??
+        (yield* resolveCommit({ cwd, revision: input.refName }));
+      // Beside the final one, so moving it never leaves the drive or needs a new folder.
+      const directory = yield* worktreeParentDirectory(cwd, options?.worktreesDirectory);
+      if (directory === null) {
+        return yield* new GitCommandError({
+          operation: "GitVcsDriver.createWorktreeAhead",
+          command: "git worktree add",
+          cwd,
+          detail: "The worktree location is not a usable folder.",
+        });
+      }
+      const folder = path.join(directory, `${EARLY_WORKTREE_PREFIX}${yield* random.uuidV4()}`);
+      const unused = `${folder}-unused`;
+      const early = makeEarlyWorktree(folder, commitSha);
+      earlyWorktrees.set(cwd, early);
+      const detached = { cwd, refName: commitSha, path: folder };
+      // Git cannot move a worktree whose submodules are checked out; the thread's own launch does it.
+      const ahead = { ...options, submodules: "none" } as const;
+      yield* createWorktree(detached, ahead, readGitCommonDir(cwd)).pipe(
+        Effect.provideService(GitVcsDriver.RepositoryHooks, { _tag: "none" }),
+        Effect.andThen(
+          Effect.gen(function* () {
+            const marker = yield* earlyWorktreeMarker(folder);
+            if (!marker) return undefined;
+            const contents = `${path.basename(folder)}\n${commitSha}`;
+            yield* fileSystem.writeFileString(marker, contents, { flag: "wx" });
+            return marker;
+          }).pipe(Effect.orElseSucceed(() => undefined)),
+        ),
+        Deferred.into(early.ready),
+        // Killed midway, Git can leave a folder it refuses to remove.
+        Effect.uninterruptible,
+        Effect.andThen(removeAbandonedEarlyWorktrees(cwd, directory)),
+        Effect.andThen(Deferred.await(early.used)),
+        Effect.timeoutOption("5 minutes"),
+        // Moved aside first, as a thread could still take a folder that is being emptied.
+        Effect.ensuring(
+          Effect.sync(() => earlyWorktrees.get(cwd) === early && earlyWorktrees.delete(cwd)).pipe(
+            Effect.andThen(
+              runGit("GitVcsDriver.createWorktree.drop", cwd, ["worktree", "move", folder, unused]),
+            ),
+            Effect.as(unused),
+            Effect.orElseSucceed(() => folder),
+            Effect.flatMap((path) => removeWorktree({ cwd, path, force: true })),
+            Effect.ignore,
+          ),
+        ),
+      );
+      return { worktree: { path: folder, refName: commitSha } };
+    },
+    // Every edit asks again once this ends, so a failed fetch must not end it at once.
+    Effect.tapError(() => Effect.sleep("5 minutes")),
+  );
 
   const fetchRefIntoBranch: GitVcsDriver.GitVcsDriver["Service"]["fetchRefIntoBranch"] = Effect.fn(
     "GitVcsDriver.fetchRefIntoBranch",
@@ -12069,6 +12281,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     resolveBranchName,
     listRefs,
     createWorktree: Effect.fnUntraced(function* (input, options) {
+      if (input.ahead) return yield* createWorktreeAhead(input, options);
       // Share a successful common-dir lookup across naming, unlock, and invalidation; retry null/errors.
       let cachedCommonDir: string | null = null;
       const resolveCommonDir = Effect.gen(function* () {
