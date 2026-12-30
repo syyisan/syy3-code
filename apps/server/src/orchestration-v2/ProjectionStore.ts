@@ -3502,7 +3502,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             case "node.updated": {
               const payloadJson = yield* encodeNodePayload(event.payload);
               const payload = parseEncodedPayload(payloadJson);
-              yield* sql`
+              const insert = sql`
               INSERT INTO orchestration_v2_projection_nodes (
                 node_id,
                 thread_id,
@@ -3532,6 +3532,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${payloadJson}
               )
               ON CONFLICT(node_id)
+            `;
+              // As for messages: a node keeps its IDs, so leave their indexes alone.
+              const written = yield* sql`${insert}
+              DO UPDATE SET
+                status = excluded.status,
+                started_at = excluded.started_at,
+                completed_at = excluded.completed_at,
+                payload_json = excluded.payload_json
+              WHERE thread_id IS excluded.thread_id
+                AND run_id IS excluded.run_id
+                AND parent_node_id IS excluded.parent_node_id
+                AND root_node_id IS excluded.root_node_id
+                AND kind IS excluded.kind
+                AND provider_thread_id IS excluded.provider_thread_id
+                AND provider_turn_id IS excluded.provider_turn_id
+              RETURNING node_id
+            `;
+              if (written.length > 0) break;
+              yield* sql`${insert}
               DO UPDATE SET
                 thread_id = excluded.thread_id,
                 run_id = excluded.run_id,
@@ -4010,10 +4029,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               )
               ON CONFLICT(turn_item_id)
             `;
-              // As for messages: leave the indexes alone while the item is still running.
-              if (isOrchestrationV2WorkActive(event.payload.status)) {
-                const written = yield* sql`
+              // As for messages: leave alone the indexes of columns that stay the same. A running item
+              // usually repeats its status; a settling one changes it.
+              const active = isOrchestrationV2WorkActive(event.payload.status);
+              const written = yield* sql`
                   ${insert} DO UPDATE SET
+                    ${
+                      active
+                        ? sql``
+                        : sql`status = excluded.status,
+                    inline_work_output = excluded.inline_work_output,`
+                    }
                     updated_at = excluded.updated_at,
                     payload_json = excluded.payload_json
                   WHERE thread_id IS excluded.thread_id
@@ -4024,12 +4050,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     AND parent_item_id IS excluded.parent_item_id
                     AND ordinal IS excluded.ordinal
                     AND type IS excluded.type
-                    AND status IS excluded.status
-                    AND inline_work_output IS excluded.inline_work_output
+                    ${
+                      active
+                        ? sql`AND status IS excluded.status
+                    AND inline_work_output IS excluded.inline_work_output`
+                        : sql``
+                    }
                   RETURNING turn_item_id
                 `;
-                if (written.length > 0) break;
-              }
+              if (written.length > 0) break;
               yield* sql`${insert}
               DO UPDATE SET
                 thread_id = excluded.thread_id,

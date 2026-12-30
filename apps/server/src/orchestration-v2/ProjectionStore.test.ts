@@ -6388,6 +6388,108 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
+  it.effect("a settling item or node leaves the indexes of its IDs alone until one changes", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = yield* addRolledBackRecoveryCandidate("settling-index-writes");
+      const runId = RunId.make("run:settling-index-writes:rolled-back");
+      const startedAt = DateTime.makeUnsafe("2026-01-02T03:04:05.000Z");
+      const itemId = TurnItemId.make("item:settling-index-writes");
+      const nodeId = NodeId.make("node:settling-index-writes");
+      const parentId = NodeId.make("node:settling-index-writes:parent");
+      yield* sql`CREATE TEMP TABLE id_index_writes (row_id TEXT)`;
+      yield* sql`CREATE TEMP TRIGGER settling_item_index_writes
+        AFTER UPDATE OF thread_id ON main.orchestration_v2_projection_turn_items
+        BEGIN INSERT INTO id_index_writes VALUES (new.turn_item_id); END`;
+      yield* sql`CREATE TEMP TRIGGER settling_node_index_writes
+        AFTER UPDATE OF thread_id ON main.orchestration_v2_projection_nodes
+        BEGIN INSERT INTO id_index_writes VALUES (new.node_id); END`;
+
+      const write = (step: number, settled: boolean, late: boolean) =>
+        Effect.gen(function* () {
+          const updatedAt = DateTime.add(startedAt, { seconds: step });
+          const state = {
+            status: settled ? ("completed" as const) : ("running" as const),
+            startedAt,
+            completedAt: settled ? updatedAt : null,
+          };
+          yield* store.apply({
+            id: EventId.make(`event:settling-index-writes:node:${step}`),
+            type: "node.updated",
+            threadId,
+            runId,
+            occurredAt: updatedAt,
+            payload: {
+              id: nodeId,
+              threadId,
+              runId,
+              parentNodeId: late ? parentId : null,
+              rootNodeId: nodeId,
+              kind: "tool_call",
+              countsForRun: false,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              runtimeRequestId: null,
+              checkpointScopeId: null,
+              ...state,
+            },
+          });
+          yield* store.apply({
+            id: EventId.make(`event:settling-index-writes:item:${step}`),
+            type: "turn-item.updated",
+            threadId,
+            runId,
+            occurredAt: updatedAt,
+            payload: {
+              id: itemId,
+              threadId,
+              runId,
+              nodeId: late ? nodeId : null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              type: "command_execution",
+              title: "Command",
+              input: "ls",
+              updatedAt,
+              ...state,
+            },
+          });
+        });
+      const rows = Effect.gen(function* () {
+        return [
+          ...(yield* sql`SELECT status, parent_node_id AS late, completed_at IS NULL AS open
+            FROM orchestration_v2_projection_nodes WHERE node_id = ${nodeId}`),
+          ...(yield* sql`SELECT status, node_id AS late,
+              json_extract(payload_json, '$.completedAt') IS NULL AS open
+            FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ${itemId}`),
+        ];
+      });
+
+      yield* write(1, false, false);
+      yield* write(2, true, false);
+      assert.deepStrictEqual(yield* sql`SELECT row_id FROM id_index_writes`, []);
+      assert.deepStrictEqual(yield* rows, [
+        { status: "completed", late: null, open: 0 },
+        { status: "completed", late: null, open: 0 },
+      ]);
+
+      yield* write(3, true, true);
+      assert.deepStrictEqual(yield* sql`SELECT row_id FROM id_index_writes`, [
+        { row_id: nodeId },
+        { row_id: itemId },
+      ]);
+      assert.deepStrictEqual(yield* rows, [
+        { status: "completed", late: parentId, open: 0 },
+        { status: "completed", late: nodeId, open: 0 },
+      ]);
+    }),
+  );
+
   it.effect(
     "SQL recovery selects unfinished runless native subagents",
     () => runlessNativeSubagentNeedsRecovery,

@@ -172,6 +172,7 @@ export const migrationManifest = [
   [196, "WorkflowOpenedRunReceipts"],
   [197, "PeerLinkReachabilityErrors"],
   [198, "WorkflowRunReferenceLookup"],
+  [199, "FewerEventIndexWrites"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };

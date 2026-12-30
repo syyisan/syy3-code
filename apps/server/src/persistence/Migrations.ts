@@ -198,6 +198,7 @@ import Migration195 from "./Migrations/195_DeletedThreadCleanupClaims.ts";
 import Migration196 from "./Migrations/196_WorkflowOpenedRunReceipts.ts";
 import Migration197 from "./Migrations/197_PeerLinkReachabilityErrors.ts";
 import Migration198 from "./Migrations/198_WorkflowRunReferenceLookup.ts";
+import Migration199 from "./Migrations/199_FewerEventIndexWrites.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration001],
@@ -379,6 +380,7 @@ const migrationEntries = [
   [196, "WorkflowOpenedRunReceipts", Migration196],
   [197, "PeerLinkReachabilityErrors", Migration197],
   [198, "WorkflowRunReferenceLookup", Migration198],
+  [199, "FewerEventIndexWrites", Migration199],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -388,13 +390,13 @@ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name]
 // new ones. The numbers are the fork's, which differ from upstream's past 80.
 const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
   60, 62, 64, 66, 68, 69, 72, 73, 103, 104, 107, 108, 110, 114, 116, 117, 121, 154, 156, 159, 168,
-  188, 189, 192, 193,
+  188, 189, 192, 193, 199,
 ]);
 
-// TimelineHistoryReadIndexes, the newest migration that reads every turn item. Reading ahead built
+// FewerEventIndexWrites, the newest migration that reads every event. Reading ahead built
 // RunUpdatedEventIndex and TurnItemUserMessageRunIndex over ten times faster on a cold 2.5 GB
 // database. Move this to a newer migration that reads as much.
-const PREFETCHED_MIGRATION_ID = 193;
+const PREFETCHED_MIGRATION_ID = 199;
 
 // TimelineHistoryReadIndexes, the newest migration that can outlast the fixed 30-minute deadline of older
 // service launchers on a large database. Under one, a remote update refuses a large database with it
