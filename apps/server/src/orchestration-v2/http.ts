@@ -144,6 +144,7 @@ export const layer = HttpApiBuilder.group(
           readThreads: (threadIds) =>
             threadManagement.readShellSnapshot({
               location: "active",
+              isolateUnreadable: true,
               ...(threadIds === undefined ? {} : { threadIds }),
             }),
           listProjects: projectStore.listShells(),

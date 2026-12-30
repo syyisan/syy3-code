@@ -658,6 +658,12 @@ export interface ShellSnapshotOptions {
   readonly worktreePath?: string;
   readonly threadIds?: ReadonlyArray<ThreadId>;
   readonly groupId?: string;
+  /**
+   * Lists a thread with an unreadable row from its columns instead of failing the read. Combine it
+   * only with `location` and `threadIds`. Reads that decide whether to remove or reuse something
+   * leave it off, because the placeholder reports no work and may lack a worktree.
+   */
+  readonly isolateUnreadable?: boolean;
 }
 
 /** What a shell subscriber's trims read from an active thread, without building its shell. */
@@ -1813,9 +1819,11 @@ const encodeTimelineIntervals = Schema.encodeEffect(
   ),
 );
 const shellIndexLineage = (row: {
+  readonly thread_id: string;
   readonly relationship_to_parent: string | null;
   readonly parent_thread_id: string | null;
-  readonly root_thread_id: string;
+  /** Null when the payload is not valid JSON. */
+  readonly root_thread_id: string | null;
   readonly side_chat: number | null;
   readonly workflow_step: number | null;
 }): OrchestrationV2ThreadShell["lineage"] => ({
@@ -1824,10 +1832,20 @@ const shellIndexLineage = (row: {
     row.relationship_to_parent === "fork" || row.relationship_to_parent === "subagent"
       ? row.relationship_to_parent
       : null,
-  rootThreadId: ThreadId.make(row.root_thread_id),
+  rootThreadId: ThreadId.make(row.root_thread_id ?? row.thread_id),
   ...(row.side_chat === null ? {} : { sideChat: row.side_chat === 1 }),
   ...(row.workflow_step === null ? {} : { workflowStep: row.workflow_step === 1 }),
 });
+
+/** SQLite reports a damaged payload only in its message; other failures must not pass for one. */
+const isMalformedJsonError = (error: unknown): boolean => {
+  let current = error;
+  for (let depth = 0; depth < 8 && current instanceof Error; depth += 1) {
+    if (current.message.includes("malformed JSON")) return true;
+    current = current.cause;
+  }
+  return false;
+};
 
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const encodeRowIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.Number)));
@@ -12176,33 +12194,257 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return shells;
     });
 
+    type ShellRows = NonNullable<Effect.Success<ReturnType<typeof readShellRows>>>;
+
+    /** One part per thread, so a payload that does not decode affects only its own thread. */
+    const splitShellRows = (rows: ShellRows): ReadonlyArray<ShellRows> => {
+      const itemCounts = Map.groupBy(rows.shellItemCountRows, (row) => row.thread_id);
+      const providerThreads = Map.groupBy(rows.providerThreadRows, (row) => row.thread_id);
+      const pendingTurnItems = Map.groupBy(rows.pendingTurnItemRows, (row) => row.thread_id);
+      const forks = new Map(rows.forkRows.map((row) => [row.thread_id, row]));
+      const runs = Map.groupBy(rows.runRows, (row) => row.thread_id);
+      return rows.threadRows.map((row) => {
+        const ancestry = new Map<string, ShellForkRow>();
+        let fork = row.inherits_history === 1 ? forks.get(row.thread_id) : undefined;
+        while (fork !== undefined && !ancestry.has(fork.thread_id)) {
+          ancestry.set(fork.thread_id, fork);
+          fork = forks.get(fork.source_thread_id);
+        }
+        const forkRows = [...ancestry.values()];
+        return {
+          threadRows: [row],
+          forkRows,
+          runRows: [...new Set(forkRows.map((entry) => entry.source_thread_id))].flatMap(
+            (id) => runs.get(id) ?? [],
+          ),
+          shellItemCountRows: itemCounts.get(row.thread_id) ?? [],
+          providerThreadRows: providerThreads.get(row.thread_id) ?? [],
+          pendingTurnItemRows: pendingTurnItems.get(row.thread_id) ?? [],
+        };
+      });
+    };
+
+    /** SQLite does not name the row it could not parse, so halve the threads until it is alone. */
+    const readIsolatedShellRows = Effect.fn("ProjectionStore.readIsolatedShellRows")(function* (
+      options: ShellSnapshotOptions,
+    ) {
+      const { location, threadIds } = options;
+      const candidates = yield* sql<{ readonly thread_id: string; readonly readable: number }>`
+        SELECT t.thread_id, json_valid(t.payload_json) AS readable
+        FROM orchestration_v2_projection_threads t
+        WHERE t.deleted_at IS NULL${
+          location === undefined
+            ? sql``
+            : location === "active"
+              ? sql` AND t.archived_at IS NULL`
+              : sql` AND t.archived_at IS NOT NULL`
+        }${
+          threadIds === undefined
+            ? sql``
+            : sql` AND t.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))`
+        }
+        ORDER BY t.updated_at ASC, t.thread_id ASC
+      `;
+      const unreadableIds: Array<ThreadId> = [];
+      const readableIds: Array<ThreadId> = [];
+      for (const row of candidates) {
+        (row.readable === 1 ? readableIds : unreadableIds).push(ThreadId.make(row.thread_id));
+      }
+      const parts: Array<ShellRows> = [];
+      const pending = [readableIds];
+      while (pending.length > 0) {
+        const ids = pending.pop()!;
+        if (ids.length === 0) continue;
+        const read = yield* selectShellThreadRows(undefined, { ...options, threadIds: ids }).pipe(
+          Effect.flatMap(readShellRows),
+          Effect.map((rows) => ({ rows })),
+          Effect.catch((error) =>
+            isMalformedJsonError(error) ? Effect.succeed(null) : Effect.fail(error),
+          ),
+        );
+        if (read !== null) {
+          if (read.rows !== null) parts.push(read.rows);
+        } else if (ids.length === 1) {
+          unreadableIds.push(ids[0]!);
+        } else {
+          const middle = Math.ceil(ids.length / 2);
+          pending.push(ids.slice(middle), ids.slice(0, middle));
+        }
+      }
+      return { parts, unreadableIds };
+    });
+
+    /** Placeholders for unreadable threads; opening one reports why it cannot be read. */
+    const readUnreadableShells = Effect.fn("ProjectionStore.readUnreadableShells")(function* (
+      threadIds: ReadonlyArray<ThreadId>,
+    ) {
+      const rows = yield* sql<
+        ThreadPayloadRow & {
+          readonly thread_id: string;
+          readonly project_id: string;
+          readonly title: string;
+          readonly provider_instance_id: string;
+          readonly runtime_mode: string;
+          readonly interaction_mode: string;
+          readonly created_at: string;
+          readonly archived_at: string | null;
+        }
+      >`
+        SELECT thread_id, project_id, title, provider_instance_id, runtime_mode, interaction_mode,
+          created_at, updated_at, archived_at, payload_json
+        FROM orchestration_v2_projection_threads
+        WHERE deleted_at IS NULL
+          AND thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
+      `;
+      yield* Effect.logWarning("Listed threads with unreadable rows without their details", {
+        threadIds,
+      });
+      const shells: Array<OrchestrationV2ThreadShell> = [];
+      for (const row of rows) {
+        const shell = yield* decodeThreadRow(row).pipe(
+          Effect.catch(() =>
+            decodeThreadPayload(
+              JSON.stringify({
+                createdBy: "user",
+                creationSource: "server",
+                id: row.thread_id,
+                projectId: row.project_id,
+                title: row.title,
+                providerInstanceId: row.provider_instance_id,
+                modelSelection: { instanceId: row.provider_instance_id, model: "unknown" },
+                runtimeMode: row.runtime_mode,
+                interactionMode: row.interaction_mode,
+                branch: null,
+                worktreePath: null,
+                activeProviderThreadId: null,
+                lineage: {
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                  rootThreadId: row.thread_id,
+                },
+                forkedFrom: null,
+                createdAt: row.created_at,
+                updatedAt: row.updated_at,
+                archivedAt: row.archived_at,
+                deletedAt: null,
+              }),
+            ),
+          ),
+          Effect.map((thread) =>
+            shellFromState({
+              state: {
+                thread,
+                latestRunId: null,
+                latestRunStatus: "idle",
+                latestRunRequestedAt: null,
+                latestRunStartedAt: null,
+                latestRunCompletedAt: null,
+                latestRunStopRequested: false,
+                latestRunBackgroundWake: false,
+                latestRunQuiet: false,
+                activeRunId: null,
+                blockedOnThreadWait: false,
+                handoffBlocked: false,
+                activityRunStatus: null,
+                activityRunStartedAt: null,
+                ...threadErrorSummary(null, null),
+                pendingRuntimeRequest: null,
+                latestUserMessageAt: null,
+                latestUserAuthoredMessageAt: null,
+                hasActionableProposedPlan: false,
+                hasSettledSubagents: false,
+                pendingBackgroundTasks: [],
+                providerInstanceHistory: [],
+                goal: null,
+                itemCount: 0,
+                updatedAt: thread.updatedAt,
+              },
+              visibleItemCount: 0,
+            }),
+          ),
+          Effect.exit,
+        );
+        if (shell._tag === "Success") shells.push(shell.value);
+        else {
+          yield* Effect.logWarning("Left out a thread whose columns are unreadable too", {
+            threadId: row.thread_id,
+          });
+        }
+      }
+      return shells;
+    }, NodeSqliteClient.readOnly);
+
     const readShellSnapshotRows = Effect.fn("ProjectionStore.readShellSnapshotRows")(function* (
       options: ShellSnapshotOptions | undefined,
     ) {
       const worktreePath = options?.worktreePath;
       const worktreeKey =
         worktreePath === undefined ? undefined : normalizeProjectPathForComparison(worktreePath);
-      const targetThreadRows = (yield* selectShellThreadRows(undefined, options)).filter(
-        (row) =>
-          worktreePath === undefined ||
-          (row.worktree_path !== null &&
-            normalizeProjectPathForComparison(row.worktree_path) === worktreeKey),
+      const isolateUnreadable = options?.isolateUnreadable === true;
+      const { parts, unreadableIds } = yield* selectShellThreadRows(undefined, options).pipe(
+        Effect.map((rows) =>
+          rows.filter(
+            (row) =>
+              worktreePath === undefined ||
+              (row.worktree_path !== null &&
+                normalizeProjectPathForComparison(row.worktree_path) === worktreeKey),
+          ),
+        ),
+        Effect.flatMap(readShellRows),
+        Effect.map((rows) => ({
+          parts: rows === null ? [] : [rows],
+          unreadableIds: [] as ReadonlyArray<ThreadId>,
+        })),
+        Effect.catch((error) =>
+          isolateUnreadable && isMalformedJsonError(error)
+            ? readIsolatedShellRows(options)
+            : Effect.fail(error),
+        ),
       );
-      const rows = yield* readShellRows(targetThreadRows);
       const sequenceRows = yield* sql<{ readonly snapshot_sequence: number | null }>`
         SELECT MAX(sequence) AS snapshot_sequence
         FROM orchestration_events
         WHERE application_event_version = 2
           AND aggregate_kind = 'thread'
       `;
-      return { rows, snapshotSequence: sequenceRows[0]?.snapshot_sequence ?? 0 };
+      return {
+        parts,
+        unreadableIds,
+        isolateUnreadable,
+        snapshotSequence: sequenceRows[0]?.snapshot_sequence ?? 0,
+      };
     });
 
     const decodeShellSnapshot = Effect.fn("ProjectionStore.decodeShellSnapshot")(function* ({
-      rows,
+      parts,
+      unreadableIds: unreadableRowIds,
+      isolateUnreadable,
       snapshotSequence,
     }: Effect.Success<ReturnType<typeof readShellSnapshotRows>>) {
-      const shells = yield* decodeShells(rows);
+      const shells: Array<OrchestrationV2ThreadShell> = [];
+      const unreadableIds = [...unreadableRowIds];
+      for (const part of parts) {
+        const decoded = yield* Effect.exit(decodeShells(part));
+        if (decoded._tag === "Success") {
+          shells.push(...decoded.value);
+          continue;
+        }
+        if (!isolateUnreadable) return yield* decoded;
+        for (const single of splitShellRows(part)) {
+          const shell = yield* Effect.exit(decodeShells(single));
+          if (shell._tag === "Success") shells.push(...shell.value);
+          else unreadableIds.push(ThreadId.make(single.threadRows[0]!.thread_id));
+        }
+      }
+      if (unreadableIds.length > 0) {
+        shells.push(...(yield* readUnreadableShells(unreadableIds)));
+        // Same order as selectShellThreadRows.
+        shells.sort(
+          (left, right) =>
+            DateTime.toEpochMillis(left.updatedAt) - DateTime.toEpochMillis(right.updatedAt) ||
+            (left.id < right.id ? -1 : 1),
+        );
+      }
       return {
         schemaVersion: ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
         snapshotSequence,
@@ -12709,9 +12951,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return rows[0] === undefined ? null : ThreadId.make(rows[0].thread_id);
     }, Effect.mapError(shellSnapshotReadError));
 
-    const listOlderSettledThreads: ProjectionStoreV2Shape["listOlderSettledThreads"] = Effect.fn(
-      "ProjectionStore.listOlderSettledThreads",
-    )(function* ({ before, projectIds, limit }) {
+    const readOlderSettledThreads = Effect.fn("ProjectionStore.readOlderSettledThreads")(function* (
+      { before, projectIds, limit }: Parameters<ProjectionStoreV2Shape["listOlderSettledThreads"]>[0],
+      skipMalformed: boolean,
+    ) {
       // GROUP BY favors the project index. Use it for project lookups, but keep global reads
       // inside the active shell index without seeking thread payloads.
       const index =
@@ -12719,7 +12962,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ? sql`INDEXED BY orchestration_v2_projection_threads_active_shell_idx`
           : sql``;
       const field = (path: string) => {
-        const raw = sql.literal(`json_extract(t.payload_json, '${path}')`);
+        const raw = skipMalformed
+          ? indexedField(path)
+          : sql.literal(`json_extract(t.payload_json, '${path}')`);
         if (projectIds !== undefined) return raw;
         // An indexed root id proves json_valid. Otherwise let json_extract handle legacy
         // payloads and raise the same error for malformed JSON.
@@ -12774,7 +13019,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           count: row.count,
         })),
       };
-    }, Effect.mapError(shellSnapshotReadError));
+    });
+
+    const listOlderSettledThreads: ProjectionStoreV2Shape["listOlderSettledThreads"] = (input) =>
+      readOlderSettledThreads(input, false).pipe(
+        // The active shell lists a thread whose own payload is damaged, so a page leaves it out.
+        Effect.catch((error) =>
+          isMalformedJsonError(error) ? readOlderSettledThreads(input, true) : Effect.fail(error),
+        ),
+        Effect.mapError(shellSnapshotReadError),
+      );
 
     const getThreadShell: ProjectionStoreV2Shape["getThreadShell"] = (threadId) =>
       sql.withTransaction(selectShellThreadRows(threadId).pipe(Effect.flatMap(readShellRows))).pipe(
