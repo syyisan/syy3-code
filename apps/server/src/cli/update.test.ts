@@ -831,6 +831,8 @@ it.layer(NodeServices.layer)("t3 update while another update runs", (it) => {
 
   const start = Effect.fnUntraced(function* (options: {
     readonly state: string | undefined;
+    readonly stateAfterPreflight?: string;
+    readonly unreadableState?: boolean;
     readonly problems?: BootService.BootServiceStatus["problems"];
     readonly install?: Effect.Effect<never, BootService.BootServiceError>;
   }) {
@@ -844,6 +846,7 @@ it.layer(NodeServices.layer)("t3 update while another update runs", (it) => {
     yield* fs.writeFileString(runtime.sentinelPath, `${target}\n`);
     const statePath = path.join(baseDir, "runtime", SERVICE_STATE_FILE);
     if (options.state !== undefined) yield* fs.writeFileString(statePath, options.state);
+    if (options.unreadableState) yield* fs.makeDirectory(statePath);
     let installs = 0;
     const service = Layer.mock(BootService.BootService, {
       status: Effect.succeed<BootService.BootServiceStatus>({
@@ -874,7 +877,11 @@ it.layer(NodeServices.layer)("t3 update while another update runs", (it) => {
     const runner = ProcessRunner.ProcessRunner.of({
       run: (input) =>
         input.args?.includes("__service-preflight") === true
-          ? unrelatedLsof.run(input).pipe(
+          ? (options.stateAfterPreflight === undefined
+              ? Effect.void
+              : fs.writeFileString(statePath, options.stateAfterPreflight).pipe(Effect.orDie)
+            ).pipe(
+              Effect.andThen(unrelatedLsof.run(input)),
               Effect.map((result) => ({
                 ...result,
                 stdout: JSON.stringify({
@@ -937,6 +944,27 @@ it.layer(NodeServices.layer)("t3 update while another update runs", (it) => {
       Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provideService(HostProcess.Environment, { PATH: "" }),
     );
+
+  it.effect("does not reinstall a service that finished updating during staging", () =>
+    Effect.gen(function* () {
+      const run = yield* start({
+        state: recorded({ status: "committed", targetVersion: fromVersion }),
+        stateAfterPreflight: recorded({ status: "committed" }, target),
+      });
+      assert.isTrue(Exit.isSuccess(yield* run.finish(0)));
+      assert.include(run.output(), `Background service already on ${target}`);
+      assert.equal(run.installs(), 0);
+    }).pipe(onLinux),
+  );
+
+  it.effect("does not install when the update record cannot be read", () =>
+    Effect.gen(function* () {
+      const run = yield* start({ state: undefined, unreadableState: true });
+      const failure = failureOf(yield* run.finish(0));
+      assert.include(failure.message, "cannot tell whether the background service is updating");
+      assert.equal(run.installs(), 0);
+    }).pipe(onLinux, TestClock.withLive),
+  );
 
   it.effect("waits for an update to the same version, then reports it", () =>
     Effect.gen(function* () {
