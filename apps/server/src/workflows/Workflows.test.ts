@@ -1494,6 +1494,46 @@ it.effect.each(["stays live", "expires", "is delivered concurrently"] as const)(
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("reports delivery when an opening wait takes mail before the sender checks again", () =>
+  Effect.gen(function* () {
+    const buffered = yield* Deferred.make<void>();
+    const consumed = yield* Deferred.make<void>();
+    const store = Layer.effect(
+      WorkflowStore.WorkflowStore,
+      Effect.map(WorkflowStore.make, (real) =>
+        WorkflowStore.WorkflowStore.of({
+          ...real,
+          mailPut: (mail) =>
+            real.mailPut(mail).pipe(
+              Effect.tap(() => Deferred.succeed(buffered, undefined)),
+              Effect.tap(() => Deferred.await(consumed)),
+            ),
+        }),
+      ),
+    );
+    const { boot } = yield* harness(store);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const address = { workflow: "review", channel: "early-mail" };
+        const send = workflows.signal(address, { merge: true }, { id: "early-mail" });
+        const sent = yield* Effect.forkChild(send);
+        yield* Deferred.await(buffered);
+        const { runId } = yield* workflows.start(
+          "review",
+          { change: address.channel },
+          { idempotencyKey: address.channel },
+        );
+        const done = yield* workflows.waitFor(runId, status("completed"));
+        assert.equal(done.result, "2 checks, merge: true");
+        yield* Deferred.succeed(consumed, undefined);
+        assert.equal(yield* Fiber.join(sent), "delivered");
+        assert.equal(yield* send, "already_delivered");
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("a wait another signal claimed first wakes with that signal's value", () =>
   Effect.gen(function* () {
     // A second signal claims the wait just before the early mail is handed to it.

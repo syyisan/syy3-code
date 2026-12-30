@@ -1272,7 +1272,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     // The wait may have opened and looked for mail between the look above and this write.
     while (true) {
       const late = yield* store.waitAt(address);
-      if (late === undefined) return "buffered" as const;
+      if (late === undefined) break;
       if (yield* store.queuesForPlace(late.run_id, late.name)) {
         yield* store.mailDelete(options.id);
         return yield* notForQueue(late.name);
@@ -1281,7 +1281,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // Kept for a wait it fits; this one, the oldest on the channel, is not it.
       const woke = { expired: false, value: answerStamped(late, value, sender) };
       if (Result.isFailure(yield* checkOutput(schema, WorkflowStore.jsonText(woke.value)))) {
-        return "buffered" as const;
+        break;
       }
       const outcome = yield* store.mailDeliver(
         options.id,
@@ -1299,6 +1299,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       if (yield* store.signalSeen(options.id)) return "delivered" as const;
       return yield* new WorkflowInputError({ problem: "Buffered signal expired or was removed." });
     }
+    return (yield* store.signalSeen(options.id)) ? "delivered" : "buffered";
   });
   const signal: Workflows["Service"]["signal"] = Effect.fn("Workflows.signal")(
     function* (address, value, options) {
