@@ -9971,7 +9971,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         ...newestUserMessage("msg_kept"),
       ]);
       const now = yield* DateTime.now;
-      const turns = ["msg_kept", "msg_t3_turn_dropped"].map((nativeId, index) => ({
+      const turns = ["msg_kept", "msg_dropped"].map((nativeId, index) => ({
         id: ProviderTurnId.make(`provider-turn:rollback-history:${index}`),
         providerThreadId: thread.id,
         nodeId: NodeId.make(`node:rollback-history:${index}`),
