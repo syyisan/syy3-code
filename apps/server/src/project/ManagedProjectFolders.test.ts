@@ -1,4 +1,5 @@
 import { assert, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -27,6 +28,7 @@ import * as PlatformError from "effect/PlatformError";
 import { ChildProcessSpawner } from "effect/process";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
 import * as GitManager from "../git/GitManager.ts";
@@ -34,6 +36,7 @@ import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
+import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -383,7 +386,7 @@ it.effect("recreates the Scratch folder after it is deleted", () =>
   ),
 );
 
-it.effect.each(["moved", "owned", "missing"] as const)(
+it.effect.each(["moved", "owned", "missing", "rollback", "concurrent"] as const)(
   "relocates Scratch only to a usable destination (%s)",
   (destination) =>
     Effect.gen(function* () {
@@ -438,6 +441,84 @@ it.effect.each(["moved", "owned", "missing"] as const)(
       yield* Effect.gen(function* () {
         const scratch = yield* ManagedProjectFolders.ManagedProjectFolders;
         const threads = yield* ProjectionStore.ProjectionStoreV2;
+        if (destination === "concurrent") {
+          const commands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+          const events = yield* EventSink.EventSinkV2;
+          const planned = yield* Deferred.make<void>();
+          const publish = yield* Deferred.make<void>();
+          const saved = yield* commands
+            .withLock(
+              threadId,
+              Effect.gen(function* () {
+                const thread = yield* threads.getThread(threadId);
+                yield* Deferred.succeed(planned, undefined);
+                yield* Deferred.await(publish);
+                yield* events.write({
+                  events: [
+                    {
+                      id: EventId.make("thread-renamed-during-scratch-relocation"),
+                      type: "thread.metadata-updated",
+                      threadId,
+                      occurredAt: yield* DateTime.now,
+                      payload: { ...thread, title: "Renamed while starting" },
+                    },
+                  ],
+                });
+              }),
+            )
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(planned);
+          const waiting = yield* Deferred.make<void>();
+          const lock = commands.withLock;
+          const notifyLock: typeof lock = (id, effect) =>
+            Deferred.succeed(waiting, undefined).pipe(Effect.andThen(lock(id, effect)));
+          const spy = vi.spyOn(commands, "withLock").mockImplementation(notifyLock);
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              spy.mockRestore();
+            }),
+          );
+          const moved = yield* scratch.relocateScratchProject.pipe(Effect.forkChild);
+          yield* Effect.raceFirst(Deferred.await(waiting), Fiber.join(moved));
+          yield* Deferred.succeed(publish, undefined);
+          yield* Fiber.join(saved);
+          yield* Fiber.join(moved);
+          const thread = yield* threads.getThread(threadId);
+          assert.equal(thread.title, "Renamed while starting");
+          assert.equal(thread.worktreePath, path.join(newRoot, "notes"));
+          return;
+        }
+        if (destination === "rollback") {
+          const sql = yield* SqlClient.SqlClient;
+          const projects = yield* ProjectService.ProjectService;
+          yield* sql`
+            CREATE TRIGGER reject_scratch_project_event
+            BEFORE INSERT ON orchestration_events
+            WHEN NEW.aggregate_kind = 'project'
+            BEGIN SELECT RAISE(ABORT, 'review: project event write failed'); END
+          `;
+          assert.isTrue(Exit.isFailure(yield* Effect.exit(ensure)));
+          assert.equal(
+            Option.getOrThrow(yield* projects.getById(before.projectId)).workspaceRoot,
+            path.join(oldBaseDir, "scratch"),
+          );
+          assert.equal(
+            (yield* threads.getThread(threadId)).worktreePath,
+            path.join(oldBaseDir, "scratch", "notes"),
+          );
+          const [row] = yield* sql<{ count: number }>`
+            SELECT COUNT(*) AS count FROM orchestration_events
+            WHERE stream_id = ${threadId} AND event_type = 'thread.metadata-updated'
+          `;
+          assert.equal(row?.count, 0);
+          yield* sql`DROP TRIGGER reject_scratch_project_event`;
+          assert.equal((yield* ensure).projectId, before.projectId);
+          assert.equal(
+            (yield* threads.getThread(threadId)).worktreePath,
+            path.join(newRoot, "notes"),
+          );
+          return;
+        }
         if (destination !== "moved") {
           const projects = yield* ProjectService.ProjectService;
           if (destination === "owned") {
@@ -477,6 +558,7 @@ it.effect.each(["moved", "owned", "missing"] as const)(
       }).pipe(
         Effect.provide(
           ProjectionStore.layer.pipe(
+            Layer.provideMerge(RuntimeLayer.layerEventSink),
             Layer.provideMerge(
               layer(newBaseDir, {
                 databasePath: path.join(newBaseDir, "state.sqlite"),
@@ -500,6 +582,7 @@ it.effect.each(["moved", "owned", "missing"] as const)(
                   : {}),
               }),
             ),
+            Layer.provideMerge(ThreadCommandExecutor.layer),
           ),
         ),
       );

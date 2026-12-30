@@ -778,6 +778,42 @@ export const make = Effect.gen(function* () {
       ),
   );
 
+  const withThreadFolderMoveLocks = Effect.fn("ProjectService.withThreadFolderMoveLocks")(
+    function* <A, E, R>(projectId: ProjectId, previousRoot: string, write: Effect.Effect<A, E, R>) {
+      const snapshot = yield* threadProjections
+        .getShellSnapshot({ projectId })
+        .pipe(
+          Effect.mapError(
+            (cause) => new ProjectOperationError({ operation: "list-threads", projectId, cause }),
+          ),
+        );
+      const threads = new Map(
+        [...snapshot.threads, ...snapshot.archivedThreads].map((thread) => [thread.id, thread]),
+      );
+      const added = new Set<ThreadId>();
+      const lockOrder: ThreadId[] = [];
+      // Thread commands hold their own lock from the first read to the write.
+      // Acquire in the same parent-first order as archive and side-chat promotion.
+      for (const thread of threads.values()) {
+        if (thread.worktreePath === null || !isWithinRoot(path, thread.worktreePath, previousRoot))
+          continue;
+        const ancestors: ThreadId[] = [];
+        let current: typeof thread | undefined = thread;
+        while (current !== undefined && !added.has(current.id)) {
+          added.add(current.id);
+          ancestors.push(current.id);
+          const parentId: ThreadId | null = current.lineage.parentThreadId;
+          current = parentId === null ? undefined : threads.get(parentId);
+        }
+        lockOrder.push(...ancestors.reverse());
+      }
+      if (lockOrder.length === 0) return yield* write;
+      return yield* threadCommands.withDeletionLock(
+        lockOrder.reduceRight((effect, id) => threadCommands.withLock(id, effect), write),
+      );
+    },
+  );
+
   const update: ProjectService["Service"]["update"] = Effect.fn("ProjectService.update")(
     function* (input) {
       const existing = yield* readRow(input.projectId);
@@ -820,7 +856,8 @@ export const make = Effect.gen(function* () {
       } as const;
       // Checked against the row under the lock: an update that ran meanwhile may have moved the
       // project's folder or changed what it tracks.
-      yield* commit(
+      const movesThreadFolders = input.moveThreadFolders === true && workspaceRoot !== previousRoot;
+      const updateProject = commit(
         command,
         Effect.fnUntraced(function* (current) {
           if (current === undefined || current.deletedAt !== null) return command;
@@ -888,10 +925,13 @@ export const make = Effect.gen(function* () {
           return { ...command, trackedFolders };
         }),
         saveProjectSettings(input.projectId, input),
-        input.moveThreadFolders === true && workspaceRoot !== previousRoot
+        movesThreadFolders
           ? planThreadFolderMove(input.projectId, previousRoot, workspaceRoot)
           : undefined,
       );
+      yield* movesThreadFolders
+        ? withThreadFolderMoveLocks(input.projectId, previousRoot, updateProject)
+        : updateProject;
       if (workspaceRoot !== previousRoot || input.faviconPath !== undefined) {
         yield* projectEnrichment.invalidate([previousRoot, workspaceRoot]);
       }
