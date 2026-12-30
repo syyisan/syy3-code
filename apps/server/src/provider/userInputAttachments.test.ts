@@ -420,6 +420,41 @@ describe("question answer paths", () => {
       String.raw`{\rtf1\ansi{\fonttbl{\f0\fcharset178 A;}{\f0\fcharset0 B;}{\f1\fcharset0 C;}{\f2\fcharset178 D;}{\f2 E;}}{\stylesheet{\s0\f1\fcharset178 N;}}\f0 \'e3\f1\'e3\f2\'e3}`,
       "ããã",
     ],
+    [
+      "DOS US code page",
+      String.raw`{\rtf1\pc R\'82sum\'82 10\'9b {\ansicpg850 \'9b} \'9b}`,
+      "Résumé 10¢ ø ¢",
+    ],
+    [
+      "DOS multilingual code page",
+      String.raw`{\rtf1\pca R\'82sum\'82 10\'9b {\ansicpg437 \'9b} \'9b}`,
+      "Résumé 10ø ¢ ø",
+    ],
+    [
+      "character styles",
+      String.raw`{\rtf1\ansi{\stylesheet{\*\cs7\b Emphasis;}{\*\cs8\v Hidden;}{\*\cs9\deleted Deleted;}` +
+        String.raw`{\*\cs10\sbasedon8\i Draft;}{\*\cs11\sbasedon10\v0 Published;}}` +
+        String.raw`Status: {\b\*\cs7 Ready{\cs10 comment}{\cs9 old}}{\*\cs8 draft{\cs7 note}{\cs11  to}}` +
+        String.raw`{\v0\cs10  send}{\deleted0\cs9  now}` +
+        String.raw`{\v{\*\cs7 hidden}}{\deleted{\*\cs7 deleted}}{\*\cs missing ID}{\*\csother7 unknown}.}`,
+      "Status: Ready to send now.",
+    ],
+    [
+      "LibreOffice Symbol font",
+      String.raw`{\rtf1\ansi\deff0{\fonttbl{\f0\froman\fprq2\fcharset0 Times New Roman;}{\f1\froman\fprq2\fcharset2{\*\panose 05050102010706020507}Symbol;}{\f5\fnil\fprq0\fcharset2 Symbol;}{\f6\fnil\fprq2\fcharset2 Wingdings;}{\f7\fnil\fprq2\fcharset2 OpenSymbol;}}` +
+        String.raw`{Angle }{\f5\u-3999\'3f}{ = 5}{\f1\u-3919\'b1}{2 \u-3999\'3f}{\f1\u-3968\'3f}{\f6\u-3999\'3f}{\f7\u-3999\'3f}\par }`,
+      "Angle \u03b1 = 5\u00b12 \uf061\uf080\uf061\uf061",
+    ],
+    [
+      "position tabs",
+      String.raw`{\rtf1\ansi A\pmartabql B\pmartabqc C\pmartabqr D\pindtabql E\pindtabqc F\pindtabqr G}`,
+      "A\tB\tC\tD\tE\tF\tG",
+    ],
+    [
+      "plain runs beside syntax and encoded bytes",
+      String.raw`{\rtf1\ansi\ansicpg932 one two|~ \'83Aplain\uc3\u945 abcDEF{\v hidden {nested} run}\v  gone\v0  kept}`,
+      "one two|~ アplainαDEF kept",
+    ],
     ["destination symbol", String.raw`{\rtf1\ansi\u945\*Z}`, "αZ"],
     ["multiple units", String.raw`{\rtf1\ansi\uc4\u945?\tab\'3f\~Z}`, "αZ"],
     ["binary unit", String.raw`{\rtf1\ansi\u945\bin3 abcZ}`, "αZ"],
