@@ -551,7 +551,7 @@ const cleanupFixture = (
         sqlOverride ??
           (((strings: TemplateStringsArray) =>
             Effect.sync(() =>
-              strings.join("").includes("retained_checkpoint_threads")
+              strings.join("").includes("shown_fork_ancestry")
                 ? []
                 : openSessionCwd !== null &&
                     strings.join("").includes("projection_provider_sessions")
@@ -1327,8 +1327,8 @@ describe("checkpoint ref cleanup", () => {
             .pipe(Effect.map((rows) => rows.map((row) => row.detail).join("\n")));
         };
         // A correlated CO-ROUTINE re-runs the recursive CTE once per deleted thread.
-        const candidates = yield* planOf((text) => text.includes("retained_checkpoint_threads"));
-        expect(candidates).not.toContain("CO-ROUTINE retained_checkpoint_threads");
+        const candidates = yield* planOf((text) => text.includes("shown_fork_ancestry"));
+        expect(candidates).not.toContain("CO-ROUTINE shown_fork_ancestry");
         const batchDelete = yield* planOf((text) =>
           text.includes("DELETE FROM orchestration_v2_projection_checkpoint_scopes"),
         );
