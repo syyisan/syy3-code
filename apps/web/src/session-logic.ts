@@ -410,9 +410,9 @@ export function providerErrorPresentation(
   const retryDelay =
     item.status === "running" && item.retry.retryDelayMs !== null && item.retry.retryDelayMs > 0
       ? item.retry.retryDelayMs < 1_000
-        ? ` ${resolve(msg("Retrying in {delay}ms.", { delay: item.retry.retryDelayMs }))}`
+        ? ` ${resolve(msg("Waiting {delay}ms before retry.", { delay: item.retry.retryDelayMs }))}`
         : ` ${resolve(
-            msg("Retrying in {delay}s.", {
+            msg("Waiting {delay}s before retry.", {
               delay: new Intl.NumberFormat(getActiveLocale(), {
                 maximumFractionDigits: 1,
                 useGrouping: false,

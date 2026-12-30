@@ -212,6 +212,18 @@ describe("file links from the chat", () => {
     expect(panel()?.surfaces).toBe(before?.surfaces);
   });
 
+  it("give focus back to the link that opened the dialog this time", async () => {
+    await setup();
+    await using _screen = await render(chat());
+
+    for (const name of ["code link", "line link"]) {
+      await openCodeLink(name);
+      await userEvent.keyboard("{Escape}");
+      await vi.waitFor(() => expect(dialog()).toBeNull());
+      expect(document.activeElement).toBe(button(name));
+    }
+  });
+
   it("gives focus back to the file link in a thread pop-out", async () => {
     await setup();
     const frame = document.createElement("iframe");

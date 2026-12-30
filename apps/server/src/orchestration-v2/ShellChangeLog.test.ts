@@ -6,6 +6,7 @@ import { makeShellChangeLog, shellReplayFromChanges } from "./ShellChangeLog.ts"
 import {
   coalesceShellApplicationEvents,
   planShellResume,
+  shellStreamItemFromThreadShell,
   shouldPublishShellApplicationEvent,
   toShellApplicationEvent,
 } from "./ShellStream.ts";
@@ -43,6 +44,30 @@ const THREAD_UPDATES: ReadonlyArray<readonly [string, object?]> = [
 ];
 
 describe("shellReplayFromChanges", () => {
+  it("requires a deletion event before reporting a missing shell as deleted", () => {
+    const events = [
+      threadEvent(1, "deleted", "thread.deleted"),
+      threadEvent(2, "missing", "thread.pinned"),
+      threadEvent(3, "deleted", "thread.pinned"),
+      threadEvent(4, "restored", "thread.deleted"),
+      created(5, "restored", false),
+    ];
+    const log = makeShellChangeLog();
+    log.record(events);
+    for (const changes of [
+      coalesceShellApplicationEvents(events.map(toShellApplicationEvent)),
+      shellReplayFromChanges(log.changesAfter(0)!.changes, 0, new Set()),
+    ]) {
+      expect(
+        changes.flatMap((stored) => {
+          if (!("event" in stored)) return [];
+          const item = shellStreamItemFromThreadShell({ stored, shell: null });
+          return item.kind === "thread.removed" && item.deleted ? [item.threadId] : [];
+        }),
+      ).toEqual(["deleted"]);
+    }
+  });
+
   it("matches replaying and coalescing the events after any cursor", () => {
     const next = random(7);
     const events: Array<ApplicationStoredEvent> = [

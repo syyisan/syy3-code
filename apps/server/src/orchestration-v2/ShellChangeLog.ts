@@ -22,6 +22,7 @@ interface ThreadChange {
   readonly acknowledgedSequence: number;
   /** Its `thread.created` as a subagent; 0 when not seen. */
   readonly subagentCreatedSequence: number;
+  readonly lifecycle?: { readonly kind: "created" | "deleted"; readonly sequence: number };
 }
 
 type ShellChange = ProjectChange | ThreadChange;
@@ -49,6 +50,11 @@ export function makeShellChangeLog(maxChanges = MAX_CHANGED_AGGREGATES) {
     previous: ThreadChange | undefined,
   ): ThreadChange => {
     const { event, sequence } = stored;
+    const projected = toShellApplicationEvent(stored);
+    const lifecycle =
+      "event" in projected && projected.lifecycle !== undefined
+        ? { kind: projected.lifecycle, sequence }
+        : previous?.lifecycle;
     return {
       threadId: event.threadId,
       sequence,
@@ -56,13 +62,12 @@ export function makeShellChangeLog(maxChanges = MAX_CHANGED_AGGREGATES) {
         ? (previous?.subagentSequence ?? 0)
         : sequence,
       acknowledgedSequence:
-        "acknowledgesCommand" in toShellApplicationEvent(stored)
-          ? sequence
-          : (previous?.acknowledgedSequence ?? 0),
+        "acknowledgesCommand" in projected ? sequence : (previous?.acknowledgedSequence ?? 0),
       subagentCreatedSequence:
         event.type === "thread.created" && event.payload.lineage.relationshipToParent === "subagent"
           ? sequence
           : (previous?.subagentCreatedSequence ?? 0),
+      ...(lifecycle !== undefined && { lifecycle }),
     };
   };
 
@@ -144,6 +149,10 @@ export function shellReplayFromChanges(
           sequence,
           event: { threadId: change.threadId },
           ...(change.acknowledgedSequence > afterSequence && { acknowledgesCommand: true }),
+          ...(change.lifecycle !== undefined &&
+            change.lifecycle.sequence > afterSequence && {
+              lifecycle: change.lifecycle.kind,
+            }),
         },
       ];
     })

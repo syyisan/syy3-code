@@ -18,6 +18,17 @@ import type { ShellCacheOrigin } from "./orchestrationCache.ts";
 
 export type { ShellCacheOrigin };
 
+export type ThreadCacheCursor = Pick<
+  OrchestrationV2ThreadDetailSnapshot,
+  "snapshotSequence" | "eventLogId"
+>;
+
+export const threadCopyPredates = (copy: ThreadCacheCursor, deletion: ThreadCacheCursor): boolean =>
+  copy.snapshotSequence < deletion.snapshotSequence &&
+  (copy.eventLogId === undefined ||
+    deletion.eventLogId === undefined ||
+    copy.eventLogId === deletion.eventLogId);
+
 export interface CachedShellSnapshot extends DeferredShellSnapshot {
   readonly origin?: ShellCacheOrigin;
 }
@@ -120,6 +131,7 @@ export class EnvironmentCacheStore extends Context.Service<
     readonly removeThread: (
       environmentId: EnvironmentId,
       threadId: ThreadId,
+      deletedAt?: ThreadCacheCursor,
     ) => Effect.Effect<void, ConnectionPersistenceError>;
     readonly loadServerConfig: (
       environmentId: EnvironmentId,

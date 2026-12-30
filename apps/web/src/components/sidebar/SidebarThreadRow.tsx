@@ -1226,14 +1226,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const snoozeGateKey = hasQueuedTurnStart(thread, { now: thread.latestUserMessageAt ?? "" })
     ? thread
     : null;
-  const [snoozeGateClock, setSnoozeGateClock] = useState(() => ({
-    key: snoozeGateKey,
-    now: new Date().toISOString(),
-  }));
-  if (snoozeGateClock.key !== snoozeGateKey) {
-    // oxlint-disable-next-line react/purity -- Reseeds the snooze gate clock only in the render-phase adjustment that runs when the thread changes.
-    setSnoozeGateClock({ key: snoozeGateKey, now: new Date().toISOString() });
-  }
+  const readSnoozeGateClock = () => ({ key: snoozeGateKey, now: new Date().toISOString() });
+  const [snoozeGateClock, setSnoozeGateClock] = useState(readSnoozeGateClock);
+  // An updater, so the compiler cannot reuse the first reading (see useNowAfter).
+  if (snoozeGateClock.key !== snoozeGateKey) setSnoozeGateClock(readSnoozeGateClock);
   const snoozeGateNow = snoozeGateClock.now;
   const snoozeGateExpiryMs = hasQueuedTurnStart(thread, { now: snoozeGateNow })
     ? Date.parse(thread.latestUserMessageAt ?? "") + QUEUED_TURN_START_GRACE_MS

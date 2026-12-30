@@ -577,6 +577,7 @@ export type ShellApplicationEvent =
       readonly sequence: number;
       readonly event: Pick<OrchestrationV2StoredEvent["event"], "threadId">;
       readonly acknowledgesCommand?: true;
+      readonly lifecycle?: "created" | "deleted";
     };
 
 /** Optimistic client updates wait for these receipts, even when the command changed nothing. */
@@ -647,6 +648,8 @@ export function toShellApplicationEvent(stored: ApplicationStoredEvent): ShellAp
     : {
         sequence: stored.sequence,
         event: { threadId: stored.event.threadId },
+        ...(stored.event.type === "thread.deleted" && { lifecycle: "deleted" as const }),
+        ...(stored.event.type === "thread.created" && { lifecycle: "created" as const }),
         ...(ACKNOWLEDGED_THREAD_EVENTS.has(stored.event.type) && { acknowledgesCommand: true }),
       };
 }
@@ -663,8 +666,15 @@ export function coalesceShellApplicationEvents<A extends ShellApplicationEvent>(
     const previous = latestByAggregate.get(key);
     latestByAggregate.set(
       key,
-      previous && "acknowledgesCommand" in previous
-        ? { ...stored, acknowledgesCommand: true }
+      "event" in stored && previous && "event" in previous
+        ? {
+            ...stored,
+            ...(previous.acknowledgesCommand && { acknowledgesCommand: true }),
+            ...(stored.lifecycle === undefined &&
+              previous.lifecycle !== undefined && {
+                lifecycle: previous.lifecycle,
+              }),
+          }
         : stored,
     );
   }
@@ -902,5 +912,6 @@ export function shellStreamItemFromThreadShell(input: {
     sequence: input.stored.sequence,
     location: "active",
     threadId: input.stored.event.threadId,
+    ...(input.stored.lifecycle === "deleted" && { deleted: true }),
   };
 }

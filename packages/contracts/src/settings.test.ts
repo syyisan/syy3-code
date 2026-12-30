@@ -358,7 +358,7 @@ describe("ClientSettings windowCloseBehavior", () => {
   it("defaults to ask when omitted and round-trips explicit values", () => {
     expect(decodeClientSettings({}).windowCloseBehavior).toBe("ask");
     expect(decodeClientSettingsPatch({})).not.toHaveProperty("windowCloseBehavior");
-    for (const behavior of ["ask", "close", "minimize"] as const) {
+    for (const behavior of ["ask", "close", "minimize", "tray"] as const) {
       const decoded = decodeClientSettings({ windowCloseBehavior: behavior });
       expect(decoded.windowCloseBehavior).toBe(behavior);
       expect(encodeClientSettings(decoded).windowCloseBehavior).toBe(behavior);

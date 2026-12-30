@@ -189,6 +189,24 @@ it.each([
   }
 });
 
+it("inserts on the empty line below a divider without a second line break", () => {
+  const editor = createEditor({
+    type: "doc",
+    content: [{ type: "horizontalRule" }, { type: "paragraph" }],
+  });
+  try {
+    using _alive = vi.spyOn(editor, "isDestroyed", "get").mockReturnValue(false);
+    editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 2)));
+    const insertion = captureComposerAttachmentInsertion(editor, () => "draft");
+    expect(insertion.insert([image])).toBe(true);
+    expect(serializeEditorDoc(editor.state.doc).value).toBe(
+      `---\n${formatInlineContextReference(image)} `,
+    );
+  } finally {
+    editor.destroy();
+  }
+});
+
 it("keeps a pending image reference as text inside a code block", () => {
   const editor = createEditor({
     type: "doc",

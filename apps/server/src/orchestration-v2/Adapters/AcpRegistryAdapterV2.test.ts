@@ -533,6 +533,87 @@ describe("AcpRegistryAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("does not wake for the late end of tools a steering restart cancelled", () =>
+    Effect.gen(function* () {
+      const gate = makeProviderReplayGate(["late", "reuse"]);
+      const update = (sessionUpdate: Record<string, unknown>) =>
+        claudeFrames.update(CLAUDE_ROOT_SESSION, sessionUpdate);
+      const started = (toolCallId: string, title: string, kind: string) =>
+        update({ sessionUpdate: "tool_call", toolCallId, title, kind, status: "in_progress" });
+      const ended = (toolCallId: string, status: string) =>
+        update({ sessionUpdate: "tool_call_update", toolCallId, status });
+      const session = yield* openClaudeReplaySession(
+        [
+          {
+            type: "expect_outbound",
+            frame: { kind: "request", method: "initialize", params: "<any>" },
+          },
+          {
+            type: "emit_inbound",
+            frame: {
+              kind: "response",
+              method: "initialize",
+              result: {
+                protocolVersion: 1,
+                agentInfo: { name: "Antigravity ACP Server", version: "1.5.9" },
+                agentCapabilities: { loadSession: true },
+                authMethods: [],
+              },
+            },
+          },
+          claudeFrames.open[2],
+          claudeFrames.open[3],
+          claudeFrames.prompt(1)[0],
+          started("sched-1", "schedule", "other"),
+          started("sched-2", "schedule", "other"),
+          started("sched-3", "sleep", "execute"),
+          claudeMarker("tools started"),
+          {
+            type: "expect_outbound",
+            frame: { kind: "notification", method: "session/cancel", params: "<any>" },
+          },
+          // agy ends a cancelled command before its prompt returns, then again after.
+          ended("sched-3", "failed"),
+          {
+            type: "emit_inbound",
+            frame: {
+              kind: "response",
+              method: "session/prompt",
+              result: { stopReason: "cancelled" },
+            },
+          },
+          { ...ended("sched-1", "cancelled"), label: "late" },
+          ended("sched-2", "completed"),
+          ended("sched-3", "failed"),
+          claudeMarker("late ends received"),
+          // A new tool reusing the same id still wakes when it completes.
+          { ...started("sched-1", "fresh tool", "other"), label: "reuse" },
+          ended("sched-1", "completed"),
+          claudeMarker("reused tool completed"),
+        ],
+        gate,
+        true,
+        { source: "local", commandPath: "/root/.local/bin/agy", commandArgs: ["acp"] },
+      );
+      yield* session.runtime.startTurn(session.turnInput(1));
+      const running = (yield* session.throughMarker("tools started")).find(
+        (event) => event.type === "provider_turn.updated",
+      );
+      if (running?.type !== "provider_turn.updated") throw new Error("Missing provider turn");
+      yield* session.runtime.interruptTurn({
+        providerThread: session.providerThread,
+        providerTurnId: running.providerTurn.id,
+      });
+      assert.equal((yield* session.terminal).status, "interrupted");
+      gate.release("late");
+      yield* session.throughMarker("late ends received");
+      assert.lengthOf(session.offers, 0, "cancelled tools must not trigger a wake");
+      gate.release("reuse");
+      yield* session.throughMarker("reused tool completed");
+      assert.lengthOf(session.offers, 1);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect.each(["approval-required", "full-access"] as const)(
     "continues an agy permission request after the prompt settles (%s)",
     (runtimeMode) =>
@@ -1046,6 +1127,64 @@ describe("AcpRegistryAdapterV2", () => {
       answer("session/set_model", {}),
     ];
 
+    const modelPicker = (currentValue: string, values: ReadonlyArray<string>) => ({
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue,
+      options: values.map((value) => ({ value, name: value })),
+    });
+
+    it.effect.each([
+      {
+        catalog: "config",
+        setup: { configOptions: [modelPicker("current", ["current"])] },
+        update: [configOptionUpdate([modelPicker("current", [])])],
+      },
+      {
+        catalog: "legacy",
+        setup: { models: { currentModelId: "current", availableModels: [] } },
+        update: [],
+      },
+      {
+        catalog: "withdrawn",
+        setup: {
+          models: {
+            currentModelId: "other",
+            availableModels: [{ modelId: "other", name: "Other" }],
+          },
+          configOptions: [modelPicker("current", ["current"])],
+        },
+        update: [configOptionUpdate([])],
+      },
+    ])("keeps the current model when a $catalog catalog omits it", ({ setup, update }) =>
+      openWithStoredPicks({
+        setup,
+        storedModel: "current",
+        turnModels: ["current", "current"],
+        pickFrames: [...prompt(...update), ...prompt()],
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect.each(["initial", "changed"] as const)(
+      "checks %s against the last picker model after the agent withdraws the picker",
+      (next) =>
+        openWithStoredPicks({
+          setup: { models: { currentModelId: "initial", availableModels: [] } },
+          storedModel: "initial",
+          turnModels: ["initial", next],
+          ...(next === "initial" ? { rejectedModel: next } : {}),
+          pickFrames: [
+            ...prompt(
+              configOptionUpdate([modelPicker("changed", ["auto"])]),
+              configOptionUpdate([]),
+            ),
+            ...(next === "initial" ? [] : prompt()),
+          ],
+        }).pipe(Effect.provide(layerTest)),
+    );
+
     it.effect(
       "discovers session models and switches through live model configuration changes",
       () =>
@@ -1228,13 +1367,12 @@ describe("AcpRegistryAdapterV2", () => {
       "config",
       "legacy",
       "updated-config",
-      "removed-config",
       "configuration-update",
       "unavailable-before-configuration",
     ] as const)(
       "rejects an unavailable explicit model in a %s catalog before inference",
       (catalog) => {
-        const duringTurn = catalog === "updated-config" || catalog === "removed-config";
+        const duringTurn = catalog === "updated-config";
         const duringConfiguration = catalog === "configuration-update";
         const changesOptions =
           duringConfiguration || catalog === "unavailable-before-configuration";
@@ -1245,7 +1383,7 @@ describe("AcpRegistryAdapterV2", () => {
         };
         return openWithStoredPicks({
           setup: {
-            ...(catalog === "legacy" || catalog === "removed-config"
+            ...(catalog === "legacy"
               ? {
                   models: {
                     currentModelId: "other",
@@ -1269,7 +1407,7 @@ describe("AcpRegistryAdapterV2", () => {
           ...(changesOptions ? { storedModePick: "auto" } : {}),
           rejectedModel: model,
           pickFrames: duringTurn
-            ? prompt(configOptionUpdate(catalog === "removed-config" ? [] : [restrictedOption]))
+            ? prompt(configOptionUpdate([restrictedOption]))
             : duringConfiguration
               ? [
                   outbound("session/set_config_option", {

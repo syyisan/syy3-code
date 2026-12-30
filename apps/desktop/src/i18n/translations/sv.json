@@ -191,5 +191,6 @@
   "4cb6a712bff71cc3": "Med okrypterad HTTP kan andra se din kod och trafiken vid direktuppdateringar. Använd HTTPS eller Tailscale i delade nätverk.",
   "c7fb9448962e20a7": "Jämför fingeravtrycket med det som visas i serverns terminal. Fortsätt bara om de stämmer överens och du litar på nätverket.",
   "75ba3051b3b4bf9d": "Gränssnittsserverns identitet har ändrats",
-  "cb8318f552ac7399": "Litar du på den här gränssnittsservern?"
+  "cb8318f552ac7399": "Litar du på den här gränssnittsservern?",
+  "7fba2829db0e6b71": "Öppna {appName}"
 }

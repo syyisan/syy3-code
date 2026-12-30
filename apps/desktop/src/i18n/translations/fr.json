@@ -191,5 +191,6 @@
   "4cb6a712bff71cc3": "En HTTP non chiffré, votre code et le trafic de rechargement à chaud peuvent être visibles. Utilisez HTTPS ou Tailscale sur les réseaux partagés.",
   "c7fb9448962e20a7": "Comparez cette empreinte à celle du terminal du serveur. Continuez uniquement si elles correspondent et si vous faites confiance au réseau.",
   "75ba3051b3b4bf9d": "L’identité du serveur de l’interface a changé",
-  "cb8318f552ac7399": "Faire confiance à ce serveur d’interface ?"
+  "cb8318f552ac7399": "Faire confiance à ce serveur d’interface ?",
+  "7fba2829db0e6b71": "Ouvrir {appName}"
 }

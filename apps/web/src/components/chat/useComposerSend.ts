@@ -2061,6 +2061,41 @@ export function useComposerSend(input: ComposerSendInput) {
   };
 
   const onSendLatest = useStableCallback(onSend);
+  const notSentToastId = `chat-send-draft-not-sent:${draftId}`;
+  // Auto balance can move a draft to another machine, and so to another key, while it stays open.
+  const readOpenDraftId = useStableCallback(() =>
+    currentRouteThreadKeyRef.current === null ? null : draftId,
+  );
+  const reportOpenDraftChanged = useStableCallback(() => {
+    if (!activeThread) return false;
+    setThreadError(
+      activeThread.id,
+      m(msg("Draft changed while preparing this message. Review it and send again.")),
+    );
+    return true;
+  });
+  const reportDraftChangedBeforeSend = () => {
+    const draft = draftId && useComposerDraftStore.getState().getDraftSession(draftId);
+    // A second send can start the thread while the first one still waits.
+    if (!draft || draft.promotedTo) return;
+    if (readOpenDraftId() !== draftId || !reportOpenDraftChanged()) {
+      toastManager.add({
+        id: notSentToastId,
+        ...stackedThreadToast({
+          type: "warning",
+          title: m(msg("Message not sent")),
+          description: m(msg("Your new draft was kept.")),
+          timeout: 0,
+          actionProps: {
+            children: m(msg("Open draft")),
+            onClick: () => {
+              void navigate({ to: "/draft/$draftId", params: { draftId } });
+            },
+          },
+        }),
+      });
+    }
+  };
   const waitBeforeSend = async <T>(pending: Promise<T>) => {
     const finishWatching = watchComposerSendEdits(composerDraftTarget);
     const fanoutSelectionsAtom = draftFanoutSelectionsAtom(routeThreadKey);
@@ -2081,13 +2116,7 @@ export function useComposerSend(input: ComposerSendInput) {
         ? "edited"
         : watchedStatus;
     const sameRoute = currentRouteThreadKeyRef.current === routeThreadKey;
-    if (draftStatus === "edited" && sameRoute && activeThread) {
-      setThreadError(
-        activeThread.id,
-        m(msg("Draft changed while preparing this message. Review it and send again.")),
-      );
-    }
-    return { result, draftReady: draftStatus === "ready", sameRoute };
+    return { result, draftStatus, sameRoute };
   };
   const sendWithEnvironmentRefresh = async (...args: Parameters<typeof onSend>) => {
     const refresh =
@@ -2095,24 +2124,22 @@ export function useComposerSend(input: ComposerSendInput) {
         ? null
         : refreshBeforeSend(isGitRepo);
     if (refresh === null) return onSend(...args);
-    const { result, draftReady, sameRoute } = await waitBeforeSend(refresh);
-    if (!draftReady) return;
-    if (result === "changed" && sameRoute && activeThread) {
-      setThreadError(
-        activeThread.id,
-        m(msg("Draft changed while preparing this message. Review it and send again.")),
-      );
-    }
+    const { result, draftStatus } = await waitBeforeSend(refresh);
+    if (draftStatus === "attachments-cancelled") return;
+    if (draftStatus === "edited" || result === "changed" || readOpenDraftId() !== draftId)
+      return reportDraftChangedBeforeSend();
     if (result === true) return onSendLatest(...args);
   };
   const sendWithEnvironmentRefreshLatest = useStableCallback(sendWithEnvironmentRefresh);
   const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {
     args[0]?.preventDefault();
+    toastManager.close(notSentToastId);
     const workspaceDefault =
       draftId && !sendInFlightRef.current ? readPendingWorkspaceDefault(draftId) : null;
     if (workspaceDefault === null) return sendWithEnvironmentRefresh(...args);
-    const { draftReady, sameRoute } = await waitBeforeSend(workspaceDefault);
-    if (!draftReady || !sameRoute) return;
+    const { draftStatus, sameRoute } = await waitBeforeSend(workspaceDefault);
+    if (draftStatus === "attachments-cancelled") return;
+    if (draftStatus === "edited" || !sameRoute) return reportDraftChangedBeforeSend();
     return sendWithEnvironmentRefreshLatest(...args);
   };
   // No load-balancing refresh: it bails once the draft is no longer displayed, which is the

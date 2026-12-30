@@ -205,7 +205,11 @@ export function ThreadDetailsPrRow({
     pendingAction === "ready" || pendingAction === "merge"
       ? pendingAction
       : resolveThreadPanelPullRequestAction(detail);
-  if (confirmingMerge && rowAction !== "merge") {
+  const mergeBlockedReason =
+    rowAction === "merge" && detail?.unresolvedThreadsBlockMerge
+      ? gt("Resolve all threads before merging")
+      : null;
+  if (confirmingMerge && (rowAction !== "merge" || mergeBlockedReason !== null)) {
     setConfirmingMerge(false);
   }
   const conflicting = isPullRequestConflicting(detail);
@@ -607,7 +611,7 @@ export function ThreadDetailsPrRow({
             <span className="flex-1" />
             {trailingAction ? (
               <SharedTooltipTrigger
-                label={trailingAction.tooltip}
+                label={mergeBlockedReason ?? trailingAction.tooltip}
                 render={
                   <ThreadDetailsControl
                     type="button"
@@ -616,7 +620,9 @@ export function ThreadDetailsPrRow({
                     part="meta"
                     tone={trailingAction.destructive ? "destructive" : "primary"}
                     disabled={actionPending || handoff !== null}
-                    onClick={trailingAction.onClick}
+                    aria-disabled={mergeBlockedReason !== null || undefined}
+                    aria-description={mergeBlockedReason ?? undefined}
+                    onClick={mergeBlockedReason === null ? trailingAction.onClick : undefined}
                   />
                 }
               >

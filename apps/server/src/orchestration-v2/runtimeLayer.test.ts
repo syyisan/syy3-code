@@ -117,7 +117,7 @@ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { layerNoTaskFolders } from "./ProviderTurnStartService.testkit.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 import { layerHomeIdentity } from "./testkit/CheckpointRefsTestkit.ts";
-import { shellStreamItemFromThreadShell } from "./ShellStream.ts";
+import { shellStreamItemFromThreadShell, toShellApplicationEvent } from "./ShellStream.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -5218,9 +5218,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         deletedShell.archivedThreads.map((thread) => thread.id),
         threadId,
       );
+      const deletion = toShellApplicationEvent(remove.storedEvents[0]!);
+      if (!("event" in deletion)) assert.fail("Expected a thread event");
       assert.deepEqual(
         shellStreamItemFromThreadShell({
-          stored: remove.storedEvents[0]!,
+          stored: deletion,
           shell: yield* orchestrator.getThreadShell(threadId),
         }),
         {
@@ -5228,6 +5230,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           sequence: remove.sequence,
           location: "active",
           threadId,
+          deleted: true,
         },
       );
 

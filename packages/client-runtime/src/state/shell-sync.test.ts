@@ -80,15 +80,19 @@ function session(client: WsRpcProtocolClient): RpcSession.RpcSession {
 const makePersistenceHarness = Effect.fn("test.makeShellPersistenceHarness")(function* (
   saveShell: Persistence.EnvironmentCacheStore["Service"]["saveShell"],
   cachedShell?: Persistence.CachedShellSnapshot,
+  removeThread: Persistence.EnvironmentCacheStore["Service"]["removeThread"] = () => Effect.void,
 ) {
   const events = yield* Queue.unbounded<OrchestrationV2ShellStreamItem>();
   const client = {
     [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: () => Stream.fromQueue(events),
   } as unknown as WsRpcProtocolClient;
+  const connection = {
+    state: yield* SubscriptionRef.make<SupervisorConnectionState>(AVAILABLE_CONNECTION_STATE),
+    session: yield* SubscriptionRef.make(Option.some(session(client))),
+  };
   const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
     target: TARGET,
-    state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
-    session: yield* SubscriptionRef.make(Option.some(session(client))),
+    ...connection,
     prepared: yield* SubscriptionRef.make(Option.some(PREPARED)),
     connect: Effect.void,
     disconnect: Effect.void,
@@ -99,7 +103,7 @@ const makePersistenceHarness = Effect.fn("test.makeShellPersistenceHarness")(fun
     saveShell,
     loadThread: () => Effect.succeedNone,
     saveThread: () => Effect.void,
-    removeThread: () => Effect.void,
+    removeThread,
     loadServerConfig: () => Effect.succeedNone,
     saveServerConfig: () => Effect.void,
     loadVcsRefs: () => Effect.succeedNone,
@@ -137,7 +141,15 @@ const makePersistenceHarness = Effect.fn("test.makeShellPersistenceHarness")(fun
       : { kind: "synchronized" },
     () => true,
   );
-  return { state, send };
+  return {
+    state,
+    send,
+    events,
+    /** Drops the session, then opens a new one on the same event queue. */
+    reconnect: SubscriptionRef.set(connection.session, Option.none()).pipe(
+      Effect.andThen(SubscriptionRef.set(connection.session, Option.some({ ...session(client) }))),
+    ),
+  };
 });
 
 describe("environment shell synchronization", () => {
@@ -1295,6 +1307,91 @@ describe("environment shell synchronization", () => {
       );
       expect(filled).toEqual([link(2)]);
     }),
+  );
+});
+
+describe("saved copies of deleted threads", () => {
+  const removed = (
+    sequence: number,
+    threadId: ThreadId,
+    deleted?: true,
+  ): OrchestrationV2ShellStreamItem => ({
+    kind: "thread.removed",
+    sequence,
+    location: "active",
+    threadId,
+    ...(deleted === undefined ? {} : { deleted }),
+  });
+  const updated = (sequence: number, id: ThreadId): OrchestrationV2ShellStreamItem => ({
+    kind: "thread.updated",
+    sequence,
+    location: "active",
+    thread: { ...v2ThreadShell, id },
+  });
+  const gone = ThreadId.make("thread-gone");
+  const removals = Effect.fnUntraced(function* () {
+    const calls = yield* Queue.unbounded<readonly [EnvironmentId, ThreadId]>();
+    const harness = yield* makePersistenceHarness(
+      () => Effect.void,
+      undefined,
+      (environmentId, threadId) =>
+        Queue.offer(calls, [environmentId, threadId]).pipe(Effect.asVoid),
+    );
+    return { ...harness, calls };
+  });
+  // Each case ends with a real deletion, so the first call proves nothing was removed before it.
+  const last = ThreadId.make("thread-last");
+
+  it.effect("removes only what the server marks deleted, in its own environment", () =>
+    Effect.gen(function* () {
+      const h = yield* removals();
+      // An archived thread, or any removal from a server that does not tell the two apart.
+      yield* h.send(removed(2, ThreadId.make("thread-archived")), (s) => s.snapshotSequence === 2);
+      yield* h.send(removed(3, last, true), (s) => s.snapshotSequence === 3);
+      expect(yield* Queue.take(h.calls)).toEqual([TARGET.environmentId, last]);
+      expect(yield* Queue.size(h.calls)).toBe(0);
+    }),
+  );
+
+  it.effect("keeps copies when the connection drops and the new list lacks the thread", () =>
+    Effect.gen(function* () {
+      const h = yield* removals();
+      yield* h.send(updated(2, gone), (s) => s.threads.some((thread) => thread.id === gone));
+      yield* h.reconnect;
+      yield* h.send(
+        {
+          kind: "snapshot",
+          snapshot: { ...LIVE_SHELL_SNAPSHOT, snapshotSequence: 3, threads: [] },
+        },
+        (s) => s.threads.length === 0,
+      );
+      yield* h.send(removed(4, last, true), (s) => s.snapshotSequence === 4);
+      expect(yield* Queue.take(h.calls)).toEqual([TARGET.environmentId, last]);
+      expect(yield* Queue.size(h.calls)).toBe(0);
+    }),
+  );
+
+  it.effect("ignores an out-of-order deletion behind a newer update in the same batch", () =>
+    Effect.gen(function* () {
+      const h = yield* removals();
+      yield* Queue.offerAll(h.events, [updated(3, gone), removed(2, gone, true)]);
+      yield* h.send(removed(4, last, true), (s) => s.snapshotSequence === 4);
+      expect(yield* Queue.take(h.calls)).toEqual([TARGET.environmentId, last]);
+      expect(yield* Queue.size(h.calls)).toBe(0);
+    }),
+  );
+
+  it.effect(
+    "keeps the copy of a thread that is back by the end of the batch, or already newer",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* removals();
+        yield* Queue.offerAll(h.events, [removed(2, gone, true), updated(3, gone)]);
+        yield* Queue.offerAll(h.events, [removed(1, v2ThreadShell.id, true)]);
+        yield* h.send(removed(4, last, true), (s) => s.snapshotSequence === 4);
+        expect(yield* Queue.take(h.calls)).toEqual([TARGET.environmentId, last]);
+        expect(yield* Queue.size(h.calls)).toBe(0);
+      }),
   );
 });
 

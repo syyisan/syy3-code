@@ -157,6 +157,9 @@ finish, then run them again. Commands that only list data keep working. If the
 service is stopped, `syy3code service restart` lets the update finish; if the
 service was removed, it prints the command that finishes the update instead.
 
+`syy3code update` waits up to two minutes when an update to the same version is already
+running, then reports the result. If that update has stopped, the message says what to run.
+
 Only one server can use a syy3code home directory at a time. If startup reports that
 another server owns it, stop that server before retrying, or use a separate home
 directory and pair with the running server.

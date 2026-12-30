@@ -66,7 +66,8 @@ function Dialog<Payload>(props: DialogPrimitive.Root.Props<Payload>) {
   if (isOpen !== prevOpen) {
     setPrevOpen(isOpen);
     if (isOpen) {
-      setOpener(captureDialogOpener(ownerDoc));
+      // An updater, so the compiler cannot reuse the first opener (see useNowAfter).
+      setOpener(() => captureDialogOpener(ownerDoc));
     }
   }
   return (

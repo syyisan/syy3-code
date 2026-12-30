@@ -19,6 +19,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import { Argument, Command, Flag, GlobalFlag, Prompt } from "effect/cli";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
@@ -44,8 +45,13 @@ import {
   compareExactServiceVersions,
   decodeServiceUnit,
   isExactServiceVersion,
+  parseServiceState,
+  SERVICE_STATE_FILE,
+  serviceStateHasPendingUpdate,
+  serviceStateUpdateOf,
 } from "../cloud/serviceProtocol.ts";
 import { runStagedServicePreflight } from "../cloud/servicePreflight.ts";
+import { ServiceSelectionLockedError } from "../cloud/serviceSelectionLock.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import {
   managedDefaultUpdateChannel,
@@ -56,6 +62,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import { followLauncherSymlinks, hostShellWord } from "./invocation.ts";
+import { plainError } from "./plainError.ts";
 import { createUpdateProgress } from "./updateProgress.ts";
 import * as CliService from "./service.ts";
 
@@ -63,6 +70,7 @@ export class CliUpdateError extends Schema.TaggedError<CliUpdateError>()("CliUpd
   reason: Schema.String,
   cause: Schema.optional(Schema.Defect()),
 }) {
+  readonly [plainError] = this.cause === undefined;
   override get message(): string {
     return this.reason;
   }
@@ -413,6 +421,103 @@ const belongsToBootService = Effect.fn("cli.update.belongs_to_boot_service")(fun
   return false;
 });
 
+const OTHER_UPDATE_WAIT = Duration.minutes(2);
+const OTHER_UPDATE_POLL = Duration.seconds(1);
+
+/**
+ * Waits for an update that the app or another terminal started, and returns whether one was
+ * running and moved the service to `targetVersion`. Installing over it would stop the service
+ * in the middle of that update, only to be refused.
+ */
+const waitForOtherUpdate = Effect.fn("cli.update.wait_for_other_update")(function* (input: {
+  readonly baseDir: string;
+  readonly targetVersion: string;
+  readonly installedVersion: string | undefined;
+  /** Nothing finishes the update until the service starts again. */
+  readonly serviceStopped: boolean;
+  readonly logPath: string;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const { targetVersion } = input;
+  const statePath = path.join(input.baseDir, "runtime", SERVICE_STATE_FILE);
+  const readState = fs.readFileString(statePath).pipe(
+    Effect.catchTags({
+      PlatformError: (error) =>
+        error.reason._tag === "NotFound" ? Effect.undefined : Effect.fail(error),
+    }),
+    Effect.retry({ times: 5, schedule: Schedule.spaced("100 millis") }),
+    Effect.mapError(
+      (cause) =>
+        new CliUpdateError({
+          reason: `Could not read ${statePath}, so ${APP_NAME} cannot tell whether the background service is updating. Check that the file is readable, then retry.`,
+          cause,
+        }),
+    ),
+    Effect.flatMap((text) => {
+      if (text === undefined) return Effect.succeed({ pending: false, state: undefined });
+      const state = parseServiceState(text);
+      // A newer launcher can record a pending update this CLI cannot decode.
+      if (serviceStateHasPendingUpdate(text)) return Effect.succeed({ pending: true, state });
+      return Effect.try({
+        try: () => ({ pending: serviceStateUpdateOf(text)?.pending === true, state }),
+        catch: (cause) =>
+          new CliUpdateError({
+            reason: `Could not read ${statePath}, so ${APP_NAME} cannot tell whether the background service is updating. Check that the file is valid, then retry.`,
+            cause,
+          }),
+      });
+    }),
+  );
+  const recovery = `Run \`${APP_CLI_COMMAND} service restart\`, which finishes that update or returns to the previous version, then run \`${APP_CLI_COMMAND} update\` again. The service log is ${input.logPath}.`;
+
+  const waits = Math.ceil(
+    Duration.toMillis(OTHER_UPDATE_WAIT) / Duration.toMillis(OTHER_UPDATE_POLL),
+  );
+  for (let wait = 0; ; wait += 1) {
+    const { pending, state } = yield* readState;
+    const version = state?.update?.targetVersion;
+    if (!pending) {
+      if (state?.activeVersion === targetVersion && state.update?.status === "committed") {
+        return wait > 0 || (!input.serviceStopped && input.installedVersion !== targetVersion);
+      }
+      if (wait === 0) return false;
+      const outcome = version === targetVersion ? state?.update : undefined;
+      const detail = outcome !== undefined && "reason" in outcome ? ` (${outcome.reason})` : "";
+      return yield* new CliUpdateError({
+        reason: `The other update to ${targetVersion} did not complete${detail}${state === undefined ? "" : `; the background service is on ${state.activeVersion}`}. Run \`${APP_CLI_COMMAND} update\` again to retry. The service log is ${input.logPath}.`,
+      });
+    }
+    if (input.serviceStopped) {
+      return yield* new CliUpdateError({
+        reason: `An earlier update${version === undefined ? "" : ` to ${version}`} did not finish, and the background service is stopped. ${recovery}`,
+      });
+    }
+    if (version !== targetVersion) {
+      return yield* new CliUpdateError({
+        reason: `Another update${version === undefined ? "" : ` to ${version}`} is in progress. Wait for it to finish, then run this command again. If it does not finish: ${recovery}`,
+      });
+    }
+    if (wait === 0) {
+      yield* Console.log(
+        `  Another update to ${targetVersion} is already in progress. Waiting up to ${Duration.toMinutes(OTHER_UPDATE_WAIT)} minutes for it to finish...`,
+      );
+    }
+    if (wait === waits) {
+      return yield* new CliUpdateError({
+        reason: `Another update to ${targetVersion} is still in progress. A large database can take up to 30 minutes to upgrade; run \`${APP_CLI_COMMAND} service status\` to see when it is done. If it does not finish: ${recovery}`,
+      });
+    }
+    yield* Effect.sleep(OTHER_UPDATE_POLL);
+  }
+});
+
+/** Only what the user can act on prints without a stack; an unexpected failure keeps its cause. */
+const isUnexpectedServiceFailure = (error: { readonly _tag: string; readonly cause?: unknown }) =>
+  error._tag === "BootServiceCommandError" ||
+  (error._tag === "BootServiceInstallError" &&
+    !(error.cause instanceof ServiceSelectionLockedError));
+
 export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   readonly baseDir: string;
   readonly logsDir: string;
@@ -518,6 +623,22 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     });
   }
 
+  const waitForOther = waitForOtherUpdate({
+    baseDir: input.baseDir,
+    targetVersion,
+    installedVersion: serviceVersion,
+    serviceStopped: status.problems?.includes("service-stopped") === true,
+    logPath: status.logPath,
+  });
+  // Set once the service needs nothing more from this command.
+  let serviceSettled = serviceCurrent || (serviceInstalled && (yield* waitForOther));
+  if (executableCurrent && serviceSettled) {
+    yield* Console.log(
+      `The other update finished. ${APP_CLI_COMMAND} and its background service are on ${targetVersion} (${targetChannel}).`,
+    );
+    return;
+  }
+
   const alreadyOnDisk = yield* fs
     .readFileString(pinnedRuntimePaths(path, input.baseDir, targetVersion, platform).sentinelPath)
     .pipe(
@@ -538,7 +659,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
       : `${currentVersion} → ${targetVersion}${targetChannel === "stable" ? "" : ` (${targetChannel})`}`,
   );
   let restartService = false;
-  if (serviceInstalled && !serviceCurrent) {
+  if (serviceInstalled && !serviceSettled) {
     yield* Console.log(
       `  A background service is installed for this ${APP_NAME} home. Restarting it interrupts anything running in it: agent turns, terminals, remote clients.`,
     );
@@ -607,6 +728,9 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     ),
   );
 
+  // Look again before changing the CLI launcher: the download above can take minutes.
+  if (serviceInstalled && !serviceSettled) serviceSettled = yield* waitForOther;
+
   const launchedAs = (yield* HostProcess.IsExecutable) ? yield* resolveLauncherPath : undefined;
   const repointed = yield* repointLauncher({
     launchedAs,
@@ -617,7 +741,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   // Use today's service manager for the target version. Inside the service it hands off to
   // the target CLI, so stopping this process cannot interrupt the switch.
   let servicePlan: BootService.BootServicePlan | undefined;
-  if (serviceInstalled && !serviceCurrent) {
+  if (serviceInstalled && !serviceSettled) {
     yield* Console.log(
       restartService
         ? "Restarting the background service..."
@@ -634,12 +758,17 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
           cliVersion: targetVersion,
         }),
       ),
-      Effect.mapError(
-        (error) =>
-          new CliUpdateError({
-            reason: `${APP_NAME}@${targetVersion} is installed but the background service could not be ${restartService ? "updated" : "pointed at it"}: ${error.message}`,
-          }),
-      ),
+      Effect.mapError((error) => {
+        const detail =
+          error._tag === "BootServiceInstallError" &&
+          error.cause instanceof ServiceSelectionLockedError
+            ? `another install or update is still changing it. Wait for that to finish, then run \`${APP_CLI_COMMAND} update\` again.`
+            : error.message;
+        return new CliUpdateError({
+          reason: `${APP_NAME}@${targetVersion} is installed but the background service could not be ${restartService ? "updated" : "pointed at it"}: ${detail}`,
+          ...(isUnexpectedServiceFailure(error) ? { cause: error } : {}),
+        });
+      }),
     );
   }
 
@@ -671,7 +800,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     );
   } else if (servicePlan !== undefined && restartService) {
     yield* Console.log(`  Background service restarted on ${targetVersion}`);
-  } else if (serviceInstalled && serviceCurrent) {
+  } else if (serviceInstalled && serviceSettled) {
     yield* Console.log(`  Background service already on ${targetVersion}`);
   } else if (serviceInstalled) {
     // A pending restart means the service already points at serviceVersion but runs an older one.
