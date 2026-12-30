@@ -39,9 +39,21 @@ const {
   readlinkSyncMock: vi.fn(),
 }));
 
+const workerStarted = vi.hoisted(() => vi.fn());
+vi.mock("node:worker_threads", () => ({
+  Worker: class {
+    constructor() {
+      workerStarted();
+    }
+    unref() {}
+    on() {}
+  },
+}));
+
 vi.mock("electron", () => ({
   app: {
     on: appOnMock,
+    once: vi.fn(),
     off: appOffMock,
     getGPUInfo: getGpuInfoMock,
     setDesktopName: setDesktopNameMock,
@@ -380,4 +392,51 @@ describe("DesktopPreReadyPlatform", () => {
         assert.equal(setDesktopNameMock.mock.calls.length, 0);
       }),
   );
+  it.effect("defers the Wayland worker until after the single-instance lock gate", () => {
+    vi.stubEnv("WAYLAND_SOCKET", "");
+    workerStarted.mockClear();
+    hasSwitchMock.mockImplementation((name) => name === "ozone-platform");
+    getSwitchValueMock.mockReturnValue("wayland");
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const platform = yield* Layer.build(DesktopPreReadyPlatform.layer);
+        assert.equal(workerStarted.mock.calls.length, 0);
+        yield* Layer.build(
+          DesktopPreReadyPlatform.layerWaylandOutputWatch.pipe(
+            Layer.provide(Layer.succeedContext(platform)),
+          ),
+        );
+        assert.equal(workerStarted.mock.calls.length, 1);
+      }),
+    ).pipe(
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provide(DesktopConfig.layerTest({})),
+      Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())),
+    );
+  });
+
+  it.effect("ignores a relative XDG_DATA_HOME for the Linux desktop entry", () => {
+    vi.stubEnv("VITE_DEV_SERVER_URL", "");
+    getSwitchValueMock.mockReturnValue("");
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        yield* Layer.build(
+          DesktopPreReadyPlatform.layer.pipe(
+            Layer.provide(Layer.succeed(HostProcess.Platform, "linux")),
+            Layer.provide(Layer.succeed(HostProcess.HomeDirectory, "/home/alice")),
+            Layer.provide(DesktopConfig.layerTest({ XDG_DATA_HOME: "data" })),
+          ),
+        );
+        const entryPath = writeFileSyncMock.mock.calls.find(([path]) =>
+          path.endsWith(".desktop"),
+        )?.[0];
+        assert.equal(
+          entryPath,
+          "/home/alice/.local/share/applications/com.syyisan.syy3code.desktop",
+        );
+      }),
+    ).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())));
+  });
 });

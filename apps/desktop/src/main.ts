@@ -325,7 +325,10 @@ const layerDesktopPreReadyPlatform = DesktopPreReadyPlatform.layer.pipe(
 // Claim userData and single-instance lock before constructing runtime layers.
 const layerDesktopRuntime = layerDesktopPreReadyInstance.pipe(
   Layer.flatMap((preReadyContext) =>
-    layerDesktopApplicationRuntime.pipe(Layer.provideMerge(Layer.succeedContext(preReadyContext))),
+    layerDesktopApplicationRuntime.pipe(
+      Layer.provideMerge(Layer.succeedContext(preReadyContext)),
+      Layer.provide(DesktopPreReadyPlatform.layerWaylandOutputWatch),
+    ),
   ),
   Layer.provideMerge(layerDesktopPreReadyPlatform),
   Layer.provideMerge(NodeServices.layer),

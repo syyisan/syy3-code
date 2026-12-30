@@ -15,7 +15,7 @@ import { appImageUrlHandlerPath, executableLinkPath } from "@t3tools/shared/linu
 
 import * as DesktopEarlyElectronStartup from "./DesktopEarlyElectronStartup.ts";
 import type { DesktopWaylandOutputWorkerData } from "./DesktopWaylandOutputWorker.ts";
-import { trimmedString } from "./DesktopConfig.ts";
+import { trimmedString, xdgBaseDirectory } from "./DesktopConfig.ts";
 import { resolveDesktopAppBranding } from "./DesktopEnvironment.ts";
 import {
   needsExecQuoting,
@@ -95,7 +95,7 @@ export class DesktopPreReadyElectronOptions extends Context.Service<
 >()("@t3tools/desktop/app/DesktopPreReadyPlatform/DesktopPreReadyElectronOptions") {}
 
 const LinuxDesktopEntryConfig = Config.all({
-  xdgDataHome: trimmedString("XDG_DATA_HOME"),
+  xdgDataHome: xdgBaseDirectory("XDG_DATA_HOME"),
   t3Home: trimmedString("T3CODE_HOME"),
   launcherPath: trimmedString("T3CODE_DESKTOP_LAUNCHER_PATH"),
   appImagePath: trimmedString("APPIMAGE"),
@@ -118,9 +118,6 @@ export const make = Effect.gen(function* () {
       platform === "linux" ? resolveEarlyLinuxElectronOptionsFromProcess(homeDirectory) : null;
 
     if (linux !== null) {
-      if (readCommandLineSwitchValue(Electron.app.commandLine, "ozone-platform") === "wayland") {
-        watchForWaylandWithoutOutputs(linux.isDevelopment);
-      }
       DesktopEarlyElectronStartup.restoreEarlyLinuxDeviceScaleFactor({
         env: process.env,
         homeDirectory,
@@ -266,4 +263,18 @@ export const make = Effect.gen(function* () {
 export const layer = Layer.mergeAll(
   ElectronProtocol.layerSchemePrivileges,
   Layer.effect(DesktopPreReadyElectronOptions, make),
+);
+
+// Build only once the single-instance lock is held: a launch that lost it exits at once, and exiting
+// while the worker is still loading crashes inside Node. Must not yield, or Chromium blocks first.
+export const layerWaylandOutputWatch = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const { linux } = yield* DesktopPreReadyElectronOptions;
+    if (
+      linux !== null &&
+      readCommandLineSwitchValue(Electron.app.commandLine, "ozone-platform") === "wayland"
+    ) {
+      watchForWaylandWithoutOutputs(linux.isDevelopment);
+    }
+  }),
 );
