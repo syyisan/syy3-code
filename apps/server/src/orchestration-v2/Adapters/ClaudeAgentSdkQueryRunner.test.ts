@@ -1398,6 +1398,73 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
     }),
   );
 
+  it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "keeps shared rootless helpers while stopping the CLI's detached jobs",
+    () =>
+      Effect.gen(function* () {
+        const cli = fakeClaudeCli(
+          [
+            'dir=$(dirname "$0")',
+            `perl -e 'setpgrp(0, 0); exec @ARGV' sleep 600 &`,
+            'echo $! > "$dir/helper.pid"',
+            `perl -e 'setpgrp(0, 0); exec @ARGV' sleep 600 > "$dir/alive" &`,
+            'echo $! > "$dir/job.pid"',
+            "cat > /dev/null",
+          ].join("\n"),
+        );
+        const dir = NodePath.dirname(cli);
+        const pidOf = (name: string) =>
+          Number(NodeFS.readFileSync(NodePath.join(dir, name), "utf8"));
+        NodeChildProcess.execFileSync("mkfifo", [NodePath.join(dir, "alive")]);
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            for (const file of ["job.pid", "helper.pid"]) {
+              try {
+                process.kill(pidOf(file), "SIGKILL");
+              } catch {}
+            }
+            NodeFS.rmSync(dir, { recursive: true, force: true });
+          }),
+        );
+        const alive = NodeFS.createReadStream(NodePath.join(dir, "alive"));
+        const started = new Promise<void>((resolve) => alive.once("open", () => resolve()));
+        const stopped = new Promise<void>((resolve) => alive.once("close", () => resolve()));
+        alive.resume();
+
+        const isolatedProc = Layer.effect(
+          FileSystem.FileSystem,
+          Effect.map(FileSystem.FileSystem, (fs) => ({
+            ...fs,
+            readFileString: (file, encoding) =>
+              Effect.suspend(() =>
+                file.endsWith("/uid_map") && file === `/proc/${pidOf("helper.pid")}/uid_map`
+                  ? Effect.succeed("0 1000 1\n1 100000 65536\n")
+                  : fs.readFileString(file, encoding),
+              ),
+          })),
+        );
+        const session = yield* openFakeCli(cli).pipe(
+          Effect.provide(
+            forkRunnerLayer.pipe(
+              Layer.provide(isolatedProc),
+              Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ),
+        );
+        yield* Effect.promise(() => started);
+        const helperPid = pidOf("helper.pid");
+        const kill = vi.spyOn(process, "kill");
+        yield* Effect.addFinalizer(() => Effect.sync(() => kill.mockRestore()));
+        yield* session.close;
+        yield* Effect.promise(() => stopped);
+        assert.isFalse(
+          kill.mock.calls.some(([pid]) => Math.abs(pid) === helperPid),
+          "shared helper was signalled",
+        );
+        assert.isTrue(process.kill(helperPid, 0));
+      }),
+  );
+
   // Live clock: the job is found by polling while the CLI runs, and the CLI exits on its own.
   it.live("stops a job the CLI started in its own process group when the CLI exits", () =>
     Effect.gen(function* () {
