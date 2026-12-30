@@ -238,7 +238,10 @@ function AudioChip(props: AudioPreviewProps) {
             setDuration(Number.isFinite(value) ? value : 0);
           }}
           onTimeUpdate={(event) => setElapsed(event.currentTarget.currentTime)}
-          onPlay={() => setPlayingSrc(src)}
+          onPlay={(event) => {
+            pauseOtherAudio(event.currentTarget);
+            setPlayingSrc(src);
+          }}
           onPause={() => setPlayingSrc(null)}
           onEnded={() => setPlayingSrc(null)}
           onError={() => {
