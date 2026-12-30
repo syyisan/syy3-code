@@ -376,7 +376,6 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1161 Linux の起動、終了、更新の修正](upstream-ledger/syy3-1161.md)
 - [#954 の組 F: 予約タスクとワークフロー](upstream-ledger/syy3-954-f.md)
 - [OpenCode の添付読み取りと添付の一括保存](upstream-ledger/syy3-rc6-attachments.md)
-- [添付の文の取り出し（0.1.18 の残り、束 E）](upstream-ledger/syy3-1208-e.md)
 
 ## 台帳の書き方
 
