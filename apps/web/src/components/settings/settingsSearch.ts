@@ -938,7 +938,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Response streaming"),
     to: "/settings/threads",
     scope: "project-defaults",
-    searchTerms: [msg("output token paragraph buffered wait turn legacy")],
+    searchTerms: [msg("Text generation"), msg("output token paragraph buffered wait turn legacy")],
   },
   {
     id: "hide-whitespace-changes",
@@ -1246,14 +1246,20 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Text generation fallback"),
     to: "/settings/threads",
     scope: "environment",
-    searchTerms: ["local models only cloud privacy background writing titles commit messages"],
+    searchTerms: [
+      msg("Text generation"),
+      "local models only cloud privacy background writing titles commit messages",
+    ],
   },
   {
     id: "thread-title-instructions",
     title: msg("Thread title instructions"),
     to: "/settings/threads",
     scope: "project-defaults",
-    searchTerms: [msg("generated thread titles prompt custom style naming rename regenerate")],
+    searchTerms: [
+      msg("Text generation"),
+      msg("generated thread titles prompt custom style naming rename regenerate"),
+    ],
   },
   {
     id: "app-version",
