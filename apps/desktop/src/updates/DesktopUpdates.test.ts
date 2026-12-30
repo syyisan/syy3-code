@@ -107,29 +107,44 @@ const nextPublishedState = (emit: () => void) =>
   });
 
 describe("DesktopUpdates", () => {
-  it.effect("updates Linux .deb installs and leaves other non-AppImage installs off", () =>
-    Effect.gen(function* () {
-      const linuxState = (packageType: string | undefined) =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            const updates = yield* DesktopUpdates.DesktopUpdates;
-            const desktopState = yield* DesktopState.DesktopState;
-            yield* updates.configure;
-            return {
-              state: yield* updates.getState,
-              canInstallUpdates: yield* Ref.get(desktopState.canInstallUpdates),
-            };
-          }),
-        ).pipe(Effect.provide(makeHarness({ platform: "linux", packageType }).layer));
-
-      const deb = yield* linuxState("deb\n");
-      assert.equal(deb.state.status, "idle");
-      assert.isTrue(deb.canInstallUpdates);
-
-      const unmarked = yield* linuxState(undefined);
-      assert.equal(unmarked.state.status, "disabled");
-      assert.isFalse(unmarked.canInstallUpdates);
-    }),
+  it.effect.each([
+    {
+      name: "dpkg owns the executable",
+      packageType: "deb",
+      dpkgSearchFinds: true,
+      enabled: true,
+      searches: 1,
+    },
+    {
+      name: "the dpkg file list resolves to a relocated executable",
+      packageType: "deb",
+      dpkgFileList: "/opt/syy3code/syy3code",
+      enabled: true,
+      searches: 0,
+    },
+    { name: "a .deb marker survives unpacking", packageType: "deb", enabled: false, searches: 1 },
+    {
+      name: "the app runs from an AppImage",
+      env: { APPIMAGE: "/opt/syy3code.AppImage" },
+      enabled: true,
+      searches: 0,
+    },
+    { name: "there is no supported Linux package", enabled: false, searches: 0 },
+  ])(
+    "enables Linux updates only for a supported package when $name",
+    ({ name: _name, enabled, searches, ...options }) => {
+      const harness = makeHarness({ ...options, platform: "linux" });
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          const desktopState = yield* DesktopState.DesktopState;
+          yield* updates.configure;
+          assert.equal((yield* updates.getState).status, enabled ? "idle" : "disabled");
+          assert.equal(yield* Ref.get(desktopState.canInstallUpdates), enabled);
+          assert.equal(harness.dpkgSearch.mock.calls.length, searches);
+        }),
+      ).pipe(Effect.provide(harness.layer));
+    },
   );
 
   it.effect("keeps the disabled reason available after configuration and channel changes", () => {

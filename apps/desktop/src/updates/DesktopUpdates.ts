@@ -22,6 +22,9 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -375,6 +378,41 @@ function shouldBroadcastDownloadProgress(
   return nextStep !== previousStep || nextPercent === 100;
 }
 
+// Distribution packages can unpack a .deb with its package-type marker intact.
+// Ask dpkg about the running binary before enabling update checks or downloads.
+const dpkgOwnsExecutable = Effect.fn("desktop.updates.dpkgOwnsExecutable")(
+  function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const executable = yield* HostProcess.ExecutablePath;
+
+    // Startup waits for this, and --search scans the files of every installed package.
+    const packageFiles = yield* fileSystem
+      .readFileString(`/var/lib/dpkg/info/${APP_NAME}.list`)
+      .pipe(Effect.orElseSucceed(() => ""));
+    const executableName = executable.slice(executable.lastIndexOf("/"));
+    for (const file of packageFiles.split("\n")) {
+      if (!file.endsWith(executableName)) continue;
+      // dpkg records the path before symlinks such as a relocated /opt; execPath is resolved.
+      const resolved = yield* fileSystem.realPath(file).pipe(Effect.orElseSucceed(() => file));
+      if (resolved === executable) return true;
+    }
+
+    const code = yield* spawner.exitCode(
+      // --search treats its arguments as patterns, even without a shell.
+      ChildProcess.make("dpkg", ["--search", executable.replace(/[\\*?[]/g, "\\$&")], {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+        forceKillAfter: "1 second",
+      }),
+    );
+    return code === 0;
+  },
+  Effect.timeout("2 seconds"),
+  Effect.orElseSucceed(() => false),
+);
+
 function getAutoUpdateDisabledReason(args: {
   policy: DesktopUpdatePolicy.UpdatePolicy;
   isDevelopment: boolean;
@@ -523,7 +561,7 @@ export const make = Effect.gen(function* () {
   );
 
   // electron-updater uses this marker to install .deb updates with dpkg.
-  const isDebPackage =
+  const hasDebMarker =
     environment.platform === "linux" && environment.isPackaged
       ? yield* fileSystem
           .readFileString(environment.path.join(environment.resourcesPath, "package-type"))
@@ -532,6 +570,8 @@ export const make = Effect.gen(function* () {
             Effect.orElseSucceed(() => false),
           )
       : false;
+
+  const isDebPackage = hasDebMarker && (yield* dpkgOwnsExecutable());
 
   const hasUpdateFeedConfig = Ref.get(appUpdateYmlConfigRef).pipe(
     Effect.map(
