@@ -377,6 +377,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#954 の組 F: 予約タスクとワークフロー](upstream-ledger/syy3-954-f.md)
 - [#954 の組 G: デバイスの案内](upstream-ledger/syy3-954-g.md)
 - [#954 の組 H: プレビュー・図・テーマ・録画](upstream-ledger/syy3-954-h.md)
+- [#954 の組 L: MCP ツールの表示と未知の引数](upstream-ledger/syy3-954-l.md)
 - [OpenCode の添付読み取りと添付の一括保存](upstream-ledger/syy3-rc6-attachments.md)
 - [#1208 0.1.18 の残り、束 C: 設定の検索、CLI、デスクトップ、ファイル表示](upstream-ledger/syy3-1208-c.md)
 - [#1164 DB の索引、検索の文字、空き領域の回収](upstream-ledger/syy3-1164.md)
