@@ -49,6 +49,7 @@ import {
   MARKDOWN_SOURCE_MARK,
   parseInlineMarkdown,
   RICH_TEXT_DELIMITERS,
+  RULE_LINE,
   type RichTextMark,
 } from "~/composer-rich-text";
 import { collectInlineContextIds } from "~/lib/composerContextReferences";
@@ -1042,7 +1043,7 @@ export function buildTiptapContent(
     }
     const opening = blockSyntax ? parseOpeningFence(line) : null;
     if (!opening) {
-      if (blockSyntax && /^([-*_])(?:[ \t]*\1){2,}[ \t]*\r?$/.test(line)) {
+      if (blockSyntax && RULE_LINE.test(line)) {
         entries.push({ rule: line });
         continue;
       }
@@ -1210,6 +1211,18 @@ export function buildTiptapContent(
   flushQuote();
   flushLists();
   return blocks;
+}
+
+/** Text appended to such a value belongs on the next line, or it breaks the divider or reopens the block. */
+export function endsWithDividerOrClosedCodeBlock(value: string): boolean {
+  const lastLine = value.slice(value.lastIndexOf("\n") + 1);
+  if (!RULE_LINE.test(lastLine) && !isClosingFence(lastLine, lastLine.slice(0, 3))) return false;
+  // Only the whole document tells them from a line of code.
+  const last = buildTiptapContent(value, () => null).at(-1);
+  return (
+    last?.type === "horizontalRule" ||
+    (last?.type === "codeBlock" && (last.attrs as { close: string }).close !== "")
+  );
 }
 
 export function buildDocJson(

@@ -94,10 +94,18 @@ it.effect.each([
     const delivered = Promise.withResolvers<void>();
     const frameCaps = yield* Queue.unbounded<readonly [number, number]>();
     const frame = new Uint8Array([255, 216, 255, 217]);
+    const receivedFrameNumbers: Array<number | undefined> = [];
     const output = yield* Queue.make<ServerBrowser.ServerBrowserViewerOutput>();
     yield* Queue.offer(output, { _tag: "viewport", width: 1280, height: 800 });
     yield* Queue.offerAll(output, [
-      { _tag: "frame", data: frame, ack: Effect.void },
+      {
+        _tag: "frame",
+        data: frame,
+        ack: Effect.void,
+        onReceived: (number) => {
+          receivedFrameNumbers.push(number);
+        },
+      },
       { _tag: "frame", data: frame, ack: Effect.void },
     ]);
     const browser = ServerBrowser.ServerBrowser.of({
@@ -158,6 +166,7 @@ it.effect.each([
     // Input is forked, so a viewer allowed to operate also waits for the last of it.
     if (canOperate) yield* Effect.promise(() => delivered.promise);
     expect(frames).toEqual([frame, frame]);
+    expect(receivedFrameNumbers).toEqual([1]);
     expect(viewports).toEqual([
       { type: "frameCapSupported" },
       { type: "viewport", width: 1280, height: 800 },

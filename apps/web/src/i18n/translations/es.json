@@ -7464,6 +7464,7 @@
   "25fa8592a887a29b": "No se pudo copiar el comando de checkout de la {term, select, mr {merge request} cr {solicitud de cambios} other {pull request}} al portapapeles.",
   "ff49cda2006d155a": "No se pudo comprobar la pertenencia a la pila",
   "be49947d8fca9505": "Comprobando la pertenencia a la pila…",
+  "36525692ac54f77c": "Resuelve todas las conversaciones antes de fusionar",
   "a2e58d83bc5daf36": "Fusión automática",
   "6a2b21500ebf1305": "Contraer el panel de la {term, select, mr {merge request} cr {solicitud de cambios} other {pull request}}",
   "9f07c0e2e791c6b0": "{count, plural, one {{formatted} archivo cambiado} other {{formatted} archivos cambiados}}",

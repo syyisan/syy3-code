@@ -7473,6 +7473,7 @@
   "25fa8592a887a29b": "Failed to copy {term, select, mr {merge request} cr {change request} other {pull request}} checkout command to the clipboard.",
   "ff49cda2006d155a": "Couldn't check stack membership",
   "be49947d8fca9505": "Checking stack membership…",
+  "36525692ac54f77c": "Resolve all threads before merging",
   "a2e58d83bc5daf36": "Auto-merge",
   "6a2b21500ebf1305": "Collapse {term, select, mr {merge request} cr {change request} other {pull request}} panel",
   "9f07c0e2e791c6b0": "{count, plural, one {{formatted} changed file} other {{formatted} changed files}}",

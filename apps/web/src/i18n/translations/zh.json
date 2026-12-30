@@ -7474,6 +7474,7 @@
   "25fa8592a887a29b": "无法将 {term, select, mr {merge request} cr {change request} other {pull request}} 检出命令复制到剪贴板。",
   "ff49cda2006d155a": "无法检查堆叠归属",
   "be49947d8fca9505": "正在检查堆叠归属…",
+  "36525692ac54f77c": "合并前请解决所有讨论",
   "a2e58d83bc5daf36": "自动合并",
   "6a2b21500ebf1305": "折叠 {term, select, mr {MR} cr {change request} other {PR}} 面板",
   "9f07c0e2e791c6b0": "{count, plural, other {{formatted} 个已更改的文件}}",

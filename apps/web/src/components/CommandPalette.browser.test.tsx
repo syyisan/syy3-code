@@ -259,7 +259,7 @@ describe("CommandPalette open intents", () => {
     await expect.element(page.getByRole("option").nth(1)).not.toHaveAttribute("data-highlighted");
   });
 
-  it("highlights the first submenu row on hover when none is active yet", async () => {
+  it("shows the first submenu row as active, and one ArrowDown reaches the second", async () => {
     setup({ projects: [makeProject("Acme"), makeProject("Beta")] });
     await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
 
@@ -267,9 +267,27 @@ describe("CommandPalette open intents", () => {
     await expect.element(page.getByPlaceholder("Search...")).toHaveFocus();
     const first = page.getByRole("option").first();
     await expect.element(first).toBeVisible();
+    await expect.element(first).toHaveAttribute("data-active");
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(page.getByRole("option").nth(1)).toHaveAttribute("data-active");
     await expect.element(first).not.toHaveAttribute("data-active");
     await first.hover();
     await expect.element(first).toHaveAttribute("data-active");
+  });
+
+  it("highlights the first row after typing, and one ArrowDown reaches the second", async () => {
+    setup({ threads: makeSearchableThreads(3) });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({});
+    await userEvent.fill(page.getByRole("combobox"), "alpha");
+    const rows = page.getByRole("option", { name: /alpha/ });
+    await expect.element(rows.nth(1)).toBeVisible();
+    await expect.element(rows.first()).toHaveAttribute("data-active");
+    await userEvent.keyboard("{ArrowDown}");
+
+    await expect.element(rows.nth(1)).toHaveAttribute("data-active");
+    await expect.element(rows.first()).not.toHaveAttribute("data-active");
   });
 
   it("keeps a thread link in reach when the thread has a pull request, on one line", async () => {

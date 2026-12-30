@@ -192,6 +192,7 @@ export function ServerBrowserSurface(props: {
   const keySentRef = useRef(false);
   const clientRef = useRef<PreviewStreamClient | null>(null);
   const viewportRef = useRef<PreviewStreamViewport | null>(null);
+  const paintedFrameRef = useRef(0);
   const sizeRef = useRef<{ width: number; height: number } | null>(null);
   const hasFrameRef = useRef(false);
   const controlRef = useRef<PreviewStreamControl | null>(null);
@@ -257,7 +258,12 @@ export function ServerBrowserSurface(props: {
 
   // Keep clearInput stable: a new identity reconnects the stream.
   const send = (input: PreviewStreamInput) => {
-    clientRef.current?.send(input);
+    const viewport = viewportRef.current;
+    clientRef.current?.send(
+      input.type === "mouse" && input.action === "down" && viewport
+        ? { ...input, paintedFrame: paintedFrameRef.current, viewport }
+        : input,
+    );
   };
 
   const clearInput = () => {
@@ -431,6 +437,7 @@ export function ServerBrowserSurface(props: {
       return;
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
     let noFrameTimer: ReturnType<typeof setTimeout> | null = null;
+    let frameGeneration = 0;
     const clearNoFrameTimer = () => {
       if (noFrameTimer !== null) clearTimeout(noFrameTimer);
       noFrameTimer = null;
@@ -445,9 +452,12 @@ export function ServerBrowserSurface(props: {
     const client = createPreviewStreamClient(
       { access, threadId, tabId, maxWidth: cap.width, maxHeight: cap.height },
       {
-        onFrame: (jpeg) => {
+        onFrame: (jpeg, frameNumber) => {
           unauthorizedRef.current = 0;
-          painter.paint(jpeg);
+          const generation = frameGeneration;
+          painter.paint(jpeg, () => {
+            if (generation === frameGeneration) paintedFrameRef.current = frameNumber;
+          });
         },
         onProbe: (result) => {
           if (controlRef.current?.controller !== "you") return;
@@ -506,6 +516,8 @@ export function ServerBrowserSurface(props: {
               }, NO_FRAME_TIMEOUT_MS);
             return;
           }
+          frameGeneration += 1;
+          paintedFrameRef.current = 0;
           setFileChooser(null);
           controlRef.current = null;
           setControl(null);
@@ -530,6 +542,7 @@ export function ServerBrowserSurface(props: {
     );
     clientRef.current = client;
     return () => {
+      paintedFrameRef.current = 0;
       painter.stop();
       clearNoFrameTimer();
       if (refreshTimer !== null) clearTimeout(refreshTimer);
