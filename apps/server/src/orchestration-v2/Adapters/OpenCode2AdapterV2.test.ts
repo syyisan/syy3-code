@@ -11342,42 +11342,62 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
-  it.effect("forks before a report delivered to a turn stopped ahead of its prompt", () =>
-    Effect.gen(function* () {
-      const looking = yield* Deferred.make<void>();
-      const release = yield* Deferred.make<void>();
-      const { runtime, thread } = yield* resumed(
-        [
-          ...promptSeq(),
-          event("session.execution.started", { sessionID: SESSION }),
-          execOk(),
-          ...greetSkills,
-          ...req("session.interrupt", { sessionID: SESSION }, { interrupted: true }),
-          childReport("msg_report", "CHILD_OK"),
-          event("session.execution.started", { sessionID: SESSION }),
-          event("session.inbox.delivered", { sessionID: SESSION, inboxID: "msg_report" }),
-          event("session.execution.interrupted", { sessionID: SESSION }),
-          ...forkedBefore("msg_report", "synthetic"),
-        ],
-        {
-          beforeResponse: (path) =>
-            path === "/api/skill"
-              ? Deferred.succeed(looking, undefined).pipe(Effect.andThen(Deferred.await(release)))
-              : Effect.void,
-        },
-      );
-      const turns = yield* trackTurns(runtime, thread);
-      const next = yield* turns.startSecond("$greet next").pipe(Effect.forkScoped);
-      const started = yield* turns.secondStarted;
-      yield* Deferred.await(looking);
-      yield* runtime.interruptTurn({ providerThread: thread, providerTurnId: started.id });
-      const stopped = yield* turns.secondEnded;
-      assert.equal(stopped.status, "interrupted");
-      assert.isTrue(stopped.promptDropped);
-      yield* Deferred.succeed(release, undefined);
-      yield* Fiber.join(next);
-      assert.equal((yield* turns.forkAfterFirst).nativeThreadRef?.nativeId, FORK_ID);
-    }),
+  it.effect.each([
+    {
+      kind: "report",
+      id: "msg_report",
+      type: "synthetic" as const,
+      queued: childReport("msg_report", "CHILD_OK"),
+    },
+    {
+      kind: "prompt from another client",
+      id: "msg_external",
+      type: "user" as const,
+      queued: event("session.inbox.enqueued", {
+        sessionID: SESSION,
+        inboxID: "msg_external",
+        item: { type: "user", payload: { text: "early", files: [] }, delivery: "steer" },
+      }),
+    },
+  ])(
+    "forks before a $kind delivered to a turn stopped ahead of its prompt",
+    ({ id, type, queued }) =>
+      Effect.gen(function* () {
+        const looking = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const { runtime, thread } = yield* resumed(
+          [
+            ...promptSeq(),
+            event("session.execution.started", { sessionID: SESSION }),
+            execOk(),
+            ...greetSkills,
+            ...req("session.interrupt", { sessionID: SESSION }, { interrupted: true }),
+            queued,
+            event("session.execution.started", { sessionID: SESSION }),
+            event("session.inbox.delivered", { sessionID: SESSION, inboxID: id }),
+            event("session.execution.interrupted", { sessionID: SESSION }),
+            ...forkedBefore(id, type),
+          ],
+          {
+            beforeResponse: (path) =>
+              path === "/api/skill"
+                ? Deferred.succeed(looking, undefined).pipe(Effect.andThen(Deferred.await(release)))
+                : Effect.void,
+          },
+        );
+        const turns = yield* trackTurns(runtime, thread);
+        const next = yield* turns.startSecond("$greet next").pipe(Effect.forkScoped);
+        const started = yield* turns.secondStarted;
+        yield* Deferred.await(looking);
+        yield* runtime.interruptTurn({ providerThread: thread, providerTurnId: started.id });
+        const stopped = yield* turns.secondEnded;
+        assert.equal(stopped.status, "interrupted");
+        assert.isTrue(stopped.promptDropped);
+        assert.equal(stopped.nativeTurnRef?.nativeId, id);
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(next);
+        assert.equal((yield* turns.forkAfterFirst).nativeThreadRef?.nativeId, FORK_ID);
+      }),
   );
 
   it.effect("forks before a continuation's report, so the fork leaves out its answer", () =>
