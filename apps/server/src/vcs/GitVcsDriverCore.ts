@@ -61,6 +61,7 @@ import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
 import { resolveProjectFileBackedSetting } from "@t3tools/shared/projectSettings";
 import { collapseBinaryFormatPatches, isBinaryFormat } from "./binaryFormatDiff.ts";
 import { indexLockIdentity, releaseIndexLock } from "./gitIndexLock.ts";
+import { EXCLUDE_NUL_FILES, isNulFile, isNulFileFailure } from "./gitNulFiles.ts";
 import { branchNameFromHeadRef } from "./gitRefs.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import { startsNoHooks } from "./hooklessGitCommands.ts";
@@ -347,7 +348,7 @@ interface GitRefsSnapshot {
 interface ExecuteGitOptions {
   stdin?: string | undefined;
   timeoutMs?: number | null | undefined;
-  allowNonZeroExit?: boolean | undefined;
+  allowNonZeroExit?: boolean | ((stderr: string) => boolean) | undefined;
   fallbackErrorDetail?: string | undefined;
   env?: NodeJS.ProcessEnv | undefined;
   maxOutputBytes?: number | undefined;
@@ -2274,7 +2275,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         () => Effect.delay(run, "50 millis"),
       ),
       Effect.flatMap((result) => {
-        if (options.allowNonZeroExit || result.exitCode === 0) {
+        const allowNonZeroExit = options.allowNonZeroExit;
+        if (
+          result.exitCode === 0 ||
+          (typeof allowNonZeroExit === "function"
+            ? allowNonZeroExit(result.stderr)
+            : allowNonZeroExit === true)
+        ) {
           return Effect.succeed(result);
         }
         const detail = prePush?.failedDetail() ?? null;
@@ -5778,6 +5785,43 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
   });
 
+  const isNulFailure = (stderr: string) => isNulFileFailure(stderr, hostPlatform);
+  // Names the other files of a folder that holds one named NUL.
+  const leaveOutNulFiles = (
+    cwd: string,
+    filePaths: readonly string[],
+    env: NodeJS.ProcessEnv | undefined,
+  ) =>
+    Effect.forEach(
+      filePaths,
+      (filePath) => {
+        if (isNulFile(filePath, hostPlatform)) return Effect.succeed([]);
+        if (!filePath.endsWith("/")) return Effect.succeed([filePath]);
+        return executeGit(
+          "GitVcsDriver.commit.selectedFolder",
+          cwd,
+          [
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--full-name",
+            "-z",
+            "--",
+            `:(top,literal)${filePath}`,
+          ],
+          { env, maxOutputBytes: Number.POSITIVE_INFINITY },
+        ).pipe(
+          Effect.map((result) => {
+            const files = splitNullSeparatedGitStdoutPaths(result);
+            const others = files.filter((file) => !isNulFile(file, hostPlatform));
+            return others.length < files.length ? others : [filePath];
+          }),
+        );
+      },
+      { concurrency: 4 },
+    ).pipe(Effect.map((paths) => paths.flat()));
+
   const stageCommitChanges = Effect.fnUntraced(function* (
     cwd: string,
     filePaths?: readonly string[],
@@ -5976,31 +6020,54 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           { env, stdin: ignoredSelection.stdin },
         );
       }
-      const remainingFilePaths =
-        stagedIgnored.size > 0
-          ? filePaths.filter((filePath) => !stagedIgnored.has(filePath))
-          : filePaths;
-      if (remainingFilePaths.length > 0) {
-        const addSelection =
-          remainingFilePaths.length === filePaths.length
-            ? selection
-            : commitPathspecs(remainingFilePaths, fromStdin);
-        yield* runGit(
+      const addSelected = Effect.fnUntraced(function* (
+        paths: readonly string[],
+        allowNonZeroExit?: ExecuteGitOptions["allowNonZeroExit"],
+      ) {
+        const remaining = paths.filter((filePath) => !stagedIgnored.has(filePath));
+        if (remaining.length === 0) return true;
+        const { args, stdin } = commitPathspecs(remaining, fromStdin);
+        const added = yield* executeGit(
           "GitVcsDriver.commit.addSelected",
           cwd,
-          [...config, "add", "-A", ...addSelection.args],
-          { env, stdin: addSelection.stdin },
+          [...config, "add", "-A", ...args],
+          { env, stdin, allowNonZeroExit },
         );
+        return added.exitCode === 0;
+      });
+      if (!(yield* addSelected(filePaths, isNulFailure))) {
+        const others = yield* leaveOutNulFiles(cwd, filePaths, env);
+        yield* addSelected(others);
+        // git commit --only refuses a path that Git does not know, such as a folder with only a NUL
+        // file. It never adds untracked files, so other folders stay whole and keep deletions that
+        // are already staged. With nothing left, the original selection finds nothing to commit.
+        const known = [...others, ...stagedIgnored.keys()];
+        const kept = filePaths.filter((filePath) =>
+          filePath.endsWith("/")
+            ? known.some((file) => file.startsWith(filePath))
+            : !isNulFile(filePath, hostPlatform),
+        );
+        if (kept.length > 0) {
+          return { ...commitPathspecs(kept, fromStdin), filePaths: kept, fromStdin };
+        }
       }
       return { ...selection, filePaths, fromStdin };
     } else {
       yield* refuseConflictMarkers(cwd, env);
-      yield* runGit(
-        "GitVcsDriver.commit.addAll",
-        cwd,
-        [...config, "add", "-A"],
-        env ? { env } : {},
-      );
+      const addAll = [...config, "add", "-A"];
+      const added = yield* executeGit("GitVcsDriver.commit.addAll", cwd, addAll, {
+        env,
+        allowNonZeroExit: isNulFailure,
+      });
+      if (added.exitCode !== 0) {
+        const root = (yield* readWorktreeRoot(cwd)) ?? cwd;
+        yield* runGit(
+          "GitVcsDriver.commit.addAll",
+          root,
+          [...addAll, "--", ":/", EXCLUDE_NUL_FILES],
+          { env },
+        );
+      }
     }
   });
 
@@ -8044,7 +8111,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     // ls-files lists a nested repository with a trailing slash; its diff path has none.
     const paths = untracked.filter(
       (candidate) =>
-        onlyPath === undefined || candidate === onlyPath || candidate === `${onlyPath}/`,
+        (onlyPath === undefined || candidate === onlyPath || candidate === `${onlyPath}/`) &&
+        !isNulFile(candidate, hostPlatform),
     );
     if (paths.length === 0) return { env: undefined, omitted: false };
     if (paths.length > REVIEW_UNTRACKED_MAX_FILES)

@@ -7,5 +7,8 @@
  * leave out files that do not match. */
 export const EXCLUDE_NUL_FILES = ":(exclude,icase,glob)**/nul";
 
+export const isNulFile = (file: string, platform: NodeJS.Platform) =>
+  platform === "win32" && /(?:^|\/)nul$/i.test(file);
+
 export const isNulFileFailure = (stderr: string, platform: NodeJS.Platform) =>
   platform === "win32" && /["'/]nul["']/i.test(stderr);
