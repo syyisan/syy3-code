@@ -1606,11 +1606,42 @@ it.effect.each<{
 );
 
 it.effect.each([
+  { rule: ".gitignore", exclude: ".git/info/exclude", secret: "secret.local" },
+  {
+    rule: `Mixed-例/${windowsHost ? ".GITIGNORE" : ".gitignore"}`,
+    exclude: ".gitignore",
+    secret: "Mixed-例/secret.local",
+  },
+])("a rewind keeps files exposed by deleting the ignored $rule", ({ rule, exclude, secret }) =>
+  Effect.gen(function* () {
+    const folder = yield* makeRewindFixture("ignored-ignore-file");
+    yield* folder.write(exclude, `/${rule}\n`);
+    yield* folder.write(rule, "*.local\n");
+    yield* folder.write(secret, "only copy");
+    assert.strictEqual(
+      yield* folder.git(["-c", "core.quotePath=false", "check-ignore", rule, secret]),
+      `${rule}\n${secret}`,
+    );
+    const ref = yield* folder.capture(2);
+    const paths = yield* checkpointPaths(folder, ref);
+    assert.notInclude(paths, rule);
+    assert.notInclude(paths, secret);
+
+    yield* folder.fs.remove(folder.path.join(folder.cwd, rule));
+    yield* folder.write("file.txt", "turn edit");
+    assert.strictEqual((yield* folder.restore(ref))._tag, "Success");
+    assert.strictEqual(yield* folder.read("file.txt"), "committed\n");
+    assert.strictEqual(yield* folder.read(secret), "only copy");
+  }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
+it.effect.each([
   "parent uncommitted",
   "parent staged",
   "parent untracked",
   "symlink",
-  "legacy",
+  "legacy nested",
+  "legacy root",
   "info/exclude",
   "core.excludesFile",
   "late",
@@ -1620,19 +1651,18 @@ it.effect.each([
 ] as const)("rewinds safely with external ignore rules (%s)", (kind) =>
   Effect.gen(function* () {
     const folder = yield* makeRewindFixture("external-ignore");
-    const root =
-      kind === "info/exclude" || kind === "core.excludesFile" || kind === "unchanged root";
+    const localExclude = kind === "info/exclude" || kind === "legacy root";
+    const root = localExclude || kind === "core.excludesFile" || kind === "unchanged root";
     const prefix = root ? "" : "pkg/";
     const cwd = root ? folder.cwd : folder.path.join(folder.cwd, "pkg");
     const scope = { ...folder.scope, cwd };
     const driver = yield* GitVcsDriver.makeVcsDriverShape();
     const checkpoints = yield* CheckpointService.CheckpointServiceV2;
-    const rule =
-      kind === "info/exclude"
-        ? ".git/info/exclude"
-        : kind === "core.excludesFile"
-          ? ".git/global-ignore"
-          : ".gitignore";
+    const rule = localExclude
+      ? ".git/info/exclude"
+      : kind === "core.excludesFile"
+        ? ".git/global-ignore"
+        : ".gitignore";
     if (kind === "core.excludesFile")
       yield* folder.git(["config", "core.excludesFile", folder.path.join(folder.cwd, rule)]);
     yield* folder.write(prefix + "tracked.txt", "before");
@@ -1659,7 +1689,7 @@ it.effect.each([
       kind === "late with known start"
         ? yield* driver.checkpoints.readExternalIgnoreFingerprint!(cwd)
         : null;
-    if (kind === "legacy") {
+    if (kind === "legacy nested" || kind === "legacy root") {
       const commit = yield* folder.git([
         "commit-tree",
         `${snapshot.ref}^{tree}`,

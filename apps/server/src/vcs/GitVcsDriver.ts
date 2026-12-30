@@ -1575,7 +1575,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       Effect.Success<ReturnType<typeof resolveCaptureRepository>>,
       "topLevel" | "prefix" | "gitCommonDir"
     >,
-    captureConfig?: VcsProcess.VcsProcessOutput,
+    options?: {
+      readonly config?: VcsProcess.VcsProcessOutput;
+      readonly restoreCommit?: string;
+    },
   ) {
     return yield* Effect.gen(function* () {
       const env = yield* HostProcess.Environment;
@@ -1590,7 +1593,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               args: ["rev-parse", "--show-toplevel"],
             })).stdout.replace(/\r?\n$/, ""));
       const operation = "GitVcsDriver.checkpoints.externalIgnoreFingerprint";
-      const config = captureConfig ?? (yield* readRestoreConfig(root, operation));
+      const config = options?.config ?? (yield* readRestoreConfig(root, operation));
       if (
         (config.exitCode !== 0 && config.exitCode !== 1) ||
         config.stdoutTruncated ||
@@ -1619,6 +1622,45 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           global = expanded.stdout.replace(/\0$/, "");
         }
       }
+      // Ignored directories cannot re-include their contents. Rules in the restore tree are
+      // restored before clean, so only fingerprint ignored files that the tree cannot supply.
+      const ignored = yield* execute({
+        operation,
+        cwd,
+        args: [
+          ...longPaths,
+          "-c",
+          "core.fsmonitor=false",
+          "-c",
+          "core.quotePath=true",
+          "ls-files",
+          "--others",
+          "--ignored",
+          "--exclude-standard",
+          "--directory",
+          "--full-name",
+          ...(options?.restoreCommit === undefined ? [] : [`--with-tree=${options.restoreCommit}`]),
+          "--",
+          ":(glob,icase)**/.gitignore",
+        ],
+        env: { GIT_OPTIONAL_LOCKS: "0" },
+        maxOutputBytes: EXTERNAL_IGNORE_MAX_BYTES,
+        outputMode: "error",
+      });
+      if (
+        ignored.stderr ||
+        ignored.stderrTruncated ||
+        ignored.stdoutTruncated ||
+        ignored.stdoutInvalidUtf8
+      )
+        return null;
+      // Drop directory entries before decoding paths that might not be UTF-8.
+      const inside = ignored.stdout
+        .split("\n")
+        .filter((quoted) => quoted !== "" && !/\/"?$/.test(quoted))
+        .map(unquoteGitPatchPath)
+        .sort();
+      if (inside.some((name) => name.includes("\uFFFD"))) return null;
       const sources = [
         ...repository.prefix
           .split("/")
@@ -1626,11 +1668,14 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           .map((_, depth, parts) => path.join(root, ...parts.slice(0, depth), ".gitignore")),
         path.join(repository.gitCommonDir, "info", "exclude"),
         global === "" ? null : path.resolve(root, global),
+        ...inside.map((name) => path.join(root, name)),
       ];
       return yield* Effect.tryPromise({
         catch: () => "unreadable" as const,
         try: async () => {
           const hash = NodeCrypto.createHash("sha256");
+          // Earlier fingerprints covered only external rules, even when no files are listed now.
+          hash.update("v2\0").update(inside.join("\0")).update("\0");
           hash.update(ignoreCase ? "ignorecase:true\0" : "ignorecase:false\0");
           let remaining = EXTERNAL_IGNORE_MAX_BYTES;
           for (const source of sources) {
@@ -1738,15 +1783,17 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     const operation = "GitVcsDriver.checkpoints.prepareRestore";
     const config = restoreConfig ?? (yield* readRestoreConfig(input.cwd, operation));
     const ignoreCase = configBool(config, "core.ignorecase");
-    const repository = yield* resolveCaptureRepository(input.cwd, operation);
-    const body = yield* readCheckpointBody(input.cwd, commit);
-    const saved = EXTERNAL_IGNORE_PATTERN.exec(body)?.[1];
-    const current = yield* externalIgnoreFingerprint(input.cwd, repository, config);
+    const saved = EXTERNAL_IGNORE_PATTERN.exec(yield* readCheckpointBody(input.cwd, commit))?.[1];
     const keepUntracked =
       keepFromPreflight ||
-      (saved === undefined
-        ? repository.prefix !== "" || /^T3-External-Ignore:/m.test(body)
-        : current === null || saved !== current);
+      saved === undefined ||
+      saved === "unknown" ||
+      saved !==
+        (yield* externalIgnoreFingerprint(
+          input.cwd,
+          yield* resolveCaptureRepository(input.cwd, operation),
+          { config, restoreCommit: commit },
+        ));
     const read = (args: ReadonlyArray<string>) =>
       execute({
         operation,
@@ -2417,7 +2464,11 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       );
       const fingerprint = preparing
         ? null
-        : yield* externalIgnoreFingerprint(input.cwd, { gitCommonDir, topLevel, prefix }, config);
+        : yield* externalIgnoreFingerprint(
+            input.cwd,
+            { gitCommonDir, topLevel, prefix },
+            { config },
+          );
       const hostEnv = yield* HostProcess.Environment;
       // VcsProcess clears inherited object selectors, so every other command uses this store.
       const sharedObjects = path.join(gitCommonDir, "objects");
