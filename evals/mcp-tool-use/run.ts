@@ -39,6 +39,7 @@ import { Tool } from "effect/ai";
 import * as McpSchema from "effect/ai/McpSchema";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
+import { consoleMessageFromEvent } from "../../apps/server/src/htmlRender/headlessChrome.ts";
 import { SourceControlRateLimitPausedError } from "../../packages/source-control-core/src/server/SourceControlRateLimit.ts";
 import { PullRequestUrlInvalidError } from "../../apps/server/src/pullRequest/pullRequestTarget.ts";
 import * as PullRequestWatchModule from "../../apps/server/src/orchestration-v2/pullRequestWatch.ts";
@@ -89,6 +90,8 @@ import { IssuesToolkit } from "../../apps/server/src/mcp/toolkits/issues/tools.t
 import { MessageToolkit } from "../../apps/server/src/mcp/toolkits/message/tools.ts";
 import { NotifyToolkit } from "../../apps/server/src/mcp/toolkits/notify/tools.ts";
 import { OrchestratorToolkit } from "../../apps/server/src/mcp/toolkits/orchestrator/tools.ts";
+import { EnvironmentThemeRefusedError } from "../../apps/server/src/environmentTheme.ts";
+import { decodePreviewActInput } from "../../apps/server/src/mcp/toolkits/preview/handlers.ts";
 import { PreviewToolkit } from "../../apps/server/src/mcp/toolkits/preview/tools.ts";
 import { PreviewControlsToolkit } from "../../apps/server/src/mcp/toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "../../apps/server/src/mcp/toolkits/project/tools.ts";
@@ -1588,6 +1591,12 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
   };
 };
 
+const decodePreviewAction = Schema.decodeUnknownEffect(
+  PreviewToolkit.tools.preview_act.parametersSchema,
+);
+const validatePreviewAction = (input: unknown) =>
+  decodePreviewAction(input).pipe(Effect.flatMap(decodePreviewActInput), Effect.result);
+
 /**
  * A `{"$sequence": [...]}` mock answers its nth call with the nth result, then repeats the last.
  * A `{"$byArgs": [{"args": {...}, "result": ...}]}` mock answers with the first entry whose `args`
@@ -1763,6 +1772,16 @@ export const buildMessages = (sample: Sample) => {
     // One call per step, as most real turns run them.
     for (const { id, name, input, result, tool, prior } of calls) {
       push("assistant", { type: "tool_use", id, name, input });
+      if (
+        normalizeToolName(tool.name) === "preview_act" &&
+        isRecord(result) &&
+        result.$validatePreviewAction === true
+      ) {
+        const decoded = Effect.runSync(validatePreviewAction(input));
+        const answer = toolResult(id, decoded._tag === "Failure" ? decoded.failure.message : {});
+        push("user", decoded._tag === "Failure" ? { ...answer, is_error: true } : answer);
+        continue;
+      }
       const replayed =
         normalizeToolName(tool.name) === "orchestrator_capabilities"
           ? capabilities(sample, result)
@@ -3217,6 +3236,10 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
           environmentId: EVAL_ENVIRONMENT_ID,
         }).message,
       );
+    if (name === "preview_act" && isRecord(mock) && mock.$validatePreviewAction === true) {
+      const decoded = yield* validatePreviewAction(input);
+      return decoded._tag === "Failure" ? failed(decoded.failure.message) : toolResult(call.id, {});
+    }
     const previewError = previewFailure(mock);
     if (previewError !== undefined) return failed(previewError.message);
   }
@@ -3239,6 +3262,27 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
           .message,
       );
     }
+  }
+  if (name === "html_preview" && isRecord(mock) && Array.isArray(mock.$consoleEvents)) {
+    return toolResult(call.id, {
+      width: 728,
+      contentHeight: 80,
+      capturedHeight: 80,
+      consoleMessages: mock.$consoleEvents.flatMap((event: unknown) => {
+        if (!isRecord(event) || typeof event.method !== "string") return [];
+        const message = consoleMessageFromEvent(event.method, event.params);
+        return message === undefined ? [] : [message];
+      }),
+    });
+  }
+  if (name === "t3_theme_read" && isRecord(mock) && mock.$noPublishedThemes === true) {
+    return failed(
+      new EnvironmentThemeRefusedError({
+        themeId: valueText(input.themeId),
+        problem: "is not a published theme.",
+        known: [],
+      }).message,
+    );
   }
   // `{"$error": "..."}` fails the call with that text, as T3 reports a forge error.
   if (isRecord(mock) && typeof mock.$error === "string") return failed(mock.$error);
