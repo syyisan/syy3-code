@@ -174,6 +174,7 @@ import {
   selectRecentTimelineWindow,
   THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT,
+  THREAD_HISTORY_MAX_FOLDED_RUN_ITEMS,
   THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT,
   type SelectTimelinePageResult,
   type ThreadHistoryPagePolicy,
@@ -4274,20 +4275,31 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ),
       );
 
+    const oversizedRuns = (threadIds: Statement.Fragment) => sql`
+      SELECT run_key FROM orchestration_v2_projection_turn_item_counts
+      WHERE thread_id IN (${threadIds}) AND run_key <> ''
+        AND item_count > ${THREAD_HISTORY_MAX_FOLDED_RUN_ITEMS}`;
+    const readOversizedRunIds = (threadIds: ReadonlyArray<ThreadId>) =>
+      sql<{ readonly run_key: string }>`${oversizedRuns(
+        sql`SELECT value FROM json_each(${encodeIdList(threadIds)})`,
+      )}`.pipe(Effect.map((rows) => new Set(rows.map((row) => row.run_key))));
+
     // Share selection so counting discarded ancestry preserves payload-read positions.
     const retainedWindowRows = Effect.fn("ProjectionStore.retainedWindowRows")(function* (
       threadId: ThreadId,
       window: ProjectionWindow,
     ) {
       const knownItems = yield* knownTurnItemsOnly(threadId, "item.type");
+      const largeRuns = oversizedRuns(sql`${threadId}`);
+      const foldableSize = (runId: Statement.Fragment) => sql`${runId} NOT IN (${largeRuns})`;
       const runCanFold = (runId: Statement.Fragment) => sql`(
-        EXISTS (
+        (EXISTS (
           SELECT 1 FROM orchestration_v2_projection_runs
           WHERE run_id = ${runId} AND status = 'completed'
         ) OR EXISTS (
           SELECT 1 FROM orchestration_v2_projection_run_attempts
           WHERE run_id = ${runId} AND status = 'superseded'
-        )
+        )) AND ${foldableSize(runId)}
       )`;
       const shortRun = (runId: Statement.Fragment) => sql`EXISTS (
         SELECT 1 FROM orchestration_v2_projection_turn_item_counts AS counts
@@ -4389,6 +4401,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         readonly run_count: number;
         readonly item_count: number;
         readonly nonfolding_count: number;
+        readonly has_oversized_run: number;
         readonly can_fold: number;
       }>`
                 ${eligible}, run_starts AS (
@@ -4469,6 +4482,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       AND item_count > ${THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT}
                       AND ${runCanFold(sql`run_sizes.run_key`)}
                   ) END AS can_fold,
+                  EXISTS (SELECT 1 FROM run_sizes WHERE run_key <> ''
+                    AND item_count > ${THREAD_HISTORY_MAX_FOLDED_RUN_ITEMS}) AS has_oversized_run,
                   (SELECT COALESCE(SUM(item_count), 0) FROM run_sizes
                     WHERE run_key = '' OR item_count <= ${THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT}
                       OR NOT ${runCanFold(sql`run_sizes.run_key`)}) AS nonfolding_count
@@ -4509,6 +4524,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     ORDER BY ordinal DESC
                     LIMIT ${tailRows}
                   )
+                  ${
+                    boundary.has_oversized_run
+                      ? sql`UNION SELECT ordinal FROM (
+                        SELECT ordinal FROM eligible
+                        WHERE ordinal >= ${boundary.ordinal} AND run_id IN (${largeRuns})
+                        ORDER BY ordinal DESC LIMIT ${tailRows}
+                      )`
+                      : sql``
+                  }
                   UNION
                   SELECT ordinal FROM (
                     SELECT live_item.ordinal
@@ -4615,6 +4639,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       SELECT run_id FROM eligible
                       WHERE ordinal >= ${workStart} AND run_id IS NOT NULL
                         AND (run_status = 'completed' OR attempt_status = 'superseded')
+                        AND ${foldableSize(sql`run_id`)}
                     )
                     AND ((type IN ('run_interrupt_request', 'run_interrupt_result') AND status <> 'cancelled')
                       OR (type = 'error' AND status = 'failed' AND parent_item_id IS NULL))
@@ -4625,6 +4650,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     CASE WHEN status = 'completed' AND (run_status = 'completed' OR attempt_status = 'superseded')
                       AND type IN ${sql.in(DEFERRED_WORK_ITEM_TYPES)}
                       AND inline_work_output = 0
+                      AND ${foldableSize(sql`run_id`)}
                       AND run_id NOT IN (SELECT run_id FROM blocked_runs)
                       THEN 1 ELSE 0 END AS can_defer
                   FROM eligible AS item
@@ -9867,6 +9893,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         select: (
           indexed: ReadonlyArray<IndexedTimelineRow>,
           prefix?: ThreadHistoryPrefix,
+          unfoldedRunIds?: ReadonlySet<string>,
         ) => Effect.Effect<Selection, ProjectionStoreV2Error>,
       ) {
         const threadId = local.records.thread.id;
@@ -9951,12 +9978,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             : sql`AND item.ordinal >= ${lower} AND item.ordinal <= ${upper}`,
         );
         const wholeRuns = new Set<string>();
+        const unfoldedRunIds =
+          input.workMode === "deferred" ? yield* readOversizedRunIds([threadId]) : undefined;
         while (true) {
           if (input.workMode === "deferred") {
             // Folding needs every row of a run: its stop and error rows, and its group sizes.
             const folding = new Set<string>();
             for (const item of items) {
-              if (item.runId === null || wholeRuns.has(item.runId)) continue;
+              if (
+                item.runId === null ||
+                wholeRuns.has(item.runId) ||
+                unfoldedRunIds?.has(item.runId)
+              )
+                continue;
               if (item.ordinal > upper || (trusted !== null && item.ordinal < trusted)) continue;
               if (isFoldableWorkItem(item) && local.isVisible(item)) folding.add(item.runId);
             }
@@ -10012,7 +10046,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   hasHumanUserMessage: prefixHumanMessage,
                   startedRuns: yield* runsStartedBefore(local, lower, indexed),
                 };
-          const selection = yield* select(indexed, prefix);
+          const selection = yield* select(indexed, prefix, unfoldedRunIds);
           // Without its row the cursor falls back to a position, which only the full index has.
           if (!selection.historyItems.some(isCursorRow)) return null;
           // A page that reaches a fork's first own row continues into its inherited rows.
@@ -10078,6 +10112,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             const select = (
               indexed: ReadonlyArray<IndexedTimelineRow>,
               prefix?: ThreadHistoryPrefix,
+              unfoldedRunIds?: ReadonlySet<string>,
             ) =>
               Effect.try({
                 try: () => {
@@ -10090,6 +10125,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                           indexed,
                           throughEntryId === undefined || detach ? undefined : 1,
                           retainEntryId,
+                          unfoldedRunIds,
                         )
                       : indexed;
                   const policy =
@@ -10142,7 +10178,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 position,
                 canonicalPosition: position,
               }));
-              const selection = yield* select(indexed);
+              const unfoldedRunIds =
+                workMode === "deferred" && (throughEntryId === undefined || detach)
+                  ? yield* readOversizedRunIds([
+                      ...new Set(indexed.map((row) => row.sourceThreadId)),
+                    ])
+                  : undefined;
+              const selection = yield* select(indexed, undefined, unfoldedRunIds);
               return {
                 indexed,
                 selection,

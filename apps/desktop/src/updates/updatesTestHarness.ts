@@ -1,11 +1,15 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type { DesktopUpdateState } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as PlatformError from "effect/PlatformError";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+
+import { vi } from "vite-plus/test";
 
 import * as DesktopAlwaysOn from "../backend/DesktopAlwaysOn.ts";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
@@ -41,6 +45,8 @@ export interface UpdatesHarnessOptions {
   readonly env?: Record<string, string | undefined>;
   readonly platform?: NodeJS.Platform;
   readonly packageType?: string | undefined;
+  readonly dpkgSearchFinds?: boolean;
+  readonly dpkgFileList?: string;
   /** The packaged app-update.yml, as in a build with an update feed. */
   readonly appUpdateYml?: string;
   readonly installRecord?: string | undefined;
@@ -274,30 +280,35 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
   const isInstallRecord = (path: string) =>
     path.endsWith(DesktopUpdates.DESKTOP_UPDATE_INSTALL_RECORD_FILE);
   const layerFileSystem = FileSystem.layerNoop({
-    readFileString: (path) => {
+    realPath: (path) => Effect.succeed(path.replace(/^\/opt\//, "/srv/opt/")),
+    readFileString: Effect.fn("UpdatesHarness.readFileString")(function* (path: string) {
+      if (path === "/var/lib/dpkg/info/syy3code.list" && options.dpkgFileList !== undefined) {
+        return options.dpkgFileList;
+      }
       const normalizedPath = path.replaceAll("\\", "/");
       const stored =
         updateMarkerContents.get(path) ??
         (isInstallRecord(path) ? (installRecords.get(path) ?? previousInstallRecord) : undefined);
-      if (stored !== undefined) return Effect.succeed(stored);
+      if (stored !== undefined) return stored;
       if (
         normalizedPath === "/missing/resources/app-update.yml" &&
         options.appUpdateYml !== undefined
       ) {
-        return Effect.succeed(options.appUpdateYml);
+        return options.appUpdateYml;
       }
-      return normalizedPath === "/missing/resources/package-type" &&
+      if (
+        normalizedPath === "/missing/resources/package-type" &&
         options.packageType !== undefined
-        ? Effect.succeed(options.packageType)
-        : Effect.fail(
-            PlatformError.systemError({
-              module: "FileSystem",
-              method: "readFileString",
-              _tag: "NotFound",
-              pathOrDescriptor: path,
-            }),
-          );
-    },
+      ) {
+        return options.packageType;
+      }
+      return yield* PlatformError.systemError({
+        module: "FileSystem",
+        method: "readFileString",
+        _tag: "NotFound",
+        pathOrDescriptor: path,
+      });
+    }),
     exists: (path) => Effect.succeed(!deletedFiles.has(path)),
     makeDirectory: () => Effect.void,
     writeFileString: (path, data) =>
@@ -324,7 +335,12 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
       }),
   });
 
+  const dpkgSearch = vi.fn(() =>
+    Effect.succeed(ChildProcessSpawner.ExitCode(options.dpkgSearchFinds ? 0 : 1)),
+  );
   const layer = DesktopUpdates.layer.pipe(
+    Layer.provide(Layer.mock(ChildProcessSpawner.ChildProcessSpawner, { exitCode: dpkgSearch })),
+    Layer.provide(Layer.succeed(HostProcess.ExecutablePath, "/srv/opt/syy3code/syy3code")),
     Layer.provide(layerFileSystem),
     Layer.provide(DesktopUpdatePolicy.layerTest(options.policy)),
     Layer.provide(DeprecationList.layerTest(options.deprecationList)),
@@ -363,6 +379,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
 
   return {
     layer,
+    dpkgSearch,
     checkCount: () => checkCount,
     quitAndInstalls: () => quitAndInstallCount,
     installSteps,

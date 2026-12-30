@@ -67,6 +67,7 @@ import * as Stream from "effect/Stream";
 
 import * as InferenceGateway from "@t3tools/provider-core/server/inferenceGateway";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { isNetworkPath } from "@t3tools/shared/path";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as OpenCode2Client from "./OpenCode2Client.ts";
 import * as OpenCode2Server from "./OpenCode2Server.ts";
@@ -929,6 +930,25 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const fileSystem = yield* FileSystem.FileSystem;
   const paths = yield* Path.Path;
+  const isAttachmentsFolder = Effect.fnUntraced(
+    function* (resource: string) {
+      const directory = resource.replace(/\*+$/, "");
+      if (!paths.isAbsolute(directory) || isNetworkPath(directory)) return false;
+      const own = host.paths.attachmentsDir;
+      const askedInfo = yield* fileSystem.stat(directory);
+      const ownInfo = yield* fileSystem.stat(own);
+      if (askedInfo.type !== "Directory" || ownInfo.type !== "Directory") return false;
+      const askedInode = Option.getOrUndefined(askedInfo.ino);
+      const ownInode = Option.getOrUndefined(ownInfo.ino);
+      if (askedInode && ownInode) {
+        return askedInfo.dev === ownInfo.dev && askedInode === ownInode;
+      }
+      const askedPath = yield* fileSystem.realPath(directory);
+      const ownPath = yield* fileSystem.realPath(own);
+      return paths.relative(ownPath, askedPath) === "";
+    },
+    Effect.orElseSucceed(() => false),
+  );
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const crypto = yield* Digest.Digest;
   const gateway = yield* Effect.serviceOption(InferenceGateway.InferenceGatewayAccess);
@@ -3263,10 +3283,41 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     });
 
     const onPermissionAsked = Effect.fnUntraced(function* (data: Permission.Request) {
-      const turn = threads.get(data.sessionID)?.active;
-      const toolName =
-        data.source === undefined ? undefined : turn?.tools.get(data.source.id)?.name;
-      const save = data.save ?? [];
+      const asker = threads.get(data.sessionID);
+      const tool = data.source === undefined ? undefined : asker?.active?.tools.get(data.source.id);
+      const toolName = tool?.name;
+      const asksForAttachments =
+        data.action === "external_directory" &&
+        Option.isSome(yield* Effect.findFirst(data.resources, isAttachmentsFolder));
+      const file = toolName === "read" ? stringField(tool?.input, "path") : undefined;
+      if (
+        asksForAttachments &&
+        asker !== undefined &&
+        file &&
+        !isNetworkPath(file) &&
+        !/(^|[\\/])\.\.(?=[\\/]|$)/.test(file) &&
+        !connection.external &&
+        data.resources.length === 1
+      ) {
+        const owner = rootOf(asker).providerThread.appThreadId;
+        if (
+          owner !== null &&
+          host.canReadThreadAttachment !== undefined &&
+          (yield* host.canReadThreadAttachment(owner, paths.resolve(asker.directory, file)))
+        ) {
+          const delivered = yield* deliver(
+            client.permission
+              .reply({
+                sessionID: Session.ID.make(data.sessionID),
+                requestID: Permission.ID.make(data.id),
+                decision: "once",
+              })
+              .pipe(Effect.catchTags(permissionGone)),
+          );
+          if (delivered) return;
+        }
+      }
+      const save = asksForAttachments ? [] : (data.save ?? []);
       yield* showRequest(
         data.sessionID,
         { type: "permission", id: data.id, action: data.action, resources: data.resources, save },

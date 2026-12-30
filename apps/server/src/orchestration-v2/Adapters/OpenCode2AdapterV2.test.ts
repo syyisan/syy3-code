@@ -36,6 +36,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -381,6 +382,7 @@ const resumed = (
     readonly contextUsage?: OrchestrationV2ProviderThread["contextUsage"];
     readonly external?: boolean;
     readonly supervised?: boolean;
+    readonly appThreadId?: ThreadId;
     readonly processExit?: Effect.Effect<void>;
     readonly beforeResponse?: (path: string) => Effect.Effect<void>;
     readonly borrowers?: { current: number };
@@ -418,7 +420,12 @@ const resumed = (
             ? [
                 out("agent.list", "<any>"),
                 reply("agent.list", agentList),
-                out("session.update", { sessionID: SESSION, permissions: supervisedRules }),
+                out(
+                  "session.update",
+                  options.appThreadId === undefined
+                    ? { sessionID: SESSION, permissions: supervisedRules }
+                    : "<any>",
+                ),
                 reply("session.update", null),
               ]
             : []),
@@ -447,6 +454,7 @@ const resumed = (
     const thread = yield* runtime.resumeThread({
       providerThread: {
         ...providerThread(yield* DateTime.now),
+        appThreadId: options?.appThreadId ?? threadId,
         ...(options?.lastRunOrdinal === undefined
           ? {}
           : { lastRunOrdinal: options.lastRunOrdinal }),
@@ -456,7 +464,7 @@ const resumed = (
           ? {}
           : { pendingBackgroundTasks: options.pendingBackgroundTasks }),
       },
-      threadId,
+      threadId: options?.appThreadId ?? threadId,
       modelSelection: bigPickle,
       runtimePolicy: policy(options?.supervised === true ? "approval-required" : "full-access"),
     });
@@ -4042,6 +4050,103 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       });
       assert.equal((yield* Fiber.join(terminal))?.status, "completed");
     }),
+  );
+
+  it.effect.each([
+    { comparison: "file identity", hasInode: true },
+    { comparison: "canonical paths", hasInode: false },
+  ])("reads the active thread's attachments without prompting using $comparison", ({ hasInode }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const paths = yield* Path.Path;
+      const attachmentsDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-oc2-attachments-" });
+      const owner = ThreadId.make("11111111-1111-4111-8111-111111111111");
+      const attachmentPath = paths.join(
+        attachmentsDir,
+        `${owner}-45678901-1234-1234-1234-123456789abc-csv.csv`,
+      );
+      yield* fs.writeFileString(attachmentPath, "a,b");
+      const tool = toolOf(SESSION, "call_attachment");
+      const folder = paths.join(attachmentsDir, "*");
+      const folderRequestId = "per_attachment_folder";
+      const { runtime, thread } = yield* resumed(
+        [
+          out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+          promptAccepted,
+          event("session.execution.started", { sessionID: SESSION }),
+          event("session.tool.input.started", { ...tool, name: "read" }),
+          event("session.tool.called", {
+            ...tool,
+            name: "read",
+            input: { path: attachmentPath },
+            executed: false,
+          }),
+          event("permission.asked", {
+            id: "per_attachment",
+            sessionID: SESSION,
+            action: "external_directory",
+            resources: [folder],
+            save: [folder],
+            source: { type: "tool", messageID: tool.assistantMessageID, id: tool.id },
+          }),
+          out("permission.reply", {
+            sessionID: SESSION,
+            requestID: "per_attachment",
+            decision: "once",
+          }),
+          reply("permission.reply", null),
+          event("permission.asked", {
+            id: folderRequestId,
+            sessionID: SESSION,
+            action: "external_directory",
+            resources: [folder],
+            save: [folder],
+          }),
+          out("permission.reply", {
+            sessionID: SESSION,
+            requestID: folderRequestId,
+            decision: "once",
+          }),
+          reply("permission.reply", null),
+          event("session.execution.succeeded", { sessionID: SESSION }),
+        ],
+        {
+          supervised: true,
+          attachmentsDir,
+          appThreadId: owner,
+          fileSystem: hasInode
+            ? fs
+            : {
+                ...fs,
+                stat: (path) =>
+                  fs.stat(path).pipe(Effect.map((info) => ({ ...info, ino: Option.none() }))),
+              },
+        },
+      );
+      const requested = yield* runtime.events.pipe(
+        Stream.takeUntil((event) => event.type === "runtime_request.updated"),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn({
+        ...turnInput(thread, bigPickle, "approval-required"),
+        threadId: owner,
+      });
+      const events = yield* Fiber.join(requested);
+      const request = events.find(
+        (event) => event.type === "runtime_request.updated",
+      )?.runtimeRequest;
+      assert.equal(request?.nativeRequestRef?.nativeId, folderRequestId);
+      const choices = events.flatMap((event) =>
+        event.type === "turn_item.updated" && event.turnItem.type === "approval_request"
+          ? (event.turnItem.options ?? []).map((option) => option.decision)
+          : [],
+      );
+      assert.deepEqual(choices, ["cancel", "decline", "accept"]);
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.respondToRuntimeRequest({ requestId: request!.id, decision: "accept" });
+      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("reads the agents again while a fresh server still lists none", () =>

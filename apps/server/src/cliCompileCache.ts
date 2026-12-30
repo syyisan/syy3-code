@@ -8,10 +8,15 @@ import packageJson from "../package.json" with { type: "json" };
 
 export function enableCliCompileCache(): void {
   try {
+    const xdgCacheHome = process.env.XDG_CACHE_HOME;
     const cacheRoot =
-      process.env.XDG_CACHE_HOME ||
-      // oxlint-disable-next-line t3code/no-global-process-runtime -- Runs before the CLI's Effect runtime loads.
-      (process.platform === "linux" ? NodePath.join(NodeOS.homedir(), ".cache") : NodeOS.tmpdir());
+      // The XDG spec ignores relative paths.
+      xdgCacheHome && NodePath.isAbsolute(xdgCacheHome)
+        ? xdgCacheHome
+        : // oxlint-disable-next-line t3code/no-global-process-runtime -- Runs before the CLI's Effect runtime loads.
+          process.platform === "linux"
+          ? NodePath.join(NodeOS.homedir(), ".cache")
+          : NodeOS.tmpdir();
     // The name must be this app's own: old caches in it are deleted, and upstream uses "t3code".
     const directory = NodePath.join(cacheRoot, APP_NAME, "compile-cache");
     if (process.env.APPIMAGE) {

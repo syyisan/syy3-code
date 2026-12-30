@@ -23,6 +23,9 @@ export const THREAD_HISTORY_PAGE_POLICY = {
 
 export const THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT = 150;
 
+// Folding reads the entire run. Past this size, history pages through the raw rows.
+export const THREAD_HISTORY_MAX_FOLDED_RUN_ITEMS = 20_000;
+
 export const OLDER_THREAD_USER_TURN_LIMIT = 40;
 
 export const THREAD_HISTORY_MAX_RAW_TURNS = 150;
@@ -262,6 +265,7 @@ export function deferWorkHistoryRows<Row extends HistoryRow>(
   items: ReadonlyArray<Row>,
   inlineLimit = THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT,
   retainEntryId?: string,
+  unfoldedRunIds?: ReadonlySet<string>,
 ): Row[] {
   const blocked = new Set(
     items.flatMap(({ item }) =>
@@ -279,7 +283,8 @@ export function deferWorkHistoryRows<Row extends HistoryRow>(
     const item = row.item;
     if (item.runId == null) continue;
     if (item.type === "user_message") segments.set(item.runId, (segments.get(item.runId) ?? 0) + 1);
-    if (blocked.has(item.runId) || !isFoldableWorkItem(item)) continue;
+    if (unfoldedRunIds?.has(item.runId) || blocked.has(item.runId) || !isFoldableWorkItem(item))
+      continue;
     const key = `${row.sourceThreadId}:${item.runId}:${segments.get(item.runId) ?? 0}:${item.attemptId ?? ""}`;
     const group = groups.get(key) ?? [];
     group.push(row);

@@ -1,6 +1,9 @@
 import { ClientSettingsSchema, type ClientSettings } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
-import { decodeClientSettingsJson } from "@t3tools/shared/clientSettingsFile";
+import {
+  decodeClientSettingsJson,
+  decodeStrictClientSettingsJson,
+} from "@t3tools/shared/clientSettingsFile";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -9,6 +12,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Ref from "effect/Ref";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
@@ -103,6 +107,37 @@ const readClientSettings = (
     ),
   );
 
+const preserveUnreadableSettings = Effect.fnUntraced(function* (
+  fileSystem: FileSystem.FileSystem,
+  path: Path.Path,
+  settingsPath: string,
+) {
+  const raw = yield* fileSystem.readFileString(settingsPath).pipe(
+    Effect.asSome,
+    Effect.catchTags({
+      PlatformError: (error) =>
+        error.reason._tag === "NotFound" ? Effect.succeedNone : Effect.fail(error),
+    }),
+  );
+  if (Option.isNone(raw) || raw.value.replaceAll("\0", "").trim() === "") return;
+  const strict = yield* Effect.result(decodeStrictClientSettingsJson(raw.value));
+  if (strict._tag === "Success") return;
+  const backupDirectory = yield* fileSystem.makeTempDirectory({
+    directory: path.dirname(settingsPath),
+    prefix: "client-settings-unreadable-",
+  });
+  yield* writeFileStringAtomically({
+    filePath: path.join(backupDirectory, path.basename(settingsPath)),
+    contents: raw.value,
+  }).pipe(
+    Effect.onError(() =>
+      fileSystem.remove(backupDirectory, { recursive: true }).pipe(Effect.ignore),
+    ),
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+    Effect.provideService(Path.Path, path),
+  );
+});
+
 const writeClientSettings = Effect.fnUntraced(function* (input: {
   readonly fileSystem: FileSystem.FileSystem;
   readonly path: Path.Path;
@@ -114,6 +149,16 @@ const writeClientSettings = Effect.fnUntraced(function* (input: {
       (cause) =>
         new DesktopClientSettingsWriteError({
           operation: "encode-document",
+          path: input.settingsPath,
+          cause,
+        }),
+    ),
+  );
+  yield* preserveUnreadableSettings(input.fileSystem, input.path, input.settingsPath).pipe(
+    Effect.mapError(
+      (cause) =>
+        new DesktopClientSettingsWriteError({
+          operation: "write-file",
           path: input.settingsPath,
           cause,
         }),
@@ -141,6 +186,8 @@ export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
+  const writes = yield* Semaphore.make(1);
+
   return DesktopClientSettings.of({
     get: readClientSettings(fileSystem, environment.clientSettingsPath).pipe(
       Effect.withSpan("desktop.clientSettings.get"),
@@ -152,7 +199,7 @@ export const make = Effect.gen(function* () {
         settingsPath: environment.clientSettingsPath,
         settings,
       });
-    }),
+    }, writes.withPermits(1)),
   });
 });
 

@@ -272,7 +272,7 @@ describe("DesktopClientSettings", () => {
 
   it.effect.each([
     { label: "malformed JSON", contents: "{not-json" },
-    { label: "invalid legacy settings", contents: '{"settings":{"fontSizeCode":"large"}}' },
+    { label: "invalid settings document", contents: '{"settings":null}' },
   ])("reports $label without treating the settings file as absent", (document) =>
     withClientSettings(
       Effect.gen(function* () {
@@ -291,6 +291,40 @@ describe("DesktopClientSettings", () => {
           yield* fileSystem.readFileString(environment.clientSettingsPath),
           document.contents,
         );
+      }),
+    ),
+  );
+
+  it.effect("recovers readable settings and preserves the original on the next save", () =>
+    withClientSettings(
+      Effect.gen(function* () {
+        const environment = yield* DesktopEnvironment.DesktopEnvironment;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const settings = yield* DesktopClientSettings.DesktopClientSettings;
+        const raw = '{"settings":{"fontSizeCode":"large","timestampFormat":"12-hour"}}';
+        yield* fileSystem.makeDirectory(environment.stateDir, { recursive: true });
+        yield* fileSystem.writeFileString(environment.clientSettingsPath, raw);
+
+        const recovered = { ...DEFAULT_CLIENT_SETTINGS, timestampFormat: "12-hour" as const };
+        assert.deepEqual(yield* settings.get, Option.some(recovered));
+        assert.equal(yield* fileSystem.readFileString(environment.clientSettingsPath), raw);
+
+        yield* settings.set({ ...recovered, wordWrap: false });
+        const backups = (yield* fileSystem.readDirectory(environment.stateDir)).filter((name) =>
+          name.startsWith("client-settings-unreadable-"),
+        );
+        assert.lengthOf(backups, 1);
+        assert.equal(
+          yield* fileSystem.readFileString(
+            NodePath.join(
+              environment.stateDir,
+              backups[0]!,
+              NodePath.basename(environment.clientSettingsPath),
+            ),
+          ),
+          raw,
+        );
+        assert.deepEqual(yield* settings.get, Option.some({ ...recovered, wordWrap: false }));
       }),
     ),
   );

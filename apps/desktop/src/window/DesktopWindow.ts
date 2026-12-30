@@ -1279,6 +1279,13 @@ export const make = Effect.gen(function* () {
       // OS shutdown / logoff fires session-end on Windows; never hold it back with a close prompt.
       window.on("session-end", () => {
         allowWindowClose = true;
+        runFork(
+          electronWindow.destroyAll.pipe(
+            Effect.catchCause((cause) =>
+              logWindowWarning("failed to close windows at session end", { cause }),
+            ),
+          ),
+        );
       });
     }
     window.on("close", (event) => {

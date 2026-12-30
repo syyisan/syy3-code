@@ -77,12 +77,13 @@ export function useRemoveProjectMembers() {
 
     const hasOtherMembers = group.memberProjects.length < allMembers.length;
     const threads = readThreadShells();
-    const { projectThreads, isWholeGroup, confirmationMessage, confirmedThreads } =
+    const { projectThreads, isWholeGroup, confirmationMessage, confirmedThreads, draftMoves } =
       planProjectRemoval(
         {
           members,
           groupMemberCount: group.memberProjects.length,
           hasOtherMembers,
+          checkouts: allMembers,
           displayName: group.displayName,
           threads,
           unloadedThreadCount: readUnloadedThreadCount(members, threads),
@@ -101,18 +102,9 @@ export function useRemoveProjectMembers() {
     if (checkProjectConnection(members, gt("Failed to remove project"))) return false;
 
     const draftStore = useComposerDraftStore.getState();
-    const remainingMember = allMembers.find(
-      (candidate) =>
-        !members.some(
-          (member) =>
-            member.environmentId === candidate.environmentId && member.id === candidate.id,
-        ),
-    );
+    const removed: SidebarProjectGroupMember[] = [];
     for (const member of members) {
-      if (checkProjectAccess([member], gt("Failed to remove project"))) return false;
-      const memberThreads = projectThreads.filter(
-        (thread) => thread.environmentId === member.environmentId && thread.projectId === member.id,
-      );
+      if (checkProjectAccess([member], gt("Failed to remove project"))) break;
       const result = mapAtomCommandResult(
         await deleteProject({
           environmentId: member.environmentId,
@@ -126,14 +118,13 @@ export function useRemoveProjectMembers() {
       );
       if (result._tag === "Failure") {
         reportProjectFailure(gt('Failed to remove "{title}"', { title: member.title }), result);
-        return false;
+        break;
       }
+      removed.push(member);
+      await waitForProjectRemoval(scopeProjectRef(member.environmentId, member.id));
+    }
+    for (const { from: member, to: remainingMember } of draftMoves(removed)) {
       const projectRef = scopeProjectRef(member.environmentId, member.id);
-      await waitForProjectRemoval(projectRef);
-      releaseProjectDraftUploads(
-        projectRef,
-        memberThreads.map((thread) => scopeThreadRef(thread.environmentId, thread.id)),
-      );
       // A checkout holds its ordinary draft plus one draft per thread group; move them all.
       if (remainingMember) {
         const drafts = Object.entries(useComposerDraftStore.getState().draftThreadsByThreadKey);
@@ -152,9 +143,17 @@ export function useRemoveProjectMembers() {
           });
         }
       }
+      releaseProjectDraftUploads(
+        projectRef,
+        projectThreads.flatMap((thread) =>
+          thread.environmentId === member.environmentId && thread.projectId === member.id
+            ? [scopeThreadRef(thread.environmentId, thread.id)]
+            : [],
+        ),
+      );
       draftStore.clearProjectDraftThreadId(projectRef);
     }
 
-    return isWholeGroup && !hasOtherMembers;
+    return removed.length === members.length && isWholeGroup && !hasOtherMembers;
   };
 }

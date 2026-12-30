@@ -233,7 +233,14 @@ function quitFromSignal(
       if (wasQuitting) return;
       yield* startWaitingForShutdown(quit);
       yield* logLifecycleInfo("process signal received", { signal });
-      yield* requestDesktopShutdownAndWait();
+      const electronWindow = yield* ElectronWindow.ElectronWindow;
+      yield* requestDesktopShutdownAndWait(
+        electronWindow.destroyAll.pipe(
+          Effect.catchCause((cause) =>
+            logLifecycleError("failed to close windows after signal", { cause }),
+          ),
+        ),
+      );
       quit.phase = "allowed";
       yield* electronApp.quit;
     }).pipe(Effect.withSpan("desktop.lifecycle.processSignal")),
@@ -274,6 +281,7 @@ const make = (quit: QuitState): DesktopLifecycle["Service"] => ({
   }),
   register: Effect.fn("desktop.lifecycle.register")(function* (updates) {
     const desktopWindow = yield* DesktopWindow.DesktopWindow;
+    const state = yield* DesktopState.DesktopState;
     const electronWindow = yield* ElectronWindow.ElectronWindow;
     const electronApp = yield* ElectronApp.ElectronApp;
     const electronTheme = yield* ElectronTheme.ElectronTheme;
@@ -294,12 +302,11 @@ const make = (quit: QuitState): DesktopLifecycle["Service"] => ({
       // Cancelling the following app "before-quit" event breaks that sequence,
       // most visibly on macOS where the native updater performs the relaunch.
       quit.phase = "allowed";
-      // This event is synchronous and the updater's quit proceeds as soon as
-      // the listener returns, so a forked destroyAll would race the quit
-      // and windows could still be open when the process exits (visible on
-      // macOS). Destroy them inline.
-      Effect.runSyncWith(context)(
-        electronWindow.destroyAll.pipe(
+      // The updater's quit closes the windows too and waits for them. destroyAll
+      // ends that wait when a page does not answer.
+      void runEffect(
+        Ref.set(state.quitting, true).pipe(
+          Effect.andThen(electronWindow.destroyAll),
           Effect.andThen(logLifecycleInfo("allowing updater-controlled quit")),
           Effect.catchCause((cause) =>
             logLifecycleError("failed to destroy windows before updater quit", { cause }),

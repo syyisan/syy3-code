@@ -116,7 +116,7 @@ describe("scopeProjectSettingsGroup", () => {
   });
 });
 
-describe("project removal confirmation", () => {
+describe("project removal", () => {
   const local = {
     id: ProjectId.make("shared-id"),
     environmentId: EnvironmentId.make("local"),
@@ -139,6 +139,7 @@ describe("project removal confirmation", () => {
       members: [local],
       groupMemberCount: 2,
       hasOtherMembers: false,
+      checkouts: [local, remote],
       displayName: "Repo",
       threads: [
         { id: parentId, environmentId: local.environmentId, projectId: local.id, lineage: listed },
@@ -183,6 +184,7 @@ This action cannot be undone.`,
       members: [remote],
       groupMemberCount: 1,
       hasOtherMembers: true,
+      checkouts: [local, remote],
       displayName: "Repo",
       threads: [],
     });
@@ -202,6 +204,7 @@ This action cannot be undone.`,
       members: [local, remote],
       groupMemberCount: 2,
       hasOtherMembers: false,
+      checkouts: [local, remote],
       displayName: "Repo",
       threads: [],
     });
@@ -210,6 +213,26 @@ This action cannot be undone.`,
     expect(plan.confirmationMessage).toContain(
       "This removes only the project entries, not the files on disk.",
     );
+  });
+  it("moves unsent work only to a checkout that is still there, on its own machine first", () => {
+    const clone = { ...remote, id: ProjectId.make("clone") };
+    const checkouts = [local, remote, clone];
+    const { draftMoves } = planProjectRemoval({
+      members: checkouts,
+      groupMemberCount: 3,
+      hasOtherMembers: false,
+      checkouts,
+      displayName: "Repo",
+      threads: [],
+    });
+    expect(draftMoves([remote])).toEqual([{ from: remote, to: clone }]);
+    // Removing the project stopped at its last checkout, which then takes the work of the others.
+    expect(draftMoves([remote, clone])).toEqual([
+      { from: remote, to: local },
+      { from: clone, to: local },
+    ]);
+    // With all gone nothing moves, so no files upload to a machine that lost the project.
+    expect(draftMoves(checkouts).map(({ to }) => to)).toEqual([undefined, undefined, undefined]);
   });
 });
 
