@@ -10,6 +10,7 @@ import * as NodePath from "node:path";
 const bootEpochSeconds = () => Math.round(Date.now() / 1000 - NodeOS.uptime());
 
 /** Another install or update held the lock for the whole wait. */
+// @effect-diagnostics-next-line extendsNativeError:off - the standalone launcher has no Effect runtime.
 export class ServiceSelectionLockedError extends Error {}
 
 /** Serialize durable selection and unit writes, never manager stop/start commands. */

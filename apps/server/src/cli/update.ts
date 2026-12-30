@@ -488,7 +488,7 @@ const waitForOtherUpdate = Effect.fn("cli.update.wait_for_other_update")(functio
 });
 
 /** Only what the user can act on prints without a stack; an unexpected failure keeps its cause. */
-const isUnexpectedServiceFailure = (error: BootService.BootServiceError) =>
+const isUnexpectedServiceFailure = (error: { readonly _tag: string; readonly cause?: unknown }) =>
   error._tag === "BootServiceCommandError" ||
   (error._tag === "BootServiceInstallError" &&
     !(error.cause instanceof ServiceSelectionLockedError));
