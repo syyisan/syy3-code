@@ -4624,12 +4624,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         }
         return;
       }
-      // Another client's prompt can arrive while a wake is held or before our own prompt is delivered.
+      // No T3 turn existed while a wake held these, so its user items came from another client.
       if (
         event.type === "session.inbox.enqueued" &&
         event.data.item.type === "user" &&
-        (state.active === undefined ||
-          (state.subagent === undefined && (held || state.active.awaitingFirstMessage)))
+        (state.active === undefined || (held && state.subagent === undefined))
       ) {
         const text = event.data.item.payload.text;
         if (state.subagent !== undefined) state.subagent.prompt ??= text;
@@ -4637,7 +4636,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         else if (!isOwnPrompt(event.data.inboxID)) {
           state.externalPrompts.set(event.data.inboxID, {
             text,
-            leads: state.active === undefined && !held && state.reports.size === 0,
+            leads: !held && state.reports.size === 0,
           });
         }
         return;
