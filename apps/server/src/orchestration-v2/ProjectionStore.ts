@@ -12258,9 +12258,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const read = yield* selectShellThreadRows(undefined, { ...options, threadIds: ids }).pipe(
           Effect.flatMap(readShellRows),
           Effect.map((rows) => ({ rows })),
-          Effect.catch((error) =>
-            isMalformedJsonError(error) ? Effect.succeed(null) : Effect.fail(error),
-          ),
+          Effect.catchIf(isMalformedJsonError, () => Effect.succeed(null)),
         );
         if (read !== null) {
           if (read.rows !== null) parts.push(read.rows);
@@ -12306,7 +12304,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             decodeThreadPayload(
               JSON.stringify({
                 createdBy: "user",
-                creationSource: "server",
+                creationSource: "web",
                 id: row.thread_id,
                 projectId: row.project_id,
                 title: row.title,
@@ -12395,10 +12393,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           parts: rows === null ? [] : [rows],
           unreadableIds: [] as ReadonlyArray<ThreadId>,
         })),
-        Effect.catch((error) =>
-          isolateUnreadable && isMalformedJsonError(error)
-            ? readIsolatedShellRows(options)
-            : Effect.fail(error),
+        Effect.catchIf(
+          (error) => isolateUnreadable && isMalformedJsonError(error),
+          () => readIsolatedShellRows(options ?? {}),
         ),
       );
       const sequenceRows = yield* sql<{ readonly snapshot_sequence: number | null }>`
@@ -12429,7 +12426,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           shells.push(...decoded.value);
           continue;
         }
-        if (!isolateUnreadable) return yield* decoded;
+        if (!isolateUnreadable) return yield* Effect.failCause(decoded.cause);
         for (const single of splitShellRows(part)) {
           const shell = yield* Effect.exit(decodeShells(single));
           if (shell._tag === "Success") shells.push(...shell.value);
@@ -13024,9 +13021,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const listOlderSettledThreads: ProjectionStoreV2Shape["listOlderSettledThreads"] = (input) =>
       readOlderSettledThreads(input, false).pipe(
         // The active shell lists a thread whose own payload is damaged, so a page leaves it out.
-        Effect.catch((error) =>
-          isMalformedJsonError(error) ? readOlderSettledThreads(input, true) : Effect.fail(error),
-        ),
+        Effect.catchIf(isMalformedJsonError, () => readOlderSettledThreads(input, true)),
         Effect.mapError(shellSnapshotReadError),
       );
 
