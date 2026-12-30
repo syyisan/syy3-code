@@ -3146,6 +3146,57 @@ effectIt.effect("holds the provider session while a turn waits on its checkpoint
   }),
 );
 
+effectIt.effect("finds the Stop request of a run after one failed read", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "Continue",
+      previousTurn: { runStatus: "failed", turnStatus: "running" },
+    });
+    yield* harness.start;
+    const { loadRunInterruptReason, run } = harness.startRootRun.mock.calls[0]![0];
+    const projection = harness.projection();
+    harness.setProjection({
+      ...projection,
+      turnItems: [
+        {
+          id: TurnItemId.make("stop-request"),
+          threadId: run.threadId,
+          runId: run.id,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed",
+          title: null,
+          startedAt: projection.updatedAt,
+          completedAt: projection.updatedAt,
+          updatedAt: projection.updatedAt,
+          type: "run_interrupt_request",
+          message: "Stopped by the user",
+        } satisfies OrchestrationV2TurnItem,
+      ],
+    });
+    let reads = 0;
+    harness.getThreadRecords.mockImplementation(() =>
+      Effect.suspend(() => {
+        reads += 1;
+        return reads === 1
+          ? Effect.fail(
+              new ProjectionStore.ProjectionStoreReadError({
+                threadId: run.threadId,
+                cause: "database is locked",
+              }),
+            )
+          : Effect.succeed(harness.projection());
+      }),
+    );
+
+    expect(yield* loadRunInterruptReason!()).toBe("Stopped by the user");
+  }),
+);
+
 effectIt.effect(
   "recovers a running turn its interrupted run left behind on a superseded attempt",
   () =>

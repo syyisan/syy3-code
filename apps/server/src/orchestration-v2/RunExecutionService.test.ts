@@ -4119,6 +4119,97 @@ it.effect.each([
   }),
 );
 
+it.effect.each([
+  { name: "Stop is found after one failed read", failures: 1, owned: false, ends: "interrupted" },
+  {
+    name: "the run still owns it after one failed read",
+    failures: 1,
+    owned: true,
+    ends: "completed",
+  },
+  { name: "every ownership read fails", failures: Infinity, owned: true, ends: "failed" },
+] as const)("settles a turn that starts beside a Stop when $name", ({ failures, owned, ends }) =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const key = `turn-ownership-read:${ends}`;
+    const ids = backgroundScenarioIds(key);
+    const accepted = yield* Deferred.make<void>();
+    const interrupted = yield* Deferred.make<void>();
+    const calls = yield* Ref.make<ReadonlyArray<string>>([]);
+    let promptAccepted = false;
+    let reads = 0;
+    const { observed } = yield* captureRootRunTermination({
+      key,
+      initialProviderTurnId: null,
+      shouldFinalizeRun: () => Effect.succeed(true),
+      shouldStartProviderTurn: () =>
+        Effect.suspend(() => {
+          if (!promptAccepted) return Effect.succeed(true);
+          reads += 1;
+          return reads <= failures
+            ? Effect.fail(
+                new ProjectionStore.ProjectionStoreReadError({
+                  threadId: ids.threadId,
+                  cause: "database is locked",
+                }),
+              )
+            : Effect.succeed(owned);
+        }),
+      startTurn: () =>
+        Effect.suspend(() => {
+          promptAccepted = true;
+          return Deferred.succeed(accepted, undefined);
+        }),
+      events: () =>
+        Stream.unwrap(
+          Deferred.await(accepted).pipe(
+            Effect.as(
+              Stream.make({
+                type: "provider_turn.updated" as const,
+                driver,
+                providerTurn: {
+                  id: ids.rootProviderTurnId,
+                  providerThreadId: ids.providerThreadId,
+                  nodeId: ids.rootNodeId,
+                  runAttemptId: ids.attemptId,
+                  nativeTurnRef: null,
+                  ordinal: 1,
+                  status: "running" as const,
+                  startedAt: now,
+                  completedAt: null,
+                },
+              }).pipe(
+                Stream.concat(
+                  Stream.fromEffect(
+                    owned
+                      ? Effect.succeed(rootTerminalEvent(ids, "completed"))
+                      : Deferred.await(interrupted).pipe(
+                          Effect.as(rootTerminalEvent(ids, "interrupted")),
+                        ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ingestNormalized: ({ event }) =>
+        event.type === "provider_turn.updated"
+          ? Ref.update(calls, (all) => [...all, "stored"]).pipe(Effect.as([]))
+          : Effect.succeed([]),
+      interruptTurn: () =>
+        Ref.update(calls, (all) => [...all, "interrupted"]).pipe(
+          Effect.andThen(Deferred.succeed(interrupted, undefined)),
+          Effect.asVoid,
+        ),
+    });
+    assert.deepEqual(
+      yield* Ref.get(calls),
+      ends === "completed" ? ["stored"] : ["stored", "interrupted"],
+    );
+    assert.include(observed, `run:${ends}`);
+  }),
+);
+
 // The server browser keeps an agent's tab focused for exactly this span.
 it.effect.each(["completed", "failed"] as const)(
   "reports the thread executing until its %s run's event consumer ends",
