@@ -701,6 +701,51 @@ it.effect("a viewer closes without waiting for a desktop that stopped answering"
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
+it.effect("reports a closed tab when it closes during viewer takeover", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const manager = yield* Manager.PreviewManager;
+      const { tabId } = yield* manager.open({ threadId: scope.thread.threadId, runtime: "server" });
+      const first = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* first.input({ type: "key", action: "down", key: "a", code: "KeyA", text: "a" });
+      const context = contexts[0]!;
+      const session = context.sessions.at(-1)!;
+      const releasedKey = Promise.withResolvers<void>();
+      const keyUp = Promise.withResolvers<Record<string, unknown>>();
+      yield* Effect.addFinalizer(() => Effect.sync(() => keyUp.resolve({})));
+      const send = session.send.getMockImplementation()!;
+      session.send.mockImplementation(async (method, input) => {
+        if (method !== "Input.dispatchKeyEvent") return send(method, input);
+        releasedKey.resolve();
+        return keyUp.promise;
+      });
+      yield* first.input({ type: "releaseControl" }).pipe(Effect.forkScoped);
+      yield* Effect.promise(() => releasedKey.promise);
+      const takingControl = Promise.withResolvers<void>();
+      const take = SessionControl.prototype.take;
+      using _take = vi.spyOn(SessionControl.prototype, "take").mockImplementationOnce(function (
+        this: SessionControl,
+        viewerId,
+      ) {
+        const taking = take.call(this, viewerId);
+        takingControl.resolve();
+        return taking;
+      });
+      const attaching = yield* browser
+        .attachViewer(viewerInput(tabId, true))
+        .pipe(Effect.flip, Effect.forkScoped);
+      yield* Effect.promise(() => takingControl.promise);
+      context.page.emit("close");
+      keyUp.resolve({});
+      expect(yield* Fiber.join(attaching)).toMatchObject({
+        _tag: "ServerBrowserTabNotFoundError",
+        tabId,
+      });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("tells the desktop once per thread when its agent turns start and end", () =>
   Effect.gen(function* () {
     yield* ServerBrowser.ServerBrowser;

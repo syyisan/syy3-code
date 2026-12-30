@@ -346,6 +346,7 @@ export class ServerBrowserTabNotFoundError extends Schema.TaggedError<ServerBrow
 }
 
 const isTabNotFound = Schema.is(ServerBrowserTabNotFoundError);
+const isBrowserControlInterrupted = Schema.is(BrowserControlInterrupted);
 const isHostSetupError = Schema.is(
   Schema.Union([
     PreviewBrowserHost.PreviewBrowserSandboxError,
@@ -4098,7 +4099,13 @@ const make = Effect.gen(function* () {
         ),
     );
     if (input.canOperate && tab.control.agentId === null && tab.control.controller === null) {
-      yield* Effect.promise(() => settleOnDialog(tab, tab.control.take(viewer.id)));
+      yield* Effect.tryPromise({
+        try: () => settleOnDialog(tab, tab.control.take(viewer.id)),
+        catch: (cause) =>
+          isBrowserControlInterrupted(cause) && cause.reason === "closed"
+            ? new ServerBrowserTabNotFoundError({ threadId: tab.threadId, tabId: tab.tabId })
+            : new ServerBrowserLaunchError({ cause }),
+      });
     }
     broadcastControl(tab);
     pushFileChooser(tab);
