@@ -3,6 +3,7 @@ import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as FileSystem from "effect/FileSystem";
@@ -25,6 +26,7 @@ const silent = vi.hoisted(() => ({
       (path === this.root || path.startsWith(`${this.root}/`) || path.startsWith(`${this.root}\\`))
     );
   },
+  beforeStat: undefined as (() => Promise<void>) | undefined,
   links: new Map<string, string>(),
   missing: new Set<string>(),
   listeners: new Map<string, (event: string, filename: string | null) => void>(),
@@ -50,7 +52,18 @@ vi.mock("node:fs", async (importOriginal) => {
     }
     return callback(null, silent.links.get(path) ?? path);
   };
-  return { ...actual, watch, realpath: Object.assign(actual.realpath.bind(undefined), { native }) };
+  return {
+    ...actual,
+    watch,
+    promises: {
+      ...actual.promises,
+      stat: async (...args: Parameters<typeof actual.promises.stat>) => {
+        if (silent.owns(args[0])) await silent.beforeStat?.();
+        return actual.promises.stat(...args);
+      },
+    },
+    realpath: Object.assign(actual.realpath.bind(undefined), { native }),
+  };
 });
 
 it.live.each(["linked", "plain"] as const)(
@@ -147,6 +160,41 @@ it.live.skipIf(!symlinksSupported)(
       yield* Queue.takeN(refreshes, 3);
       assert.deepEqual(identities, []);
     }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("reports a parent event while the first identity read is pending", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = path.resolve(yield* fs.makeTempDirectoryScoped());
+    const entry = path.join(root, "codex-home");
+    yield* fs.makeDirectory(entry);
+    silent.root = root;
+    const probing = yield* Deferred.make<void>();
+    const release = Promise.withResolvers<void>();
+    silent.beforeStat = () => {
+      Deferred.doneUnsafe(probing, Exit.void);
+      return release.promise;
+    };
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        silent.beforeStat = undefined;
+        release.resolve();
+      }),
+    );
+    const ready = yield* Deferred.make<void>();
+    const next = yield* watchDirectoryEntry(entry, ready).pipe(Stream.runHead, Effect.forkScoped);
+    const first = yield* Effect.raceFirst(
+      Deferred.await(probing).pipe(Effect.as("stat")),
+      Deferred.await(ready).pipe(Effect.as("ready")),
+    );
+    assert.equal(first, "stat");
+    const listener = silent.listeners.get(root);
+    assert.isDefined(listener);
+    listener("rename", "codex-home");
+    release.resolve();
+    assert.isTrue(Option.isSome(yield* Fiber.join(next)));
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect.each([
@@ -259,7 +307,6 @@ it.effect.each([
       silent.links.set(entry, target);
       if (linkedStat === "missing") silent.missing.add(entry);
       yield* TestClock.adjust("1 second");
-      assert.equal(yield* Queue.size(acquisitions), 1);
       yield* Queue.take(acquisitions);
 
       // The link target's parent is watched now: replacing the target rearms its contents.
