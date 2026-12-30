@@ -3290,6 +3290,32 @@ it.effect.each([".git/global-ignore", "~/.git/global-ignore"])(
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect("a rewind finds ignored .gitignore files with literal pathspecs inherited", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ignore-literal-" });
+    const vcsProcess = yield* VcsProcess.VcsProcess;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+      Effect.provideService(VcsProcess.VcsProcess, {
+        run: (input) =>
+          vcsProcess.run({ ...input, env: { GIT_LITERAL_PATHSPECS: "1", ...input.env } }),
+      }),
+    );
+    const { checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+    const rule = path.join(cwd, ".gitignore");
+    const secret = path.join(cwd, "secret.local");
+    yield* fs.writeFileString(path.join(cwd, ".git", "info", "exclude"), "/.gitignore\n");
+    yield* fs.writeFileString(rule, "*.local\n");
+    yield* fs.writeFileString(secret, "only copy");
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+    yield* fs.remove(rule);
+
+    assert.isTrue(yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef }));
+    assert.strictEqual(yield* fs.readFileString(secret), "only copy");
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("checkpoint capture drops a prepared index once the user's index changes", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

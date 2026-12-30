@@ -1643,7 +1643,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           "--",
           ":(glob,icase)**/.gitignore",
         ],
-        env: { GIT_OPTIONAL_LOCKS: "0" },
+        env: { GIT_OPTIONAL_LOCKS: "0", GIT_LITERAL_PATHSPECS: "0" },
         maxOutputBytes: EXTERNAL_IGNORE_MAX_BYTES,
         outputMode: "error",
       });
