@@ -1280,6 +1280,14 @@ it.effect("hands a worktree created ahead to the next thread, or deletes it", ()
       }
       if (name === ".early-adopted") yield* git(folder, ["switch", "-c", "mine"]);
       if (file) yield* writeTextFile(folder, file, "keep\n");
+      if (name === ".early-masked") {
+        yield* git(folder, ["update-index", "--assume-unchanged", "README.md"]);
+        yield* writeTextFile(folder, "README.md", "keep\n");
+      }
+      if (name === ".early-reset") {
+        yield* git(folder, ["commit", "--allow-empty", "-m", "Held by its reflog"]);
+        yield* git(folder, ["reset", "--hard", "HEAD^"]);
+      }
       if (name === ".early-committed") {
         yield* git(folder, ["add", "."]);
         yield* git(folder, ["commit", "-m", "Keep"]);
@@ -1298,6 +1306,8 @@ it.effect("hands a worktree created ahead to the next thread, or deletes it", ()
       yield* leftover(".early-adopted", 2),
       yield* leftover(".early-changed", 2, "notes.txt"),
       yield* leftover(".early-ignored", 2, "ignored.txt"),
+      yield* leftover(".early-masked", 2),
+      yield* leftover(".early-reset", 2),
       yield* leftover(".early-committed", 2, "notes.txt"),
       yield* leftover(".early-recent", 0),
     ];
@@ -1338,6 +1348,60 @@ it.effect("hands a worktree created ahead to the next thread, or deletes it", ()
     const unused = yield* createAhead;
     yield* Fiber.interrupt(unused.fiber);
     assert.isFalse(NodeFS.existsSync(unused.path));
+
+    const edited = yield* createAhead;
+    yield* writeTextFile(edited.path, "ignored.txt", "keep\n");
+    yield* Fiber.interrupt(edited.fiber);
+    assert.isTrue(NodeFS.existsSync(NodePath.join(edited.path, "ignored.txt")));
+
+    const adopted = yield* createAhead;
+    yield* git(adopted.path, ["switch", "-c", "outside"]);
+    yield* git(adopted.path, ["commit", "--allow-empty", "-m", "Keep this commit"]);
+    const outsideCommit = yield* git(adopted.path, ["rev-parse", "HEAD"]);
+    const { worktree: next } = yield* driver.createWorktree(
+      { ...input, newRefName: "another-topic" },
+      options,
+    );
+    yield* Fiber.interrupt(adopted.fiber);
+    assert.isTrue(NodeFS.existsSync(adopted.path));
+    assert.equal(yield* git(adopted.path, ["rev-parse", "HEAD"]), outsideCommit);
+    assert.equal(yield* git(adopted.path, ["branch", "--show-current"]), "outside");
+    assert.equal(yield* git(next.path, ["branch", "--show-current"]), "another-topic");
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("does not prepare a worktree when Git uses reftable refs", () =>
+  Effect.gen(function* () {
+    const cwd = yield* makeTmpDir();
+    if (gitHasReftable) yield* commitInitialRepo(cwd, ["--ref-format=reftable"]);
+    else {
+      yield* initRepoWithCommit(cwd);
+      yield* git(cwd, ["config", "extensions.refStorage", "reftable"]);
+    }
+    const refName = yield* git(cwd, ["branch", "--show-current"]);
+    const driver = yield* GitVcsDriver.GitVcsDriver;
+    const clock = yield* Clock.Clock;
+    const result = yield* driver
+      .createWorktree(
+        { cwd, refName, path: null, ahead: true },
+        { worktreesDirectory: yield* makeTmpDir() },
+      )
+      .pipe(
+        Effect.provideService(
+          Clock.Clock,
+          Object.assign(Object.create(clock) as Clock.Clock, {
+            sleep: (duration: Duration.Duration) =>
+              Duration.toMillis(duration) === 300_000 ? Effect.void : clock.sleep(duration),
+          }),
+        ),
+        Effect.result,
+      );
+    assert.isTrue(Result.isFailure(result));
+    if (Result.isFailure(result)) assert.include(result.failure.detail, "reftable");
+    assert.lengthOf(
+      (yield* git(cwd, ["worktree", "list", "--porcelain"])).match(/^worktree /gm) ?? [],
+      1,
+    );
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 

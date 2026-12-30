@@ -265,8 +265,9 @@ Fast worktree checkout is a beta that starts new worktree threads sooner. Turn i
 machine in **Settings → Labs → Fast worktree checkout**.
 
 On Windows and Linux, syy3code prepares the worktree while you type a new thread's first message, so
-it is ready when you send. If you don't send, it is deleted after five minutes. It needs Git 2.36 or
-newer. Projects that track several repositories create their worktrees after you send, as before.
+it is ready when you send. If you don't send, syy3code removes the prepared worktree after five minutes
+if it contains no local work. This needs Git 2.36 or newer and a repository that uses file-based refs.
+Projects that track several repositories create their worktrees after you send, as before.
 
 On a Mac, syy3code keeps a few recent checkouts of each repository in the `caches` folder of
 the syy3code home directory. A new worktree is cloned from one of them with APFS copy-on-write, which is
