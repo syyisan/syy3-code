@@ -4624,11 +4624,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         }
         return;
       }
-      // No T3 turn existed while a wake held these, so its user items came from another client.
+      // While a wake holds these or the turn's prompt is unsent, user items come from another client.
+      // Once it is sent, a server that assigns its own ID would make T3's prompt look foreign.
       if (
         event.type === "session.inbox.enqueued" &&
         event.data.item.type === "user" &&
-        (state.active === undefined || (held && state.subagent === undefined))
+        (state.active === undefined ||
+          (state.subagent === undefined && (held || state.active.unsent)))
       ) {
         const text = event.data.item.payload.text;
         if (state.subagent !== undefined) state.subagent.prompt ??= text;
@@ -4636,7 +4638,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         else if (!isOwnPrompt(event.data.inboxID)) {
           state.externalPrompts.set(event.data.inboxID, {
             text,
-            leads: !held && state.reports.size === 0,
+            leads: state.active === undefined && !held && state.reports.size === 0,
           });
         }
         return;
