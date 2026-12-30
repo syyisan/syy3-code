@@ -12,6 +12,10 @@ import * as Semaphore from "effect/Semaphore";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
+/** Windows reports a disconnected mapped drive as a stat error tagged Unknown. */
+export const isUnreachableFolder = (error: PlatformError.PlatformError) =>
+  error.reason._tag === "NotFound" || error.reason._tag === "Unknown";
+
 // NTFS reaches .git through trailing dots/spaces, stream suffixes and GIT~1; compare uppercased names.
 export const isGitMetadataName = (segment: string) => {
   const name = (segment.split(":")[0] ?? "").replace(/[. ]+$/, "").toUpperCase();
