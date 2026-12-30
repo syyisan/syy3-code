@@ -117,6 +117,24 @@ const decodeActInput = Record.map(PreviewAutomationActInputs, (schema) =>
   Schema.decodeUnknownEffect(schema),
 );
 
+export const decodePreviewActInput = ({
+  action,
+  ...input
+}: typeof PreviewToolkit.tools.preview_act.parametersSchema.Type) =>
+  input.modifiers?.length && !("modifiers" in PreviewAutomationActInputs[action].fields)
+    ? Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `${action} does not take modifiers; only press does.`,
+        }),
+      )
+    : decodeActInput[action](input).pipe(
+        Effect.mapError(
+          (cause) =>
+            new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
+        ),
+      );
+
 const UploadedRecordingArtifact = Schema.Struct({
   ...PreviewAutomationRecordingArtifact.fields,
   uploadedAttachmentId: Schema.optional(Schema.String),
@@ -237,20 +255,7 @@ const handlers = {
     );
   }),
   preview_act: McpToolAccess.actsAsCaller(({ action, ...input }) =>
-    // The flat schema offers modifiers to every action; a plain decode would silently drop them.
-    // Listed first, so they are the excess property the refusal names.
-    (input.modifiers?.length
-      ? decodeActInput[action](
-          { modifiers: input.modifiers, ...input },
-          "modifiers" in PreviewAutomationActInputs[action].fields
-            ? undefined
-            : { onExcessProperty: "error" },
-        )
-      : decodeActInput[action](input)
-    ).pipe(
-      Effect.mapError(
-        (cause) => new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
-      ),
+    decodePreviewActInput({ action, ...input }).pipe(
       Effect.flatMap((decoded) =>
         invokeTargeted<object>(
           action,
