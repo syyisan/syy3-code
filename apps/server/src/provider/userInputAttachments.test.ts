@@ -944,6 +944,32 @@ describe("question answer paths", () => {
           ],
           absent: ["Discard this broken chapter", "[Extracted text truncated"],
         },
+        {
+          ext: "epub",
+          parts: {
+            "META-INF/container.xml": '<container><rootfile full-path="book.opf"/></container>',
+            "book.opf":
+              '<package><manifest><item id=" ch " href=" text/a.xhtml#start " media-type="application/xhtml+xml"/>' +
+              '<item id=" map " href="map.bin" media-type="application/octet-stream" fallback="ch "/></manifest>' +
+              '<spine><itemref idref="ch"/><itemref idref="map "/></spine></package>',
+            "text/a.xhtml":
+              "<html><body><p>Harbor opens at dawn.</p><h2><img/> </h2></body></html>",
+          },
+          expected: ["## Chapter 1\nHarbor opens", "## Chapter 2\nHarbor opens"],
+          absent: ["[Skipped document part", "## \n"],
+        },
+        ...["docx", "odt"].map((ext) => ({
+          ext,
+          bounded: true,
+          parts: {
+            [ext === "docx" ? "word/document.xml" : "content.xml"]:
+              ext === "docx"
+                ? '<document><p><pPr><pStyle val="Heading1"/></pPr></p><p><pPr><pStyle val="Heading3"/></pPr><r><t> </t><tab/></r></p><p><pPr><pStyle val="Heading2"/></pPr><r><t>Report</t></r></p></document>'
+                : '<document><h outline-level="1"/><h outline-level="3"><s/></h><h outline-level="2">Report</h></document>',
+          },
+          expected: ["## Report"],
+          absent: ["# \n", "### "],
+        })),
         ...["pptx", "xlsx"].map((ext) => ({
           ext,
           bounded: true,

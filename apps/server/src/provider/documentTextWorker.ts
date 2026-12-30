@@ -231,6 +231,18 @@ function* xstringText(node: XmlNode): Generator<string, void> {
         literal ? `_${literal}` : String.fromCharCode(Number.parseInt(hex!, 16)),
     );
 }
+// Walks the tree, not text(): nested headings in text boxes would double the work at every level.
+function hasVisibleText(node: XmlNode): boolean {
+  if (HIDDEN.has(node.name)) return false;
+  return (
+    node.name === "noBreakHyphen" ||
+    node.children.some((child) =>
+      typeof child === "string"
+        ? /[^\s\p{Cc}\p{Default_Ignorable_Code_Point}]/u.test(child)
+        : hasVisibleText(child),
+    )
+  );
+}
 function* paragraphs(node: XmlNode): Generator<TextPart, void> {
   if (HIDDEN.has(node.name)) return;
   for (const child of node.children) {
@@ -246,7 +258,7 @@ function* paragraphs(node: XmlNode): Generator<TextPart, void> {
           : /^h[1-6]$/.test(child.name)
             ? Number(child.name[1])
             : Number(style.match(/^Heading([1-6])$/i)?.[1]) || 0;
-      if (level) yield `${"#".repeat(Math.min(6, level))} `;
+      if (level && hasVisibleText(child)) yield `${"#".repeat(Math.min(6, level))} `;
       yield* text(child);
       yield "\n";
     } else {
@@ -996,26 +1008,30 @@ async function* document(path: string, extension: string): AsyncGenerator<TextPa
       } catch {}
       const packageXml = read(rootfile);
       const items = new Map(
-        [...all(packageXml, "item")].map((item) => [item.attrs.id, item.attrs]),
+        [...all(packageXml, "item")].flatMap((item) => {
+          const id = item.attrs.id?.trim();
+          return id ? [[id, item.attrs] as const] : [];
+        }),
       );
       let index = 0;
       for (const item of all(packageXml, "itemref")) {
         yield `\n\n## Chapter ${++index}\n`;
-        let source = items.get(item.attrs.idref);
+        let source = items.get(item.attrs.idref?.trim() ?? "");
         const seen = new Set<string>();
         let isTextDocument = false;
         while (source) {
           const mime = source["media-type"]?.trim().toLowerCase();
           isTextDocument = EPUB_TEXT_MEDIA_TYPES.has(mime ?? "");
-          if (!source.fallback || (source.href && (!mime || isTextDocument))) break;
-          if (seen.has(source.fallback)) {
+          const fallback = source.fallback?.trim();
+          if (!fallback || (source.href && (!mime || isTextDocument))) break;
+          if (seen.has(fallback)) {
             source = undefined;
             break;
           }
-          seen.add(source.fallback);
-          source = items.get(source.fallback);
+          seen.add(fallback);
+          source = items.get(fallback);
         }
-        const href = source?.href;
+        const href = source?.href?.trim();
         if (!href) {
           skip(`chapter ${index}`);
           continue;
