@@ -79,6 +79,59 @@ it.effect("doctor --dry-run leaves the data directory and uploads alone", () =>
   }).pipe(Effect.provide(Layer.mergeAll(layerHost, NetService.layer))),
 );
 
+it.effect("doctor distinguishes missing, unreadable and invalid settings files", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-doctor-settings-" });
+    const stateDir = path.join(baseDir, "userdata");
+    const settingsPath = path.join(stateDir, "settings.json");
+    yield* fs.makeDirectory(stateDir, { recursive: true });
+    yield* SqlClient.SqlClient.pipe(
+      Effect.flatMap((sql) => sql`CREATE TABLE fixture (id INTEGER)`),
+      Effect.provide(NodeSqliteClient.layer({ filename: path.join(stateDir, "statev2.sqlite") })),
+    );
+
+    const dryRun = Command.runWith(doctorCommand, { version: "0.0.0" })([
+      "--base-dir",
+      baseDir,
+      "--dry-run",
+    ]).pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({
+            env: {
+              T3CODE_PORT: "3773",
+              T3CODE_TRACE_FILE: path.join(baseDir, "trace", "trace.ndjson"),
+            },
+          }),
+        ),
+      ),
+    );
+
+    yield* dryRun;
+    assert.notInclude((yield* TestConsole.logLines).join("\n"), settingsPath);
+
+    // A directory fails to read even when the test runs as root.
+    yield* fs.makeDirectory(settingsPath);
+    yield* dryRun;
+    const unreadable = (yield* TestConsole.logLines).join("\n");
+    assert.include(unreadable, `Cannot read settings file (BadResource): ${settingsPath}`);
+    assert.notInclude(unreadable, "using default settings");
+
+    yield* fs.remove(settingsPath, { recursive: true });
+    yield* fs.writeFileString(settingsPath, `{ "backgroundActivityProfile": "custom" }`);
+    yield* dryRun;
+    const output = (yield* TestConsole.logLines).join("\n");
+    assert.include(output, `Settings file rejected: ${settingsPath}`);
+    assert.include(output, "backgroundActivityProfile");
+    assert.equal(
+      yield* fs.readFileString(settingsPath),
+      `{ "backgroundActivityProfile": "custom" }`,
+    );
+  }).pipe(Effect.provide(Layer.mergeAll(layerHost, NetService.layer, TestConsole.layer))),
+);
+
 it.effect(
   "--fix locks the home while the service is paused, names a server that holds it, keeps the V1 database, and --dry-run changes nothing",
   () =>
