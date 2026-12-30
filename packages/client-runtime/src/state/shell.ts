@@ -39,6 +39,7 @@ import * as ConnectionWakeups from "../connection/wakeups.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
+import { forgetDeletedThread } from "./deletedThreadCopies.ts";
 import { subscribeDynamicWithSession, subscriptionRetryDelay } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import * as ShellSnapshotLoader from "./shellSnapshotHttp.ts";
@@ -408,6 +409,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     let synchronized = false;
     let snapshotRequired = false;
     let deltas: Array<ShellStreamEvent> = [];
+    const deletedThreads = new Map<ThreadId, number>();
     const receivedAtMs = yield* Clock.currentTimeMillis;
     const flushDeltas = () => {
       if (deltas.length > 0 && Option.isSome(next.snapshot)) {
@@ -454,6 +456,15 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         continue;
       }
       if (item.kind !== "snapshot" && item.kind !== "synchronized") {
+        // Noted before the deltas apply: the full list that replaces dropped ones names no deletes.
+        if (item.kind === "thread.removed" && item.deleted) {
+          if (item.sequence > (Option.getOrUndefined(next.snapshot)?.snapshotSequence ?? 0)) {
+            deletedThreads.set(item.threadId, item.sequence);
+          }
+        } else if (item.kind === "thread.updated") {
+          // A deleted import can come back under its id.
+          deletedThreads.delete(item.thread.id);
+        }
         deltas.push(item);
         continue;
       }
@@ -519,7 +530,12 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           ? undefined
           : { resolvedRepositoryIdentityRoots: item.resolvedRepositoryIdentityRoots },
       );
-      if (authoritative) receivedAuthoritativeSnapshot = true;
+      if (authoritative) {
+        receivedAuthoritativeSnapshot = true;
+        if (deletedThreads.size > 0) {
+          for (const thread of item.snapshot.threads) deletedThreads.delete(thread.id);
+        }
+      }
       const generation = authoritative ? ++lastShellGeneration : next.generation;
       // An early HTTP load may publish before a socket claims it. In that case the
       // synchronization marker identifies the replacement session once it catches up.
@@ -573,6 +589,11 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       nextOrigin =
         identity === null ? undefined : { ...identity, snapshotAt: yield* Clock.currentTimeMillis };
       yield* Ref.set(origin, nextOrigin);
+    }
+    for (const [threadId, sequence] of deletedThreads) {
+      yield* forgetDeletedThread(cache, environmentId, threadId, sequence).pipe(
+        Effect.forkIn(stateScope),
+      );
     }
     if (next === initial) return;
     if (pendingLinkIds !== undefined && Option.isSome(next.snapshot)) {

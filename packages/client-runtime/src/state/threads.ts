@@ -47,6 +47,7 @@ import {
   subscribeDynamicWithInput,
   subscriptionRetryDelay,
 } from "../rpc/client.ts";
+import { clearThreadDeletion, threadDeletedAt } from "./deletedThreadCopies.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import {
   applyOrchestrationV2ProjectionEvent,
@@ -312,6 +313,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   });
   // Only a removal counts: an environment the registry never listed still saves its cache.
   const isEnvironmentRegistered = (yield* inRegistry) ? inRegistry : Effect.succeed(true);
+  // The page kept in memory was never saved because of the deletion, so it goes with the note.
+  if (clearThreadDeletion(cache, environmentId, threadId) && resumeCache) {
+    resumeCache.snapshot = undefined;
+  }
   const candidate = resumeCache?.snapshot;
   const retained =
     candidate &&
@@ -435,6 +440,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       )
     )
       return;
+    if (snapshot.snapshotSequence < (threadDeletedAt(cache, environmentId, threadId) ?? 0)) return;
     yield* cache.saveThread(environmentId, snapshot).pipe(
       Effect.tap(() =>
         isEnvironmentRegistered.pipe(
