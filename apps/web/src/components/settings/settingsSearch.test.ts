@@ -583,3 +583,31 @@ describe("syy3code settings tab and desktopOnly search", () => {
     }
   });
 });
+
+describe("settings search finds rows by their translated labels", () => {
+  // Each English string is what the panel shows; search has to match its translation too.
+  it.each([
+    ["Project icon", "project-overview"],
+    ["Checkouts", "project-overview"],
+    ["Unarchive", "project-overview"],
+    ["Remove project", "project-overview"],
+    ["Found in your agents", "mcp-servers"],
+    ["Delete old browser artifacts", "storage-artifacts"],
+    ["Agent access", "agent-browser-access"],
+    ["Recordings", null],
+    ["Custom search URL", null],
+    ["Monospace font", null],
+    ["Branch prefix", null],
+    ["Branch naming instructions", null],
+    ["Unload model", "speech-hardware"],
+    ["Unload now", null],
+    ["Display name", "providers"],
+    ["Native sessions", "providers"],
+  ] as const)("finds %s", (label, id) => {
+    const found = searchSettings("zzzz", undefined, (message) =>
+      message.startsWith(label) ? "zzzz" : message,
+    ).map((item) => item.id);
+    if (id === null) expect(found).not.toEqual([]);
+    else expect(found).toContain(id);
+  });
+});
