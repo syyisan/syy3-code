@@ -748,7 +748,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "dictation-shortcut-mode",
     title: msg("Dictation shortcut"),
     to: "/settings/voice",
-    searchTerms: [msg("speech voice keyboard hotkey hold toggle auto")],
+    searchTerms: [msg("Microphone"), msg("speech voice keyboard hotkey hold toggle auto")],
   },
   {
     id: "speech-language",
