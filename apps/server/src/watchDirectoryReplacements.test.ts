@@ -14,7 +14,11 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
-import { watchDirectoryEntry, watchDirectoryPath } from "./watchDirectoryReplacements.ts";
+import {
+  DirectoryWatchBackend,
+  watchDirectoryEntry,
+  watchDirectoryPath,
+} from "./watchDirectoryReplacements.ts";
 
 // Watches under this root open but report only what a test sends, as a macOS watch can stay
 // silent before it is armed. Their paths resolve to themselves unless linked or missing.
@@ -41,7 +45,9 @@ vi.mock("node:fs", async (importOriginal) => {
     silent.listeners.set(path, report);
     return {
       on: () => undefined,
-      close: () => silent.listeners.get(path) === report && silent.listeners.delete(path),
+      close: () => {
+        if (silent.listeners.get(path) === report) silent.listeners.delete(path);
+      },
     };
   };
   const native = (...args: Parameters<typeof actual.realpath.native>) => {
@@ -162,6 +168,40 @@ it.live.skipIf(!symlinksSupported)(
     }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+it.effect("waits for an asynchronous parent watch before reading its identity", () =>
+  Effect.gen(function* () {
+    const backend = yield* DirectoryWatchBackend;
+    const opened = yield* Deferred.make<void>();
+    const ready = yield* Deferred.make<void>();
+    const workerReady = Promise.withResolvers<void>();
+    let reads = 0;
+    yield* Effect.addFinalizer(() => Effect.sync(() => workerReady.resolve()));
+    yield* watchDirectoryEntry("/parent/child", ready).pipe(
+      Stream.runDrain,
+      Effect.provideService(DirectoryWatchBackend, {
+        ...backend,
+        watch: () => {
+          Deferred.doneUnsafe(opened, Exit.void);
+          return { ready: workerReady.promise, on: () => {}, close: () => {} };
+        },
+        statIdentity: () =>
+          Effect.sync(() => {
+            reads += 1;
+            return "original";
+          }),
+      }),
+      Effect.forkScoped,
+    );
+    yield* Deferred.await(opened);
+    yield* TestClock.adjust(0);
+    assert.equal(reads, 0);
+
+    workerReady.resolve();
+    yield* Deferred.await(ready);
+    assert.equal(reads, 1);
+  }),
+);
+
 it.effect("reports a parent event while the first identity read is pending", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -208,8 +248,24 @@ it.effect.each([
     silent.root = root;
     const entry = path.join(root, "codex-home");
     yield* fs.makeDirectory(entry, { mode: 0o700 });
+    const backend = yield* DirectoryWatchBackend;
+    const statIdentity = fs
+      .stat(entry)
+      .pipe(
+        Effect.map(
+          ({ dev, ino, birthtime }) =>
+            `${dev}:${ino.valueOrUndefined}:${birthtime.valueOrUndefined}`,
+        ),
+      );
+    let current = yield* statIdentity;
     const ready = yield* Deferred.make<void>();
-    const pull = yield* Stream.toPull(watchDirectoryEntry(entry, ready));
+    const pull = yield* watchDirectoryEntry(entry, ready).pipe(
+      Stream.provideService(DirectoryWatchBackend, {
+        ...backend,
+        statIdentity: () => Effect.sync(() => current),
+      }),
+      Stream.toPull,
+    );
     const next = yield* pull.pipe(Effect.timeoutOption("1 second"), Effect.forkScoped);
     yield* Deferred.await(ready);
 
@@ -224,6 +280,7 @@ it.effect.each([
     } else {
       yield* fs.chmod(entry, 0o700);
     }
+    current = yield* statIdentity;
     const listener = silent.listeners.get(root);
     assert.isDefined(listener);
     listener("rename", "codex-home");

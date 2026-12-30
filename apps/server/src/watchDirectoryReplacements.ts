@@ -17,7 +17,8 @@ import * as Stream from "effect/Stream";
 interface DirectoryWatchHandle {
   on(event: "error", listener: (error: unknown) => void): unknown;
   on(event: "close", listener: () => void): unknown;
-  readonly close: () => void;
+  readonly ready?: Promise<void>;
+  close(): void | Promise<void>;
 }
 
 interface DirectoryWatchBackendService {
@@ -99,7 +100,7 @@ export const watchDirectoryEntry = (path: string, ready: Deferred.Deferred<void>
       const changes = yield* Queue.sliding<void, PlatformError.PlatformError | Cause.Done>(1);
       let force = false;
       let watched: string | null | undefined;
-      yield* Effect.acquireRelease(
+      const watcher = yield* Effect.acquireRelease(
         Effect.try({
           try: () => {
             const watcher = backend.watch(directory, (_, filename) => {
@@ -115,8 +116,16 @@ export const watchDirectoryEntry = (path: string, ready: Deferred.Deferred<void>
           },
           catch: watchError,
         }),
-        (watcher) => Effect.sync(() => watcher.close()),
+        (watcher) =>
+          Effect.suspend(() => {
+            const closing = watcher.close();
+            return closing === undefined ? Effect.void : Effect.promise(() => closing);
+          }),
       );
+      const watchReady = watcher.ready;
+      if (watchReady !== undefined) {
+        yield* Effect.tryPromise({ try: () => watchReady, catch: watchError });
+      }
       watched = yield* backend.statIdentity(path);
       yield* Deferred.succeed(ready, undefined);
       return Stream.fromQueue(changes).pipe(
