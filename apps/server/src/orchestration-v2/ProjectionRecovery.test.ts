@@ -431,6 +431,35 @@ it.effect("isolates unreadable threads only in shell reads that ask for it", () 
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("decodes unreadable shells from the same read as the snapshot sequence", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const damaged = yield* createThread("damaged");
+    for (const payload of ["{}", '{"id":']) {
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET payload_json = ${payload}, title = 'before', archived_at = NULL
+        WHERE thread_id = ${damaged}
+      `;
+      const decode = yield* sql.withTransaction(
+        projections.readShellSnapshot({ location: "active", isolateUnreadable: true }),
+      );
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET title = 'after', archived_at = updated_at
+        WHERE thread_id = ${damaged}
+      `;
+      const snapshot = yield* decode;
+      assert.deepEqual(
+        snapshot.threads.map(({ id, title }) => ({ id, title })),
+        [{ id: damaged, title: "before" }],
+      );
+      assert.deepEqual(snapshot.archivedThreads, []);
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("startup keeps other usage limits when one limited thread cannot be decoded", () =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;

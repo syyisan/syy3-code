@@ -1730,10 +1730,18 @@ const SETTLED_SUBAGENT_STATUSES: ReadonlySet<OrchestrationV2Subagent["status"]> 
 export const SETTLED_DELEGATION_LIMIT = 500;
 const SETTLED_DELEGATION_TITLE_LENGTH = 200;
 
-type ShellThreadRow = {
+type ShellThreadIdentityRow = ThreadPayloadRow & {
   readonly thread_id: string;
-  readonly payload_json: string;
-  readonly updated_at: string;
+  readonly project_id: string;
+  readonly title: string;
+  readonly provider_instance_id: string;
+  readonly runtime_mode: string;
+  readonly interaction_mode: string;
+  readonly created_at: string;
+  readonly archived_at: string | null;
+};
+
+type ShellThreadRow = ShellThreadIdentityRow & {
   readonly inherits_history: number;
   readonly worktree_path: string | null;
   readonly latest_run_id: string | null;
@@ -11070,6 +11078,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               t.thread_id,
               t.payload_json,
               t.updated_at,
+              t.project_id,
+              t.title,
+              t.provider_instance_id,
+              t.runtime_mode,
+              t.interaction_mode,
+              t.created_at,
+              t.archived_at,
               ${inheritsShellHistory} AS inherits_history,
               json_extract(t.payload_json, '$.worktreePath') AS worktree_path,
               presented.run_id AS latest_run_id,
@@ -12269,33 +12284,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           pending.push(ids.slice(middle), ids.slice(0, middle));
         }
       }
-      return { parts, unreadableIds };
+      const unreadableRows =
+        unreadableIds.length === 0 ? [] : yield* selectShellThreadIdentities(unreadableIds);
+      return { parts, unreadableRows };
     });
 
-    /** Placeholders for unreadable threads; opening one reports why it cannot be read. */
-    const readUnreadableShells = Effect.fn("ProjectionStore.readUnreadableShells")(function* (
-      threadIds: ReadonlyArray<ThreadId>,
-    ) {
-      const rows = yield* sql<
-        ThreadPayloadRow & {
-          readonly thread_id: string;
-          readonly project_id: string;
-          readonly title: string;
-          readonly provider_instance_id: string;
-          readonly runtime_mode: string;
-          readonly interaction_mode: string;
-          readonly created_at: string;
-          readonly archived_at: string | null;
-        }
-      >`
+    const selectShellThreadIdentities = (threadIds: ReadonlyArray<ThreadId>) =>
+      sql<ShellThreadIdentityRow>`
         SELECT thread_id, project_id, title, provider_instance_id, runtime_mode, interaction_mode,
           created_at, updated_at, archived_at, payload_json
         FROM orchestration_v2_projection_threads
         WHERE deleted_at IS NULL
           AND thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
       `;
+
+    /** Placeholders for unreadable threads; opening one reports why it cannot be read. */
+    const decodeUnreadableShells = Effect.fn("ProjectionStore.decodeUnreadableShells")(function* (
+      rows: ReadonlyArray<ShellThreadIdentityRow>,
+    ) {
       yield* Effect.logWarning("Listed threads with unreadable rows without their details", {
-        threadIds,
+        threadIds: rows.map((row) => row.thread_id),
       });
       const shells: Array<OrchestrationV2ThreadShell> = [];
       for (const row of rows) {
@@ -12370,7 +12378,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         }
       }
       return shells;
-    }, NodeSqliteClient.readOnly);
+    });
 
     const readShellSnapshotRows = Effect.fn("ProjectionStore.readShellSnapshotRows")(function* (
       options: ShellSnapshotOptions | undefined,
@@ -12379,7 +12387,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const worktreeKey =
         worktreePath === undefined ? undefined : normalizeProjectPathForComparison(worktreePath);
       const isolateUnreadable = options?.isolateUnreadable === true;
-      const { parts, unreadableIds } = yield* selectShellThreadRows(undefined, options).pipe(
+      const { parts, unreadableRows } = yield* selectShellThreadRows(undefined, options).pipe(
         Effect.map((rows) =>
           rows.filter(
             (row) =>
@@ -12391,7 +12399,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.flatMap(readShellRows),
         Effect.map((rows) => ({
           parts: rows === null ? [] : [rows],
-          unreadableIds: [] as ReadonlyArray<ThreadId>,
+          unreadableRows: [] as ReadonlyArray<ShellThreadIdentityRow>,
         })),
         Effect.catchIf(
           (error) => isolateUnreadable && isMalformedJsonError(error),
@@ -12406,7 +12414,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       `;
       return {
         parts,
-        unreadableIds,
+        unreadableRows,
         isolateUnreadable,
         snapshotSequence: sequenceRows[0]?.snapshot_sequence ?? 0,
       };
@@ -12414,12 +12422,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     const decodeShellSnapshot = Effect.fn("ProjectionStore.decodeShellSnapshot")(function* ({
       parts,
-      unreadableIds: unreadableRowIds,
+      unreadableRows: unreadableSqlRows,
       isolateUnreadable,
       snapshotSequence,
     }: Effect.Success<ReturnType<typeof readShellSnapshotRows>>) {
       const shells: Array<OrchestrationV2ThreadShell> = [];
-      const unreadableIds = [...unreadableRowIds];
+      const unreadableRows = [...unreadableSqlRows];
       for (const part of parts) {
         const decoded = yield* Effect.exit(decodeShells(part));
         if (decoded._tag === "Success") {
@@ -12430,11 +12438,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         for (const single of splitShellRows(part)) {
           const shell = yield* Effect.exit(decodeShells(single));
           if (shell._tag === "Success") shells.push(...shell.value);
-          else unreadableIds.push(ThreadId.make(single.threadRows[0]!.thread_id));
+          else unreadableRows.push(single.threadRows[0]!);
         }
       }
-      if (unreadableIds.length > 0) {
-        shells.push(...(yield* readUnreadableShells(unreadableIds)));
+      if (unreadableRows.length > 0) {
+        shells.push(...(yield* decodeUnreadableShells(unreadableRows)));
         // Same order as selectShellThreadRows.
         shells.sort(
           (left, right) =>
