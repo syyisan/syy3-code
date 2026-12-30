@@ -970,6 +970,22 @@ const layerBase: Layer.Layer<
                       : Effect.succeed(true),
                   )
                 : input.events;
+            const reports =
+              input.keepEndedProviderTurns === true
+                ? coordinator.pendingTurnReports(
+                    requested.flatMap((event) =>
+                      event.type === "provider-turn.updated" ? [event.payload.id] : [],
+                    ),
+                  )
+                : [];
+            if (reports.length > 0) {
+              return {
+                committed: false as const,
+                storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
+                reports,
+              };
+            }
+
             const events =
               input.expectedStatus === "starting"
                 ? yield* Effect.forEach(requested, (event) =>
@@ -1013,11 +1029,15 @@ const layerBase: Layer.Layer<
         // A completion needs this same writer. Outside the transaction wait for just one
         // report, since a second subscriber may still be processing a copy of the same event.
         let result = yield* write;
-        while (result.reports?.length) {
-          yield* Effect.raceAll(result.reports);
-          result = yield* write;
-        }
-        return result;
+        if (!result.reports?.length) return result;
+        // A held provider write must not pin a new start indefinitely.
+        return yield* Effect.gen(function* () {
+          while (result.reports?.length) {
+            yield* Effect.raceAll(result.reports);
+            result = yield* write;
+          }
+          return result;
+        }).pipe(Effect.timeout("10 seconds"));
       },
     );
 

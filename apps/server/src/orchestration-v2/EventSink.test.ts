@@ -27,6 +27,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as EventSink from "./EventSink.ts";
@@ -867,97 +868,125 @@ it.effect("settles only the provider turns that have not ended when asked to kee
   }).pipe(Effect.provide(layer)),
 );
 
-it.effect("keeps a prompt whose provider completion is already being stored", () =>
-  Effect.gen(function* () {
-    const sink = yield* EventSink.EventSinkV2;
-    const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
-    const now = yield* DateTime.now;
-    const threadId = ThreadId.make("thread:stopped-history");
-    const runId = RunId.make("run:checked-start");
-    const activeAttemptId = RunAttemptId.make("attempt:checked-start");
-    const previousRunId = RunId.make("run:previous");
-    const stopped = {
-      id: ProviderTurnId.make("turn:stopped"),
-      providerThreadId: ProviderThreadId.make("provider-thread:stopped"),
-      nodeId: NodeId.make("node:stopped"),
-      runAttemptId: RunAttemptId.make("attempt:stopped"),
-      nativeTurnRef: null,
-      ordinal: 1,
-      status: "interrupted" as const,
-      startedAt: now,
-      completedAt: now,
-    };
-    const prior = {
-      id: EventId.make("event:stopped"),
-      type: "provider-turn.updated" as const,
-      threadId,
-      runId: previousRunId,
-      occurredAt: now,
-      payload: stopped,
-    };
-    yield* sink.write({
-      events: [
-        threadCreatedEvent("event:stopped:thread", makeThread(threadId, now)),
-        runEvent(
-          "event:stopped:previous",
-          makeRun(threadId, previousRunId, now, {
-            status: "interrupted",
-            activeAttemptId: stopped.runAttemptId,
-            completedAt: now,
-          }),
-        ),
-        runEvent(
-          "event:stopped:current",
-          makeRun(threadId, runId, now, { status: "starting", ordinal: 2, activeAttemptId }),
-        ),
-        prior,
-      ],
-    });
-    const received = yield* Deferred.make<void>();
-    const store = yield* Deferred.make<void>();
-    const consumer = yield* sink
-      .consumeProviderEvents(
-        Stream.make({
-          type: "provider_turn.updated" as const,
-          providerTurn: { ...stopped, status: "completed" as const },
-        }),
-        ({ providerTurn }) =>
-          Deferred.succeed(received, undefined).pipe(
-            Effect.andThen(Deferred.await(store)),
-            Effect.andThen(
-              sink.write({
-                events: [{ ...prior, id: EventId.make("event:completed"), payload: providerTurn }],
-              }),
-            ),
-            Effect.asVoid,
-          ),
-        Effect.succeed(true),
-        Effect.succeed(true),
-      )
-      .pipe(Effect.forkChild({ startImmediately: true }));
-    yield* Deferred.await(received);
-    // Start marking the prompt lost before letting the provider store the completion.
-    const marking = yield* sink
-      .writeIfRunCurrent({
+it.effect.each([
+  { initialStatus: "interrupted", reportedStatus: "completed", stalled: false },
+  { initialStatus: "running", reportedStatus: "completed", stalled: false },
+  { initialStatus: "running", reportedStatus: "completed", stalled: true },
+  { initialStatus: "running", reportedStatus: "failed", stalled: false },
+] as const)(
+  "keeps a $reportedStatus report already being stored for a $initialStatus turn (stalled: $stalled)",
+  ({ initialStatus, reportedStatus, stalled }) =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:stopped-history");
+      const runId = RunId.make("run:checked-start");
+      const activeAttemptId = RunAttemptId.make("attempt:checked-start");
+      const previousRunId = RunId.make("run:previous");
+      const stopped = {
+        id: ProviderTurnId.make("turn:stopped"),
+        providerThreadId: ProviderThreadId.make("provider-thread:stopped"),
+        nodeId: NodeId.make("node:stopped"),
+        runAttemptId: RunAttemptId.make("attempt:stopped"),
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: initialStatus,
+        startedAt: now,
+        completedAt: initialStatus === "running" ? null : now,
+      };
+      const prior = {
+        id: EventId.make("event:stopped"),
+        type: "provider-turn.updated" as const,
         threadId,
-        runId,
-        activeAttemptId,
-        expectedStatus: "starting",
-        whileProviderTurnsStopped: [stopped.id],
+        runId: previousRunId,
+        occurredAt: now,
+        payload: stopped,
+      };
+      yield* sink.write({
         events: [
-          {
-            ...prior,
-            id: EventId.make("event:lost"),
-            payload: { ...stopped, promptDropped: true },
-          },
+          threadCreatedEvent("event:stopped:thread", makeThread(threadId, now)),
+          runEvent(
+            "event:stopped:previous",
+            makeRun(threadId, previousRunId, now, {
+              status: "interrupted",
+              activeAttemptId: stopped.runAttemptId,
+              completedAt: now,
+            }),
+          ),
+          runEvent(
+            "event:stopped:current",
+            makeRun(threadId, runId, now, { status: "starting", ordinal: 2, activeAttemptId }),
+          ),
+          prior,
         ],
-      })
-      .pipe(Effect.forkChild({ startImmediately: true }));
-    yield* Deferred.succeed(store, undefined);
-    yield* Fiber.join(consumer);
-    assert.isFalse((yield* Fiber.join(marking)).committed);
-    const { providerTurns } = yield* projectionStore.getThreadProjection(threadId);
-    assert.equal(providerTurns[0]?.status, "completed");
-    assert.isUndefined(providerTurns[0]?.promptDropped);
-  }).pipe(Effect.provide(layer)),
+      });
+      const received = yield* Deferred.make<void>();
+      const store = yield* Deferred.make<void>();
+      const consumer = yield* sink
+        .consumeProviderEvents(
+          Stream.make({
+            type: "provider_turn.updated" as const,
+            providerTurn: { ...stopped, status: reportedStatus, completedAt: now },
+          }),
+          ({ providerTurn }) =>
+            Deferred.succeed(received, undefined).pipe(
+              Effect.andThen(Deferred.await(store)),
+              Effect.andThen(
+                sink.write({
+                  events: [
+                    { ...prior, id: EventId.make("event:completed"), payload: providerTurn },
+                  ],
+                }),
+              ),
+              Effect.asVoid,
+            ),
+          Effect.succeed(true),
+          Effect.succeed(true),
+        )
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(received);
+      // Start the repair while the provider report is held outside the writer.
+      const marking = yield* sink
+        .writeIfRunCurrent({
+          threadId,
+          runId,
+          activeAttemptId,
+          expectedStatus: "starting",
+          ...(initialStatus === "running"
+            ? { keepEndedProviderTurns: true }
+            : { whileProviderTurnsStopped: [stopped.id] }),
+          events: [
+            {
+              ...prior,
+              id: EventId.make("event:lost"),
+              payload: {
+                ...stopped,
+                status: "interrupted",
+                completedAt: now,
+                ...(initialStatus === "interrupted" ? { promptDropped: true } : {}),
+              },
+            },
+          ],
+        })
+        .pipe(Effect.result, Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("1 millis");
+      const beforeReport = yield* projectionStore.getThreadProjection(threadId);
+      assert.equal(beforeReport.providerTurns[0]?.status, initialStatus);
+      if (stalled) {
+        yield* TestClock.adjust("10 seconds");
+        const result = yield* Fiber.join(marking);
+        assert.isTrue(Result.isFailure(result));
+      }
+      yield* Deferred.succeed(store, undefined);
+      yield* Fiber.join(consumer);
+      if (!stalled) {
+        const result = yield* Fiber.join(marking).pipe(Effect.flatMap(Effect.fromResult));
+        assert.equal(result.committed, initialStatus === "running");
+        assert.isEmpty(result.storedEvents);
+      }
+      const { providerTurns } = yield* projectionStore.getThreadProjection(threadId);
+      assert.equal(providerTurns[0]?.status, reportedStatus);
+      assert.isUndefined(providerTurns[0]?.promptDropped);
+    }).pipe(Effect.provide(layer)),
 );
