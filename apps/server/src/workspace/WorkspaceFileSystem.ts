@@ -54,6 +54,7 @@ const SAVE_COMPARE_MAX_BYTES = 8 * PROJECT_READ_FILE_MAX_BYTES;
 // the default four-thread pool to the rest of the server.
 const FILE_READ_LANES = 2;
 const FILE_READ_TIMEOUT = "10 seconds";
+const decodeBase64 = Schema.decodeUnknownSync(Schema.Uint8ArrayFromBase64);
 
 // Windows' native realpath fails with UNKNOWN on some FUSE drives (rclone over WinFsp)
 // whose files open fine; Node's JS realpath walks the path with lstat and resolves them.
@@ -304,7 +305,7 @@ async function discardStaged({ path, restoreRights }: StagedReplacement): Promis
  */
 async function stageReplacement(
   filePath: string,
-  contents: string,
+  contents: string | Uint8Array,
   platform: NodeJS.Platform,
   rights: FileAccessRights,
 ): Promise<StagedReplacement | null> {
@@ -456,7 +457,7 @@ async function discardContents({ path, handle, restoreRights }: KeptContents): P
 /** Writes into the file itself, which keeps its links and owner, and puts it back on a failure. */
 async function overwrite(
   file: NodeFSP.FileHandle,
-  contents: string,
+  contents: string | Uint8Array,
   kept: KeptContents | null,
 ): Promise<void> {
   try {
@@ -516,7 +517,7 @@ async function removeCreated(filePath: string, handle: NodeFSP.FileHandle): Prom
 /** False, with the file left alone, when it no longer has the expected version. */
 async function saveFile(
   filePath: string,
-  contents: string,
+  contents: string | Uint8Array,
   expectedVersion: string | null,
   platform: NodeJS.Platform,
   rights: FileAccessRights,
@@ -942,12 +943,17 @@ export const make = Effect.gen(function* () {
               relativePath: input.relativePath,
               resolvedPath: realTargetPath,
             });
-          if (fileBytes.includes(0)) return yield* binaryFileError();
+          const base64 = input.encoding === "base64";
+          if (!base64 && fileBytes.includes(0)) return yield* binaryFileError();
           // Fatal decoding rejects invalid UTF-8, since U+FFFD contents would corrupt the file on save.
           // Streaming decode drops a character the byte limit split, instead of rejecting it.
           const contents = yield* Effect.try({
             try: () =>
-              new TextDecoder("utf-8", { fatal: true }).decode(fileBytes, { stream: truncated }),
+              base64
+                ? fileBytes.toString("base64")
+                : new TextDecoder("utf-8", { fatal: true }).decode(fileBytes, {
+                    stream: truncated,
+                  }),
             catch: binaryFileError,
           });
           return {
@@ -1134,8 +1140,10 @@ export const make = Effect.gen(function* () {
       input.ifRevisions === undefined
         ? null
         : yield* Effect.promise(() => fileVersion(realTargetPath, platform));
+    const base64 = input.encoding === "base64";
     // readFile decodes the BOM away, so an editor save would otherwise drop it from the file.
     const keepsBom =
+      !base64 &&
       replacesFile &&
       !input.contents.startsWith(UTF8_BOM) &&
       (yield* Effect.promise(() => startsWithUtf8Bom(realTargetPath)));
@@ -1181,8 +1189,9 @@ export const make = Effect.gen(function* () {
           }),
       ),
     );
+    const data = base64 ? decodeBase64(input.contents) : contents;
     const saved = yield* Effect.tryPromise({
-      try: () => saveFile(realTargetPath, contents, expectedVersion, platform, accessRights),
+      try: () => saveFile(realTargetPath, data, expectedVersion, platform, accessRights),
       catch: (cause) =>
         new WorkspaceFileSystemOperationError({
           workspaceRoot: input.cwd,

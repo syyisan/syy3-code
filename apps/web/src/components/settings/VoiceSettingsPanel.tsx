@@ -205,6 +205,7 @@ const ADVANCED_TARGET_IDS = [
   "voice-microphone",
   "microphone-test",
   "dictation-shortcut-mode",
+  "speech-translate-to-english",
   "speech-silence-filtering",
   "remove-filler-words",
   "speech-streaming",
@@ -213,6 +214,7 @@ const ADVANCED_TARGET_IDS = [
   "transcription-test",
   "voice-dictionary",
   "speech-project-dictionary",
+  "speech-cleanup-instructions",
   "speech-post-processing-model",
   "speech-correction-word",
 ];
@@ -1711,6 +1713,10 @@ export function VoiceSettingsPanel() {
           model || destination.cloudProvider || destination.device
             ? undefined
             : "voice-transcription-destination",
+        "speech-translate-to-english":
+          prepared && (catalog.loading || model?.supportsTranslation)
+            ? undefined
+            : "voice-transcription-destination",
         "speech-models": prepared ? undefined : "voice-transcription-destination",
         "speech-hardware": prepared && model ? undefined : "voice-transcription-destination",
         "speech-streaming": prepared && model ? undefined : "voice-transcription-destination",
@@ -1719,6 +1725,7 @@ export function VoiceSettingsPanel() {
           : !model || model.state === "missing-model"
             ? "speech-models"
             : undefined,
+        "speech-cleanup-instructions": cleanupEnabled ? undefined : "speech-post-processing",
         "speech-post-processing-model":
           cleanupEnabled && settingsScope ? undefined : "speech-post-processing",
         "speech-correction-word": cleanupEnabled ? undefined : "speech-post-processing",
@@ -2064,6 +2071,7 @@ export function VoiceSettingsPanel() {
           <AdvancedGroup title={gt("Recognition")}>
             {model?.supportsTranslation ? (
               <SettingsRow
+                {...setting("speech-translate-to-english")}
                 title={gt("Translate to English")}
                 devicePreference
                 description={gt("Speak any language and get English text.")}
@@ -2144,6 +2152,8 @@ export function VoiceSettingsPanel() {
           {cleanupEnabled ? (
             <AdvancedGroup title={gt("Cleanup")}>
               <SettingsRow
+                // The model list above can push Cleanup off screen after the initial scroll.
+                id={catalog.loading ? undefined : setting("speech-cleanup-instructions").id}
                 title={gt("Instructions")}
                 devicePreference
                 description={
@@ -2208,7 +2218,7 @@ export function VoiceSettingsPanel() {
               </SettingsRow>
               {settingsScope !== null ? <CleanupModelRow /> : null}
               <SettingsRow
-                {...setting("speech-correction-word")}
+                id={catalog.loading ? undefined : setting("speech-correction-word").id}
                 title={gt("Correction cue")}
                 devicePreference
                 description={gt("The phrase you say to fix a mistake, like “scratch that”.")}

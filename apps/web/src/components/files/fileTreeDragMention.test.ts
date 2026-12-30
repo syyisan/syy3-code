@@ -49,7 +49,8 @@ describe("createFileTreeDragMentionController", () => {
     expect(transfer.getData(COMPOSER_MENTION_DRAG_TYPE)).toBe(
       "[index.md](docs/index.md) [api.md](docs/api.md) [app.ts](src/app.ts)",
     );
-    controller.handleDragEnd(deselect);
-    expect(deselected).toEqual(["docs/index.md", "docs/api.md", "src/app.ts"]);
+    // Dragging rows that were already selected leaves the selection as it was.
+    controller.handleDragEnd(deselect, () => {});
+    expect(deselected).toEqual([]);
   });
 });
