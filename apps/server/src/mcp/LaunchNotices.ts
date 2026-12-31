@@ -16,6 +16,7 @@ import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { runOutcome } from "../orchestration-v2/RestartBackgroundNote.ts";
@@ -56,7 +57,7 @@ interface StoredNotice extends LaunchNotice {
 export class LaunchNotices extends Context.Service<
   LaunchNotices,
   {
-    /** Returns once the notice is stored. Asking again for the same run sends no second message. */
+    /** Stores the notice and starts waiting. Asking again for the same run sends no second message. */
     readonly watch: (notice: LaunchNotice) => Effect.Effect<void>;
   }
 >()("t3/mcp/LaunchNotices") {}
@@ -86,11 +87,12 @@ const make = Effect.gen(function* () {
       );
 
   /** How the launch ended, or undefined when it outlasted the wait. */
-  const awaitEnd = Effect.fn("LaunchNotices.awaitEnd")(function* (notice: StoredNotice) {
-    const remaining = Duration.max(
-      MIN_WAIT,
-      DateTime.distance(yield* DateTime.now, DateTime.makeUnsafe(notice.expiresAt)),
-    );
+  const awaitEnd = Effect.fn("LaunchNotices.awaitEnd")(function* (
+    notice: StoredNotice,
+    deadline: DateTime.Utc,
+  ) {
+    const remaining = DateTime.distance(yield* DateTime.now, deadline);
+    if (!Duration.isPositive(remaining)) return undefined;
     const wait = {
       threadId: notice.threadId,
       runId: notice.runId,
@@ -147,8 +149,29 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const deliver = Effect.fn("LaunchNotices.deliver")(function* (notice: StoredNotice) {
-    const status = yield* awaitEnd(notice);
+  const deliver = Effect.fn("LaunchNotices.deliver")(function* (
+    notice: StoredNotice,
+    deadline: DateTime.Utc,
+  ) {
+    const { callerId } = notice;
+    const afterSequence = yield* threads.getThreadEventSequence(callerId);
+    if ((yield* readCaller(callerId)) === undefined) return;
+    const closed = Stream.merge(
+      threads.streamStoredEventsFrom({
+        threadId: callerId,
+        afterSequence,
+        eventType: "thread.archived",
+      }),
+      threads.streamStoredEventsFrom({
+        threadId: callerId,
+        afterSequence,
+        eventType: "thread.deleted",
+      }),
+    ).pipe(
+      Stream.runHead,
+      Effect.flatMap((event) => (Option.isSome(event) ? Effect.undefined : Effect.never)),
+    );
+    const status = yield* Effect.raceFirst(awaitEnd(notice, deadline), closed);
     if (status === undefined || (yield* readCaller(notice.callerId)) === undefined) return;
     const { environmentId, threadId } = notice;
     // Stable ids make a second delivery of the same notice a replay.
@@ -178,50 +201,78 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const follow = (notice: StoredNotice) =>
-    deliver(notice).pipe(
-      Effect.retry({
-        schedule: retryBackoff,
-        // A recorded rejection comes back as OrchestratorCommandPreviouslyRejectedError and ends this.
-        while: (error) =>
-          error._tag === "ThreadManagementProjectionLoadError" ||
-          error._tag === "OrchestratorProjectionError" ||
-          error._tag === "OrchestratorDispatchError"
-            ? Effect.map(DateTime.now, DateTime.isLessThan(DateTime.makeUnsafe(notice.expiresAt)))
-            : false,
-      }),
-      Effect.catchCause((cause) =>
-        Cause.hasInterrupts(cause)
-          ? Effect.interrupt
-          : Effect.logWarning("A launch notice was dropped", {
-              threadId: notice.threadId,
-              cause,
-            }),
+  const insert = (notice: StoredNotice) => sql`
+    INSERT INTO launch_notices (
+      notice_key, caller_thread_id, environment_id, thread_id, project_id, run_id, link, expires_at
+    ) VALUES (
+      ${noticeKey(notice)}, ${notice.callerId}, ${notice.environmentId}, ${notice.threadId},
+      ${notice.projectId}, ${notice.runId}, ${notice.link}, ${notice.expiresAt}
+    )
+    ON CONFLICT (notice_key) DO NOTHING
+  `;
+
+  const follow = Effect.fn("LaunchNotices.follow")(
+    function* (notice: StoredNotice, retryInsert: boolean) {
+      const now = yield* DateTime.now;
+      const expires = DateTime.makeUnsafe(notice.expiresAt);
+      const deadline = DateTime.isLessThan(now, expires)
+        ? expires
+        : DateTime.addDuration(now, MIN_WAIT);
+      const delivery = deliver(notice, deadline).pipe(
+        Effect.retry({
+          schedule: retryBackoff,
+          // A recorded rejection comes back as OrchestratorCommandPreviouslyRejectedError and ends this.
+          while: (error) =>
+            error._tag === "ThreadManagementProjectionLoadError" ||
+            error._tag === "OrchestratorProjectionError" ||
+            error._tag === "OrchestratorDispatchError" ||
+            error._tag === "OrchestratorDomainEventStreamError"
+              ? Effect.map(DateTime.now, DateTime.isLessThan(expires))
+              : false,
+        }),
+      );
+      if (!retryInsert) return yield* delivery;
+      // Stop retrying the insert before removing the row once delivery ends.
+      return yield* Effect.raceFirst(
+        delivery,
+        insert(notice).pipe(
+          Effect.retry(retryBackoff),
+          Effect.catch((cause) => Effect.logWarning("Saving a launch notice failed", { cause })),
+          Effect.andThen(Effect.never),
+        ),
+      );
+    },
+    (effect, notice) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterrupts(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("A launch notice was dropped", {
+                threadId: notice.threadId,
+                cause,
+              }),
+        ),
+        Effect.andThen(sql`DELETE FROM launch_notices WHERE notice_key = ${noticeKey(notice)}`),
+        Effect.ignoreCause({ log: true }),
+        withoutParentSpan,
+        Effect.forkIn(waits),
+        Effect.asVoid,
       ),
-      Effect.andThen(sql`DELETE FROM launch_notices WHERE notice_key = ${noticeKey(notice)}`),
-      Effect.ignoreCause({ log: true }),
-      withoutParentSpan,
-      Effect.forkIn(waits),
-      Effect.asVoid,
-    );
+  );
 
   const watch: LaunchNotices["Service"]["watch"] = Effect.fn("LaunchNotices.watch")(
     function* (notice) {
       const expiresAt = DateTime.formatIso(DateTime.addDuration(yield* DateTime.now, NOTICE_WAIT));
-      yield* sql`
-        INSERT INTO launch_notices (
-          notice_key, caller_thread_id, environment_id, thread_id, project_id, run_id, link,
-          expires_at
-        ) VALUES (
-          ${noticeKey(notice)}, ${notice.callerId}, ${notice.environmentId}, ${notice.threadId},
-          ${notice.projectId}, ${notice.runId}, ${notice.link}, ${expiresAt}
-        )
-        ON CONFLICT (notice_key) DO NOTHING
-      `.pipe(
-        // The launch already happened, so it is not failed for this; only a restart loses the notice.
-        Effect.ignoreCause({ log: true }),
+      const stored = { ...notice, expiresAt };
+      const retryInsert = yield* insert(stored).pipe(
+        Effect.as(false),
+        Effect.catch((cause) =>
+          Effect.logWarning("Saving a launch notice failed; retrying", { cause }).pipe(
+            Effect.as(true),
+          ),
+        ),
       );
-      yield* follow({ ...notice, expiresAt });
+      yield* follow(stored, retryInsert);
     },
   );
 
@@ -236,7 +287,9 @@ const make = Effect.gen(function* () {
         Effect.logWarning("Reading the pending launch notices failed; retrying", { cause }),
       ),
       Effect.retry(retryBackoff),
-      Effect.flatMap((pending) => Effect.forEach(pending, follow, { discard: true })),
+      Effect.flatMap((pending) =>
+        Effect.forEach(pending, (notice) => follow(notice, false), { discard: true }),
+      ),
       Effect.ignoreCause({ log: true }),
     ),
   );

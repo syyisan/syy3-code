@@ -133,6 +133,44 @@ const setup = Effect.gen(function* () {
 const pendingRows = (sql: SqlClient.SqlClient) =>
   sql`SELECT caller_thread_id, environment_id, thread_id, run_id FROM launch_notices`;
 
+const observeDelete = (sql: SqlClient.SqlClient, dropped: Deferred.Deferred<void>) =>
+  new Proxy(sql, {
+    apply: (target, thisArg, args) => {
+      const statement: Effect.Effect<unknown> = Reflect.apply(target, thisArg, args);
+      return String(args[0]).includes("DELETE FROM launch_notices")
+        ? Effect.tap(statement, () => Deferred.succeed(dropped, undefined))
+        : statement;
+    },
+  });
+
+it.effect("recovers a failed insert before a restart interrupts the wait", () =>
+  Effect.gen(function* () {
+    const { sql, server, woken } = yield* setup;
+    const waiting = yield* Deferred.make<void>();
+    let insertAttempts = 0;
+    yield* Effect.gen(function* () {
+      yield* (yield* LaunchNotices.LaunchNotices).watch(notice(linked));
+      yield* Deferred.await(waiting);
+      yield* TestClock.adjust("2 seconds");
+      expect(yield* pendingRows(sql)).toHaveLength(1);
+    }).pipe(
+      Effect.provide(
+        server(Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Effect.never)), {
+          sql: new Proxy(sql, {
+            apply: (target, thisArg, args) =>
+              String(args[0]).includes("INSERT INTO launch_notices") && ++insertAttempts === 1
+                ? sql`SELECT * FROM missing_notices`
+                : Reflect.apply(target, thisArg, args),
+          }),
+        }),
+      ),
+    );
+    expect(yield* woken.pipe(Effect.provide(server(Effect.succeed(completed))))).toEqual([
+      expect.stringContaining("ended: completed"),
+    ]);
+  }).pipe(Effect.scoped),
+);
+
 it.effect(
   "a restart delivers a linked launch's notice after failed reads and an unreachable environment",
   () =>
@@ -310,18 +348,80 @@ it.effect.each([
     yield* Deferred.await(dropped).pipe(
       Effect.provide(
         server(answer, {
-          sql: new Proxy(sql, {
-            apply: (target, thisArg, args) => {
-              const statement: Effect.Effect<unknown> = Reflect.apply(target, thisArg, args);
-              return String(args[0]).includes("DELETE FROM launch_notices")
-                ? Effect.tap(statement, () => Deferred.succeed(dropped, undefined))
-                : statement;
-            },
-          }),
+          sql: observeDelete(sql, dropped),
         }),
       ),
     );
     expect(yield* pendingRows(sql)).toEqual([]);
     expect((yield* threads.getThreadRecords(callerId, ["messages"])).messages).toEqual([]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each(["before", "during"] as const)(
+  "drops a local notice when its caller is archived %s the wait",
+  (when) =>
+    Effect.gen(function* () {
+      const { sql, threads, orchestrator, server } = yield* setup;
+      const archive = orchestrator.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("archive-caller"),
+        threadId: callerId,
+      });
+      if (when === "before") yield* archive;
+      const waiting = yield* Deferred.make<void>();
+      const dropped = yield* Deferred.make<void>();
+      let waits = 0;
+      yield* Effect.gen(function* () {
+        yield* (yield* LaunchNotices.LaunchNotices).watch(notice(null));
+        if (when === "during") {
+          yield* Deferred.await(waiting);
+          yield* archive;
+        }
+        yield* Deferred.await(dropped);
+      }).pipe(
+        Effect.provide(
+          server(Effect.die("unused"), {
+            threads: {
+              ...threads,
+              waitForThread: () => {
+                waits += 1;
+                return when === "during"
+                  ? Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Effect.never))
+                  : Effect.succeed({ threadId, run: null, timedOut: true });
+              },
+            },
+            sql: observeDelete(sql, dropped),
+          }),
+        ),
+      );
+      expect(waits).toBe(when === "before" ? 0 : 1);
+      expect(yield* pendingRows(sql)).toEqual([]);
+    }).pipe(Effect.scoped),
+);
+
+it.effect("honors a stored notice's future deadline when less than a minute remains", () =>
+  Effect.gen(function* () {
+    const { sql, threads, server } = yield* setup;
+    const expiresAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, { seconds: 1 }));
+    yield* sql`
+      INSERT INTO launch_notices VALUES (
+        ${`here:${threadId}:${runId}`}, ${callerId}, NULL, ${threadId}, ${projectId}, ${runId},
+        NULL, ${expiresAt}
+      )
+    `;
+    const waited = yield* Deferred.make<number>();
+    expect(
+      yield* Deferred.await(waited).pipe(
+        Effect.provide(
+          server(Effect.die("unused"), {
+            threads: {
+              ...threads,
+              waitForThread: ({ timeoutMs }) =>
+                Deferred.succeed(waited, timeoutMs).pipe(Effect.andThen(Effect.never)),
+            },
+          }),
+        ),
+      ),
+    ).toBe(1_000);
   }).pipe(Effect.scoped),
 );
