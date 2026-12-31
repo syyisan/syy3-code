@@ -36,7 +36,7 @@ checksums_add() {
   for file in "$@"; do
     name=$(basename "$file")
     awk -v name="$name" '$2 != name' "$work/SHA256SUMS" > "$work/SHA256SUMS.next"
-    (cd "$(dirname "$file")" && sha256sum "$name") >> "$work/SHA256SUMS.next"
+    printf '%s  %s\n' "$(sha256sum < "$file" | cut -d' ' -f1)" "$name" >> "$work/SHA256SUMS.next"
     mv "$work/SHA256SUMS.next" "$work/SHA256SUMS"
   done
   mv "$work/SHA256SUMS" "$work/SHA256SUMS.next"
