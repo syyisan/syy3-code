@@ -5836,7 +5836,12 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
           );
           const afterSequence = yield* eventSink.latestSequence();
           if (archived !== "after its turn ended") yield* archiveChild(childThreadId);
-          yield* endWithUnreadSteer(followupRun, { live: archived === "while its turn runs" });
+          // Archiving a running turn stops it, so that turn ends as interrupted.
+          const stopped = archived !== "after its turn ended";
+          yield* endWithUnreadSteer(followupRun, {
+            live: archived === "while its turn runs",
+            stopped,
+          });
           if (archived === "after its turn ended") yield* archiveChild(childThreadId);
           if (archived === "while its turn runs") {
             yield* awaitTaskResult(parentThreadId, followupRun.delegatedTaskId!, afterSequence);
@@ -5857,8 +5862,8 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             yield* orchestrator.recoverDelegatedTasks;
           }
           const task = yield* readTask;
-          assert.equal(task.status, "completed");
-          assert.equal(task.result, "BEFORE THE STEER");
+          assert.equal(task.status, stopped ? "interrupted" : "completed");
+          assert.isTrue(task.result?.startsWith("BEFORE THE STEER"));
           assert.deepEqual(yield* readSteer(followupRun), undelivered);
         }),
     );

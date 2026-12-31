@@ -42,6 +42,7 @@ export const make = Effect.fn("ScriptedThread.make")(function* (
     readonly holdStart?: (
       turn: ProviderAdapter.ProviderAdapterV2TurnInput,
     ) => Effect.Effect<void> | undefined;
+    readonly steerTurn?: ProviderAdapter.ProviderAdapterV2SessionRuntime["steerTurn"];
     readonly layer?: Parameters<typeof ProviderReplayHarness.layerWithRegistry>[2];
   } = {},
 ) {
@@ -156,7 +157,7 @@ export const make = Effect.fn("ScriptedThread.make")(function* (
             options.resumeThread ?? (({ providerThread }) => Effect.succeed(providerThread)),
           startTurn,
           compactThread: startTurn,
-          steerTurn: () => Effect.void,
+          steerTurn: options.steerTurn ?? (() => Effect.void),
           interruptTurn: (interrupt) =>
             Effect.gen(function* () {
               interrupts.push(interrupt);
