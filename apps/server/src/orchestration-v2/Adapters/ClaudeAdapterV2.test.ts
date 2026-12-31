@@ -85,6 +85,10 @@ import * as TestClock from "effect/testing/TestClock";
 import { Tool } from "effect/ai";
 import { formatClaudeResumeCompactionQuestion } from "@t3tools/shared/claudeCompaction";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  expandAssistantCitationsForProvider,
+  serializeAssistantCitation,
+} from "@t3tools/shared/assistantCitations";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
@@ -7533,6 +7537,30 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
       yield* steer("plain-steer", "also check $HOME/cache and $unknown-skill");
       assert.equal(harness.offeredMessages[1]?.priority, "next");
+
+      const cite = (comment: string) =>
+        expandAssistantCitationsForProvider(
+          serializeAssistantCitation({
+            version: 1,
+            environmentId: EnvironmentId.make("environment-1"),
+            threadId: ThreadId.make("thread-1"),
+            messageId: MessageId.make("message-1"),
+            text: "My attempt to invoke $full-send was blocked.",
+            start: 0,
+            end: 44,
+            prefix: "Use $full-send now. ",
+            suffix: " Then $full-send again.",
+            comment,
+          }),
+        );
+      const invoking = cite("then run $full-send on it");
+      assert.isTrue(yield* needsOwnTurn(invoking));
+      const declinedComment = yield* steer("comment-steer", invoking).pipe(Effect.flip);
+      assert.equal(declinedComment._tag, "ProviderAdapterSteerDeclinedError");
+      const quoting = cite("Why was it blocked?");
+      assert.isFalse(yield* needsOwnTurn(quoting));
+      yield* steer("quote-steer", quoting);
+      assert.lengthOf(harness.offeredMessages, 3);
 
       // A turn that only reports finished background work declines the same steers.
       yield* harness.offerAndWait(wakeTaskStarted);

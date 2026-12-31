@@ -62,6 +62,7 @@ import {
   type TurnItemId,
 } from "@t3tools/contracts";
 import { canTurnOffAgentMcpServer, mcpFailureKey } from "@t3tools/shared/agentTools";
+import { userTextOfExpandedCitations } from "@t3tools/shared/assistantCitations";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -666,6 +667,14 @@ function codexSkillMentionText(text: string): string {
 
 function mentionsCodexSkill(text: string, skillNames: ReadonlySet<string>): boolean {
   return text.matchAll(SKILL_MENTION_PATTERN).some((match) => skillNames.has(match[2] ?? ""));
+}
+
+/** A skill named only in a quoted reply is not invoked. Quotes are removed only after a match. */
+function steerInvokesCodexSkill(text: string, skillNames: ReadonlySet<string>): boolean {
+  return (
+    mentionsCodexSkill(text, skillNames) &&
+    mentionsCodexSkill(userTextOfExpandedCitations(text), skillNames)
+  );
 }
 
 const BACKGROUND_COMMAND_DETAIL_COMMAND_MAX_LENGTH = 200;
@@ -11126,7 +11135,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               // Declining runs the message as the next turn.
               if (
                 turnInput.message.text.search(SKILL_MENTION_PATTERN) !== -1 &&
-                mentionsCodexSkill(
+                steerInvokesCodexSkill(
                   turnInput.message.text,
                   yield* readSkillNames(activeTurn.input.runtimePolicy.cwd),
                 )

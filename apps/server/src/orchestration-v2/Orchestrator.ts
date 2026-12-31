@@ -137,7 +137,10 @@ import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { ServerActivation } from "../serverActivation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
-import { collectComposerContextReferences } from "@t3tools/shared/composerContextReferences";
+import {
+  collectComposerContextReferences,
+  projectComposerContextForProvider,
+} from "@t3tools/shared/composerContextReferences";
 import {
   backgroundWorkHoldsCompletion,
   backgroundWorkNeedsUserAction,
@@ -15318,7 +15321,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 (target.providerThreadId === null
                   ? undefined
                   : adapter.needsOwnTurn?.({
-                      text: queuedMessage.text,
+                      text: projectComposerContextForProvider({
+                        text: queuedMessage.text,
+                        records: queuedMessage.context?.records ?? [],
+                      }),
                       providerThreadId: target.providerThreadId,
                     })) ?? Effect.succeed(false),
             ),

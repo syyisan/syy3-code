@@ -74,6 +74,10 @@ import * as PlatformError from "effect/PlatformError";
 import { TestClock } from "effect/testing";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as Scope from "effect/Scope";
+import {
+  expandAssistantCitationsForProvider,
+  serializeAssistantCitation,
+} from "@t3tools/shared/assistantCitations";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { AgentScope, type AgentScopeShape } from "@t3tools/shared/AgentScope";
 
@@ -109,6 +113,22 @@ const isProviderAdapterEventStreamError = Schema.is(
   ProviderAdapter.ProviderAdapterEventStreamError,
 );
 const encodeUnknownJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+
+const citingZebraProbe = (comment: string) =>
+  expandAssistantCitationsForProvider(
+    serializeAssistantCitation({
+      version: 1,
+      environmentId: EnvironmentId.make("environment-1"),
+      threadId: ThreadId.make("thread-1"),
+      messageId: MessageId.make("message-1"),
+      text: "My attempt to invoke $zebra-probe was blocked.",
+      start: 0,
+      end: 46,
+      prefix: "Use $zebra-probe now. ",
+      suffix: " Then $zebra-probe again.",
+      comment,
+    }),
+  );
 
 describe("CodexAdapterV2 context usage", () => {
   it("uses the current context rather than cumulative processed tokens", () => {
@@ -3267,6 +3287,18 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   it.effect.each([
     { name: "an enabled skill", text: "then run $zebra-probe", reads: true, declined: true },
     { name: "a shell variable", text: "then check $HOME now", reads: true, declined: false },
+    {
+      name: "a skill only in a quoted reply",
+      text: citingZebraProbe("Why was it blocked?"),
+      reads: true,
+      declined: false,
+    },
+    {
+      name: "a skill in a comment on a quoted reply",
+      text: citingZebraProbe("$zebra-probe again"),
+      reads: true,
+      declined: true,
+    },
     { name: "a failed skill read", text: "then run $zebra-probe", reads: false, declined: false },
   ])("a steer that mentions $name is declined: $declined", ({ name, text, reads, declined }) =>
     Effect.gen(function* () {

@@ -222,6 +222,7 @@ import * as ProviderInstallationGate from "../../provider/ProviderInstallationGa
 import {
   hasClaudeSkillMention,
   planClaudeSkillDispatch,
+  steerInvokesClaudeSkill,
   type ClaudeSkillTarget,
 } from "../../provider/Drivers/ClaudeSkillDispatch.ts";
 import {
@@ -7642,9 +7643,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     // so a steer naming one would sit unread until the running turn ends.
     needsOwnTurn: Effect.fn("ClaudeAdapterV2.needsOwnTurn")(function ({ text, providerThreadId }) {
       const skills = runningTurnSkills.get(providerThreadId)?.skills;
-      return Effect.succeed(
-        skills !== undefined && planClaudeSkillDispatch(text, skills) !== undefined,
-      );
+      return Effect.succeed(skills !== undefined && steerInvokesClaudeSkill(text, skills));
     }),
     openSession: Effect.fn("ClaudeAdapterV2.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
@@ -18328,7 +18327,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             // A skill expands only from a `/name` block, which Claude Code holds for a turn of its own,
             // so a steer naming one would sit unread until this turn ends. Declining runs it next.
             const skills = yield* userInvocableSkills(currentTurn.input.runtimePolicy);
-            if (planClaudeSkillDispatch(turnInput.message.text, skills) !== undefined) {
+            if (steerInvokesClaudeSkill(turnInput.message.text, skills)) {
               return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
                 driver: CLAUDE_PROVIDER,
                 providerThreadId: turnInput.providerThread.id,

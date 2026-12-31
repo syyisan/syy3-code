@@ -6799,6 +6799,38 @@ it.effect(
     }),
 );
 
+it.effect("promoting a reply whose quoted response names a skill steers it", () =>
+  Effect.gen(function* () {
+    const { started, steered, layer, startFirstTurn, send } = yield* goalHarness(
+      "quoted-skill-promote",
+      undefined,
+      ({ text }) => Effect.succeed(text.includes("$aso")),
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      yield* send(
+        "reply",
+        "[$aso was blocked](t3-context://v1/response/response_m1) Why?",
+        "queue",
+      );
+      const queuedRun = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.userMessageId === MessageId.make("message:reply"),
+      )!;
+      yield* orchestrator.dispatch({
+        type: "queued-message.promote-to-steer",
+        commandId: CommandId.make("promote"),
+        threadId,
+        queuedRunId: queuedRun.id,
+        targetRunId: started[0]!.runId,
+      });
+      yield* worker.drain();
+      assert.lengthOf(steered, 1);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
 it.effect.each([true, false])(
   "a skill message parked before the turn was ready runs next once it is (behind another: %s)",
   (behindAnother) =>
