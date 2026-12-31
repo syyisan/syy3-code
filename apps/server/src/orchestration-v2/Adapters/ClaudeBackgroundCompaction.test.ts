@@ -1050,7 +1050,11 @@ describe("ClaudeAdapterV2 background compaction", () => {
         runtimePolicy: { cwd: configDir },
         query: {
           sessionId: sourceSessionId,
-          onForkSession: realRunner.forkSession,
+          // A large session takes longer to copy than the worker's usual limit.
+          onForkSession: (input) => {
+            assert.equal(input.timeout, "20 minutes");
+            return realRunner.forkSession(input);
+          },
           onOpen: (input, ctrl, processIndex) =>
             Effect.gen(function* () {
               const copyId = input.options.resume;
