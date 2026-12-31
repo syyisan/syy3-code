@@ -10208,7 +10208,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     let runWithoutStop: RunId | undefined;
     if (
       (command.deliveryIntent === "auto" ||
-        options?.preserveQueueHold ||
+        options?.answersQuestion === true ||
         (command.deliveryIntent === "steer" &&
           command.dispatchMode.type !== "steer_active" &&
           sentByUserFromClient)) &&

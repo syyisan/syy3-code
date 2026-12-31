@@ -2617,7 +2617,7 @@ export const layer: Layer.Layer<
         const hadConversation =
           providerThread.forkedFrom !== null ||
           projection.thread.historyOrigin === "v1_import" ||
-          (yield* fullTurnRecords).providerTurns.some(deliveredHere);
+          hasDeliveredTurn;
         const previousRun = projection.runs.findLast(
           (candidate) =>
             candidate.providerThreadId === providerThread.id &&

@@ -54,12 +54,16 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import {
+  makeMessage,
   makeRun,
   makeThread,
+  makeTurnItem,
+  messageUpdatedEvent,
   runEvent,
   TEST_PROVIDER_DRIVER,
   TEST_PROVIDER_INSTANCE_ID,
   threadCreatedEvent,
+  turnItemUpdatedEvent,
 } from "./testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -1635,6 +1639,17 @@ const makeLayerPromotedWait = (
     Layer.provide(layerReceiptsTest),
   );
 };
+const layerCodexThread = Layer.suspend(() =>
+  makeLayerPromotedWait([
+    {
+      instanceId: TEST_PROVIDER_INSTANCE_ID,
+      driver: TEST_PROVIDER_DRIVER,
+      getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+      planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+      openSession: () => Effect.die("this test does not execute provider turns"),
+    },
+  ]),
+);
 const layerPromotedWait = Layer.suspend(() => makeLayerPromotedWait([]));
 
 const layerRestartWait = Layer.suspend(() => {
@@ -2059,7 +2074,7 @@ it.effect("waitForThread settles a queued run that starts behind a newer one", (
       timedOut: false,
       resultRun: { id: waited.id },
     });
-  }).pipe(Effect.provide(makeLayer())),
+  }).pipe(Effect.provide(layerCodexThread)),
 );
 it.effect(
   "waitForThread sees the new host end while it follows a message Send now just moved",
@@ -2276,7 +2291,7 @@ it.effect("waitForThread returns the result of the turn that answered a cut run'
       timedOut: false,
       run: { id: runId, status: "completed", output: { value: { color: "Teal" } } },
     });
-  }).pipe(Effect.provide(makeLayer())),
+  }).pipe(Effect.provide(layerCodexThread)),
 );
 
 it.effect("waitForThread leaves a cut run when its answer was steered into another run", () =>
@@ -2328,7 +2343,7 @@ it.effect("waitForThread leaves a cut run when its answer was steered into anoth
       timeoutMs: 15_000,
     });
     expect(waited).toMatchObject({ timedOut: false, run: { id: cut.id, status: "cancelled" } });
-  }).pipe(Effect.provide(makeLayer())),
+  }).pipe(Effect.provide(layerCodexThread)),
 );
 
 /** A completed run whose awaited command is still running, and a later run without work. */
