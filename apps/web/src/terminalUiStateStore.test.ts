@@ -292,6 +292,16 @@ describe("terminalUiStateStore actions", () => {
     expect(layout().activeTerminalId).toBe("pending");
   });
 
+  it("keeps the drawer height when its last terminal closes", () => {
+    const store = useTerminalUiStateStore.getState();
+    store.ensureTerminal(THREAD_REF, "terminal-only", { open: true, active: true });
+    store.setTerminalHeight(THREAD_REF, 420);
+
+    store.closeTerminal(THREAD_REF, "terminal-only");
+
+    expect(layout()).toMatchObject({ terminalOpen: false, terminalHeight: 420 });
+  });
+
   it("keeps the terminal drawers another browser tab saved or removed after this tab loaded", async () => {
     vi.stubGlobal("window", { localStorage: createMemoryStorage() });
     const openTab = async () => {
