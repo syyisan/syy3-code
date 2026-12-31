@@ -42,6 +42,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as LaunchNotices from "../mcp/LaunchNotices.ts";
 import * as RemoteDelegation from "./RemoteDelegation.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -282,7 +283,12 @@ const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>, descriptor 
       Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
-      Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
+      Layer.provide(
+        Layer.merge(
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(LaunchNotices.LaunchNotices)({}),
+        ),
+      ),
       Layer.provide(
         Layer.merge(
           Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
@@ -375,6 +381,7 @@ const makeLaptop = Effect.gen(function* () {
           followUp: (_scope, _environmentId, _request, sent) => Effect.succeed(sent),
         }),
         Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
+        Layer.mock(LaunchNotices.LaunchNotices)({}),
         Layer.merge(
           Layer.mock(ThreadImportService.ThreadImportService)({}),
           HandoffTestkit.layerUnused,

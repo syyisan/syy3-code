@@ -1078,7 +1078,7 @@ describe("databases upstream releases created", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect.each([184, 185, 186, 187, 188, 189, 191, 192])(
+  it.effect.each([184, 185, 186, 187, 188, 189, 190, 191, 192])(
     "a database upstream migrated through %i runs each migration once, and the next start none",
     (through) =>
       Effect.gen(function* () {
@@ -1108,7 +1108,45 @@ describe("databases upstream releases created", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("a populated database at 203 takes 204 and 205, and a second run changes nothing", () =>
+  it.effect(
+    "keeps the launch notices upstream 190 stored, also where adoption dropped its row",
+    () =>
+      Effect.gen(function* () {
+        const { file } = yield* upstreamDatabase(newest, (db) => {
+          applyUpstreamTail(db, 190);
+          db.exec(`
+            INSERT INTO launch_notices VALUES
+              ('here:t:r', 'caller', NULL, 't', 'p', 'r', NULL, '2027-01-01T00:00:00.000Z'),
+              ('box:t:r', 'caller', 'box', 't', 'p', 'r', 'link', '2027-01-01T00:00:00.000Z')
+          `);
+        });
+        const notices = Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          assert.isFalse(yield* hasPendingMigrations());
+          const ledger = yield* sql`SELECT * FROM effect_sql_migrations ORDER BY migration_id`;
+          assert.deepEqual(
+            ledger.map((row) => [row.migration_id, row.name]),
+            migrationManifest.map(([id, name]) => [id, name]),
+          );
+          return yield* sql`SELECT notice_key, environment_id, link FROM launch_notices ORDER BY 1`;
+        }).pipe(Effect.provide(SqlitePersistence.layerFromPath(file)));
+        const kept = [
+          { notice_key: "box:t:r", environment_id: "box", link: "link" },
+          { notice_key: "here:t:r", environment_id: null, link: null },
+        ];
+        assert.deepEqual(yield* notices, kept);
+        assert.deepEqual(yield* notices, kept);
+
+        // An earlier build dropped upstream 190 as unused and left its table behind.
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id >= 206`;
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: file })));
+        assert.deepEqual(yield* notices, kept);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("a populated database at 203 takes 204 to 206, and a second run changes nothing", () =>
     Effect.gen(function* () {
       const { file } = yield* upstreamDatabase(newest);
       const open = SqlitePersistence.layerFromPath(file);
@@ -1134,6 +1172,7 @@ describe("databases upstream releases created", () => {
           if (!dropIndexes) return;
           yield* sql`DROP INDEX orchestration_v2_projection_subagents_id_thread_idx`;
           yield* sql`DROP INDEX orchestration_v2_projection_runs_thread_instance_idx`;
+          yield* sql`DROP TABLE launch_notices`;
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: file })));
       const migrated = yield* state;
       yield* rewind(true);
