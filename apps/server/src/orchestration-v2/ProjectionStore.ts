@@ -568,6 +568,8 @@ export interface ProjectionRecordFilter {
     readonly shared?: true;
   };
   readonly nodeIds?: ReadonlyArray<NodeId>;
+  /** Not combined with `omitSettledLeafNodes`. */
+  readonly nodeRunId?: RunId;
   readonly turnItemRequestIds?: ReadonlyArray<RuntimeRequestId>;
   readonly turnItemTypes?: ReadonlyArray<OrchestrationV2TurnItem["type"]>;
   readonly turnItemStatuses?: ReadonlyArray<OrchestrationV2TurnItem["status"]>;
@@ -5548,6 +5550,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     ${inRecentRuns("node.run_id")}`
             }
               ${filter?.nodeIds === undefined ? sql`` : sql`AND node.node_id IN (SELECT value FROM json_each(${encodeIdList(filter.nodeIds)}))`}
+              ${filter?.nodeRunId === undefined ? sql`` : sql`AND node.run_id = ${filter.nodeRunId}`}
               ${filter?.archiveWorkOnly ? sql`AND node.status IN ('pending', 'starting', 'running', 'waiting')` : sql``}
             ORDER BY COALESCE(node.started_at, ''), node.node_id ASC
               `
