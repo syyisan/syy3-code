@@ -5438,7 +5438,11 @@ it.effect("publishes edits made before the restored settings watch is registered
       const published = yield* changes.pipe(Stream.runHead);
       assert.equal(Option.getOrThrow(published).responseStreamingMode, "paragraph");
     }).pipe(Effect.provide(settingsLayer));
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(
+    // The extra reload after a macOS watch registers would publish first.
+    Effect.provideService(HostProcess.Platform, "linux"),
+    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  ),
 );
 
 it.effect(
