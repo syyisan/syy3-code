@@ -1,18 +1,14 @@
 import {
   EventId,
   MessageId,
-  NodeId,
   ProjectId,
-  ProviderThreadId,
   RunId,
   ThreadId,
   TurnItemId,
   type ModelSelection,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
-  type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
-  type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -21,7 +17,7 @@ import * as DateTime from "effect/DateTime";
 
 export const TEST_PROVIDER_INSTANCE_ID = ProviderInstanceId.make("codex");
 export const TEST_PROVIDER_DRIVER = ProviderDriverKind.make("codex");
-export const TEST_MODEL_SELECTION = {
+const TEST_MODEL_SELECTION = {
   instanceId: TEST_PROVIDER_INSTANCE_ID,
   model: "gpt-5.4",
 } satisfies ModelSelection;
@@ -89,83 +85,6 @@ export function makeRun(
   };
 }
 
-export function makeProviderThread(
-  threadId: ThreadId,
-  providerThreadId: ProviderThreadId,
-  now: DateTime.Utc,
-  overrides: Partial<OrchestrationV2ProviderThread> = {},
-): OrchestrationV2ProviderThread {
-  return {
-    id: providerThreadId,
-    driver: TEST_PROVIDER_DRIVER,
-    providerInstanceId: TEST_PROVIDER_INSTANCE_ID,
-    providerSessionId: null,
-    appThreadId: threadId,
-    ownerNodeId: null,
-    nativeThreadRef: null,
-    nativeConversationHeadRef: null,
-    status: "idle",
-    firstRunOrdinal: 1,
-    lastRunOrdinal: 1,
-    handoffIds: [],
-    forkedFrom: null,
-    createdAt: now,
-    updatedAt: now,
-    ...overrides,
-  };
-}
-
-export function makeNode(
-  threadId: ThreadId,
-  nodeId: NodeId,
-  now: DateTime.Utc,
-  overrides: Partial<OrchestrationV2ThreadProjection["nodes"][number]> = {},
-): OrchestrationV2ThreadProjection["nodes"][number] {
-  const status = overrides.status ?? "running";
-  return {
-    id: nodeId,
-    threadId,
-    runId: null,
-    parentNodeId: null,
-    rootNodeId: nodeId,
-    kind: "assistant_message",
-    status,
-    countsForRun: false,
-    providerThreadId: null,
-    providerTurnId: null,
-    nativeItemRef: null,
-    runtimeRequestId: null,
-    checkpointScopeId: null,
-    startedAt: now,
-    completedAt: status === "running" ? null : now,
-    ...overrides,
-  };
-}
-
-export function makeMessage(
-  threadId: ThreadId,
-  messageId: MessageId,
-  now: DateTime.Utc,
-  overrides: Partial<OrchestrationV2ThreadProjection["messages"][number]> = {},
-): OrchestrationV2ThreadProjection["messages"][number] {
-  const role = overrides.role ?? "assistant";
-  return {
-    id: messageId,
-    threadId,
-    runId: null,
-    nodeId: null,
-    createdBy: role === "user" ? "user" : "agent",
-    creationSource: role === "user" ? "web" : "provider",
-    role,
-    text: `Message ${messageId}`,
-    streaming: false,
-    attachments: [],
-    createdAt: now,
-    updatedAt: now,
-    ...overrides,
-  };
-}
-
 // A fork's provider thread is absent, never null, so its base fields differ.
 type BuiltTurnItem = Exclude<OrchestrationV2TurnItem, { readonly type: "fork" }>;
 type TurnItemOf<Type> = Extract<BuiltTurnItem, { readonly type: Type }>;
@@ -207,21 +126,6 @@ export function makeTurnItem(
   };
 }
 
-export function makeDynamicToolItem(
-  threadId: ThreadId,
-  itemId: TurnItemId,
-  now: DateTime.Utc,
-  overrides: Partial<TurnItemOf<"dynamic_tool">> = {},
-) {
-  return makeTurnItem(threadId, itemId, now, {
-    type: "dynamic_tool",
-    toolName: "mcp__test_tool",
-    input: {},
-    output: { ok: true },
-    ...overrides,
-  });
-}
-
 export function threadCreatedEvent(
   eventId: string,
   thread: OrchestrationV2AppThread,
@@ -252,61 +156,6 @@ export function runEvent(
     providerInstanceId: run.providerInstanceId,
     occurredAt,
     payload: run,
-  };
-}
-
-export function providerThreadUpdatedEvent(
-  eventId: string,
-  providerThread: OrchestrationV2ProviderThread,
-  occurredAt: DateTime.Utc = providerThread.updatedAt,
-  threadId?: ThreadId,
-): Extract<OrchestrationV2DomainEvent, { readonly type: "provider-thread.updated" }> {
-  const resolvedThreadId = threadId ?? providerThread.appThreadId;
-  if (resolvedThreadId === null) {
-    throw new Error(
-      `providerThreadUpdatedEvent(${eventId}) requires threadId when appThreadId is null`,
-    );
-  }
-  return {
-    id: EventId.make(eventId),
-    type: "provider-thread.updated",
-    threadId: resolvedThreadId,
-    driver: providerThread.driver,
-    providerInstanceId: providerThread.providerInstanceId,
-    occurredAt,
-    payload: providerThread,
-  };
-}
-
-export function nodeUpdatedEvent(
-  eventId: string,
-  node: OrchestrationV2ThreadProjection["nodes"][number],
-  occurredAt: DateTime.Utc = node.startedAt ?? DateTime.makeUnsafe(0),
-): Extract<OrchestrationV2DomainEvent, { readonly type: "node.updated" }> {
-  return {
-    id: EventId.make(eventId),
-    type: "node.updated",
-    threadId: node.threadId,
-    ...(node.runId === null ? {} : { runId: node.runId }),
-    nodeId: node.id,
-    occurredAt,
-    payload: node,
-  };
-}
-
-export function messageUpdatedEvent(
-  eventId: string,
-  message: OrchestrationV2ThreadProjection["messages"][number],
-  occurredAt: DateTime.Utc = message.updatedAt,
-): Extract<OrchestrationV2DomainEvent, { readonly type: "message.updated" }> {
-  return {
-    id: EventId.make(eventId),
-    type: "message.updated",
-    threadId: message.threadId,
-    ...(message.runId === null ? {} : { runId: message.runId }),
-    ...(message.nodeId === null ? {} : { nodeId: message.nodeId }),
-    occurredAt,
-    payload: message,
   };
 }
 
