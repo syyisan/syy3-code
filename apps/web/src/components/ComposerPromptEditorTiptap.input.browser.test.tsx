@@ -2593,3 +2593,40 @@ it.each([
 
   await vi.waitFor(() => expect(serializeEditorDoc(editor.state.doc).value).toBe(expected));
 });
+
+it("returns the caret to where each draft left it when drafts switch", async () => {
+  const editorRef = createRef<ComposerPromptEditorHandle>();
+  const draft = (draftKey: string, value: string) => (
+    <ComposerPromptEditor
+      editorRef={editorRef}
+      draftKey={draftKey}
+      value={value}
+      cursor={value.length}
+      richTextEnabled
+      contextRecords={new Map()}
+      skills={[]}
+      disabled={false}
+      placeholder=""
+      onChange={() => {}}
+      onPaste={() => {}}
+      onCommandKeyDown={() => false}
+    />
+  );
+  await using screen = await render(draft("caret-a", "alpha beta"));
+  const editor = editorIn(screen.container);
+  await act(async () => editorRef.current?.focusAt(5));
+  await screen.rerender(draft("caret-b", "other"));
+  await screen.rerender(draft("caret-a", "alpha beta"));
+  await act(async () => editorRef.current?.focusWhereLeft());
+  expect(editorRef.current?.readSelectionRange()).toEqual({ start: 5, end: 5 });
+
+  // A composition in the shown draft does not hold up work for another draft.
+  await act(async () => {
+    editor.view.dom.dispatchEvent(new CompositionEvent("compositionstart"));
+  });
+  expect(editorRef.current?.waitForComposition(undefined, "caret-b")).toBeUndefined();
+  expect(editorRef.current?.waitForComposition(undefined, "caret-a")).toBeDefined();
+  await act(async () => {
+    editor.view.dom.dispatchEvent(new CompositionEvent("compositionend"));
+  });
+});

@@ -39,6 +39,12 @@ function composer(text = "") {
       }
       return api;
     },
+    replaceAll: (s: string) => {
+      clock += 80;
+      const end = TextSelection.atEnd(state.doc).to;
+      dispatch(state.tr.insertText(s[0]!, 1, end));
+      return api.type(s.slice(1));
+    },
     backspace: (n: number) => {
       for (let i = 0; i < n; i += 1) {
         clock += 80;
@@ -140,5 +146,9 @@ describe("composer undo grouping", () => {
     expect(editor.undo().text()).toBe("(😀text)");
     expect(editor.undo().text()).toBe("😀text");
     expect(editor.undo().text()).toBe("");
+  });
+
+  it("undoes a selection replaced by typing in one step", () => {
+    expect(composer("old").replaceAll("new").undo().text()).toBe("old");
   });
 });

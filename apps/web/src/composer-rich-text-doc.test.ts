@@ -268,7 +268,6 @@ describe("literal editor answers", () => {
       splitBlockKeepMarks(state, (transaction) => {
         state = state.apply(transaction);
       }),
-    "@@ -1,5 +1,5 @@\n import a;\n\n function f() {\n-  return a;\n+  return b;\n }",
     ).toBe(true);
     state = state.apply(state.tr.insertText("second line  "));
     expect(serializeEditorDoc(state.doc).value).toBe(`${value} edited\nsecond line  `);
@@ -352,6 +351,7 @@ describe("composer rich text document model", () => {
     '@"docs/My File.md" and $my-skill please',
     "snake_case stays literal",
     "@@ -20,3 +20,3 @@\n function cn() {\n-  return a;\n+  return b;\n }",
+    "@@ -1,5 +1,5 @@\n import a;\n\n function f() {\n-  return a;\n+  return b;\n }",
     "unmatched ** stays literal",
     "**bold** then @README.md then *italic*",
   ])("round-trips %s through a real ProseMirror document", (value) => {
@@ -1033,6 +1033,24 @@ describe("serializeSelection", () => {
         if (node.isText && node.text === "Alpha") from = pos + node.nodeSize;
       });
       expect(serializeSelection(doc, from, doc.content.size - 1)).toBe(copied);
+    },
+  );
+
+  it.each([
+    ["- Alpha\n- Bravo", "- Alpha\n"],
+    ["Alpha\n\n> Bravo", "Alpha\n\n"],
+  ])(
+    "copies no marker of the block the selection only reaches the start of: %j",
+    (value, copied) => {
+      const doc = ProseMirrorNode.fromJSON(
+        schema,
+        buildDocJson(value, (name) => ({ label: name, description: null })),
+      );
+      const starts: number[] = [];
+      doc.descendants((node, pos) => {
+        if (node.isText) starts.push(pos);
+      });
+      expect(serializeSelection(doc, starts[0]!, starts[1]!)).toBe(copied);
     },
   );
 });
