@@ -743,6 +743,8 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly shouldFinalizeRun?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
   readonly loadRunInterruptReason?: () => Effect.Effect<string | undefined, never>;
+  /** The provider kept refusing to end a turn that started after Stop, so it still runs. */
+  readonly onStopRefused?: (turn: OrchestrationV2ProviderTurn) => Effect.Effect<void, Error>;
   readonly hasWorkspaceMoved?: () => Effect.Effect<boolean, never>;
   readonly loadWorktreeHandoffTool?: (
     providerTurnId: ProviderTurnId,
@@ -2184,6 +2186,17 @@ export const layer: Layer.Layer<
                   (cause) =>
                     Effect.logWarning(
                       "orchestration V2 failed to interrupt a provider turn that started after Stop",
+                      { runId: input.run.id, cause },
+                    ).pipe(
+                      // Closing the session here could end other threads' work; the user decides.
+                      Effect.andThen(input.onStopRefused?.(startedRootTurn) ?? Effect.void),
+                    ),
+                ),
+                Effect.catchCauseIf(
+                  (cause) => !Cause.hasInterruptsOnly(cause),
+                  (cause) =>
+                    Effect.logWarning(
+                      "orchestration V2 failed to report a provider turn that ignored Stop",
                       { runId: input.run.id, cause },
                     ),
                 ),

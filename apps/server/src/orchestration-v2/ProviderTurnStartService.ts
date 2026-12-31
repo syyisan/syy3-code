@@ -386,6 +386,7 @@ export interface ProviderTurnStartServiceV2Shape {
     readonly willRetry?: boolean;
     /** Asked once the workspace and session are ready; false holds the run instead of sending it. */
     readonly mayStillSend?: Effect.Effect<boolean, Error>;
+    readonly onStopRefused?: RunExecutionService.RunExecutionServiceV2StartRootRunInput["onStopRefused"];
   }) => Effect.Effect<void, ProviderTurnStartError>;
   readonly failStartingRun: (input: {
     readonly threadId: ThreadId;
@@ -3915,6 +3916,7 @@ export const layer: Layer.Layer<
         shouldFinalizeRun: runControls.shouldFinalizeRun,
         hasUnpairedRunInterruptRequest: runControls.hasUnpairedRunInterruptRequest,
         loadRunInterruptReason: runControls.loadRunInterruptReason,
+        ...(input.onStopRefused === undefined ? {} : { onStopRefused: input.onStopRefused }),
         hasWorkspaceMoved: runControls.hasWorkspaceMoved,
         loadWorktreeHandoffTool: runControls.loadWorktreeHandoffTool,
         loadDroppedInlineHandoffs: () =>
