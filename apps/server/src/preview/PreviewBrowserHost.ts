@@ -111,18 +111,24 @@ export const diagnoseLaunchFailure = Effect.fn("PreviewBrowserHost.diagnoseLaunc
   },
 );
 
+export const probeCommand = (command: string, args: ReadonlyArray<string>, sudoUser?: string) =>
+  ChildProcess.make(
+    sudoUser ? "runuser" : command,
+    sudoUser ? ["-u", sudoUser, "--", command, ...args] : args,
+    { stdin: "ignore", forceKillAfter: "2 seconds" },
+  );
+
 /** Detect missing libraries with --version; ldd can report misses that NixOS nix-ld provides. */
 export const missingLibraries = Effect.fn("PreviewBrowserHost.missingLibraries")(function* (
   executable: string,
+  sudoUser?: string,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const run = (command: string, args: ReadonlyArray<string>) =>
-    spawner
-      .string(ChildProcess.make(command, args, { stdin: "ignore" }), { includeStderr: true })
-      .pipe(
-        Effect.timeout("5 seconds"),
-        Effect.orElseSucceed(() => ""),
-      );
+    spawner.string(probeCommand(command, args, sudoUser), { includeStderr: true }).pipe(
+      Effect.timeout("5 seconds"),
+      Effect.orElseSucceed(() => ""),
+    );
   const loaderError = LOADER_ERROR.exec(yield* run(executable, ["--version"]))?.[1];
   if (loaderError === undefined) return [];
   const listed = [...(yield* run("ldd", [executable])).matchAll(MISSING_LIBRARY)].map(

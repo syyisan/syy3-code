@@ -7,7 +7,6 @@ import {
 import { APP_HOME_DIR_NAME, APP_NAME } from "@t3tools/shared/appIdentity";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Console from "effect/Console";
-import { directoryCandidateNames } from "@t3tools/shared/directoryEntries";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -112,50 +111,37 @@ const aptOffered = Effect.fn("browserSetup.aptOffered")(function* (names: Readon
 const installedBrowser = Effect.fn("browserSetup.installedBrowser")(function* (baseDir: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const root = path.join(baseDir, "tools", "chrome-headless-shell");
-  // Shared homes can retain an older release. Check the one the server launches first.
   const release = PreviewBrowser.previewBrowserRelease("linux", yield* HostProcess.Architecture);
-  if (release) {
-    const current = path.join(root, release.platform, release.version, "chrome-headless-shell");
-    if (yield* fs.exists(current).pipe(Effect.orElseSucceed(() => false)))
-      return Option.some(current);
-  }
-  for (const platform of yield* fs.readDirectoryEntries(root).pipe(
-    Effect.map(directoryCandidateNames),
-    Effect.orElseSucceed(() => []),
-  )) {
-    for (const version of yield* fs.readDirectoryEntries(path.join(root, platform)).pipe(
-      Effect.map(directoryCandidateNames),
-      Effect.orElseSucceed(() => []),
-    )) {
-      const executable = path.join(root, platform, version, "chrome-headless-shell");
-      if (yield* fs.exists(executable).pipe(Effect.orElseSucceed(() => false))) {
-        return Option.some(executable);
-      }
-    }
-  }
-  return Option.none<string>();
+  if (!release) return Option.none<string>();
+  const executable = path.join(
+    baseDir,
+    "tools",
+    "chrome-headless-shell",
+    release.platform,
+    release.version,
+    "chrome-headless-shell",
+  );
+  return (yield* fs.exists(executable).pipe(Effect.orElseSucceed(() => false)))
+    ? Option.some(executable)
+    : Option.none<string>();
 });
 
 /**
  * Chrome starts without fonts, but pages then render no text. Without
  * fontconfig there is no `fc-match` at all, which counts as no font.
  */
-const fontAvailable = Effect.gen(function* () {
+const fontAvailable = Effect.fn("browserSetup.fontAvailable")(function* (sudoUser?: string) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const font = yield* spawner
     .string(
-      ChildProcess.make("fc-match", ["--format=%{file}", "sans-serif"], {
-        stdin: "ignore",
-        stderr: "ignore",
-      }),
+      PreviewBrowserHost.probeCommand("fc-match", ["--format=%{file}", "sans-serif"], sudoUser),
     )
     .pipe(
       Effect.timeout("5 seconds"),
       Effect.orElseSucceed(() => ""),
     );
   return font.trim() !== "";
-}).pipe(Effect.withSpan("browserSetup.fontAvailable"));
+});
 
 const FONT_PACKAGES = ["fontconfig", "fonts-liberation"];
 const SANDBOX_UNVERIFIED = `Could not verify Chrome's sandbox. Try opening a browser tab as the user that runs the ${APP_NAME} server.`;
@@ -167,13 +153,7 @@ const checkSandbox = Effect.fn("browserSetup.checkSandbox")(function* (
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const args = ["--headless", "--dump-dom", "about:blank"];
-  const child = yield* spawner.spawn(
-    ChildProcess.make(
-      sudoUser ? "runuser" : executable,
-      sudoUser ? ["-u", sudoUser, "--", executable, ...args] : args,
-      { stdin: "ignore", forceKillAfter: "2 seconds" },
-    ),
-  );
+  const child = yield* spawner.spawn(PreviewBrowserHost.probeCommand(executable, args, sudoUser));
   const output = yield* child.all.pipe(Stream.decodeText(), Stream.mkString);
   if (output.includes(PreviewBrowserHost.NO_SANDBOX_SIGNATURE)) {
     return new PreviewBrowserHost.PreviewBrowserSandboxError({}).message;
@@ -214,9 +194,9 @@ const browserSetupCommand = Command.make("setup", { baseDir: baseDirFlag }).pipe
         : PreviewBrowserHost.sandboxBlocked;
       const browser = yield* installedBrowser(baseDirPath);
       const missing = Option.isSome(browser)
-        ? yield* PreviewBrowserHost.missingLibraries(browser.value)
+        ? yield* PreviewBrowserHost.missingLibraries(browser.value, sudoUser)
         : [];
-      const needsFonts = !(yield* fontAvailable);
+      const needsFonts = !(yield* fontAvailable(sudoUser));
       const hasApt = yield* fs.exists("/usr/bin/apt-get").pipe(Effect.orElseSucceed(() => false));
 
       if (!isRoot && (needsProfile || missing.length > 0 || needsFonts)) {
@@ -308,7 +288,7 @@ const browserSetupCommand = Command.make("setup", { baseDir: baseDirFlag }).pipe
           "--no-install-recommends",
           ...FONT_PACKAGES,
         ]);
-        if (!(yield* fontAvailable)) {
+        if (!(yield* fontAvailable(sudoUser))) {
           return yield* Console.log(
             "Font packages are installed, but Fontconfig still finds no system font. Check its configuration and run setup again.",
           );

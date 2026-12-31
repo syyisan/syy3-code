@@ -17,12 +17,14 @@ import { Command } from "effect/cli";
 import { ChildProcessSpawner } from "effect/process";
 
 import packageJson from "../../package.json" with { type: "json" };
+import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
 import { browserCommand, openBrowserUrl } from "./browser.ts";
 
 const USERNS_RESTRICTION = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
 const BROWSER_ROOT = "/home/me/.t3/tools/chrome-headless-shell";
-const BROWSER = `${BROWSER_ROOT}/linux64/154/chrome-headless-shell`;
+const RELEASE = PreviewBrowser.previewBrowserRelease("linux", "x64")!;
+const BROWSER = `${BROWSER_ROOT}/${RELEASE.platform}/${RELEASE.version}/chrome-headless-shell`;
 
 const notFound = (method: string, path: string) =>
   PlatformError.systemError({
@@ -41,19 +43,22 @@ const runSetup = (input: {
   readonly missingAudioLibrary?: boolean;
   readonly nonroot?: boolean;
   readonly launchError?: string;
+  readonly oldBrowserOnly?: boolean;
 }) => {
   const environment = { SUDO_USER: input.nonroot ? undefined : "me", LC_ALL: "fr_FR.UTF-8" };
   const files = new Map([
     [USERNS_RESTRICTION, input.missingAudioLibrary ? "0\n" : "1\n"],
-    [BROWSER, ""],
     ["/usr/bin/apt-get", ""],
   ]);
+  const installedVersion = input.oldBrowserOnly ? "154" : RELEASE.version;
+  const executable = `${BROWSER_ROOT}/linux64/${installedVersion}/chrome-headless-shell`;
+  files.set(executable, "");
   if (input.profile !== undefined) {
     files.set(PreviewBrowserHost.APPARMOR_PROFILE_PATH, input.profile);
   }
   const directories = new Map([
     [BROWSER_ROOT, ["linux64"]],
-    [`${BROWSER_ROOT}/linux64`, ["154"]],
+    [`${BROWSER_ROOT}/linux64`, [installedVersion]],
   ]);
   const commands: Array<string> = [];
   const fileSystem = FileSystem.makeNoop({
@@ -77,9 +82,10 @@ const runSetup = (input: {
       if (command._tag !== "StandardCommand") throw new Error("Expected a standard command");
       const { command: name, args, options } = command;
       commands.push([name, ...args].join(" "));
+      const [program, ...programArgs] = name === "runuser" ? args.slice(3) : [name, ...args];
       let output = "";
-      if (name === "fc-match") output = "/usr/share/fonts/sans.ttf";
-      if (name === BROWSER) {
+      if (program === "fc-match") output = "/usr/share/fonts/sans.ttf";
+      if (program === executable && programArgs.includes("--version")) {
         output = input.missingAudioLibrary
           ? "error while loading shared libraries: libasound.so.2: cannot open shared object file\n"
           : "Chrome 154\n";
@@ -121,6 +127,7 @@ const runSetup = (input: {
     return {
       output: (yield* TestConsole.logLines).join("\n"),
       profile: files.get(PreviewBrowserHost.APPARMOR_PROFILE_PATH),
+      browserCommands: commands.filter((command) => command.includes(executable)),
       launches: commands.filter((command) => command.includes("about:blank")),
       loads: commands.filter((command) => command.startsWith("apparmor_parser")),
       aptCacheCalls: commands.filter((command) => command.startsWith("apt-cache ")),
@@ -131,6 +138,7 @@ const runSetup = (input: {
     };
   }).pipe(
     Effect.provideService(HostProcess.Platform, "linux"),
+    Effect.provideService(HostProcess.Architecture, "x64"),
     Effect.provideService(HostProcess.UserId, input.nonroot ? 1000 : 0),
     Effect.provideService(HostProcess.Environment, environment),
     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -167,6 +175,9 @@ it.effect.each([true, false])(
       expect(result.output).toContain(PreviewBrowserHost.APPARMOR_PROFILE_PATH);
       expect(result.loads).toEqual(nonroot ? [] : [LOAD]);
       expect(result.launches).toEqual([nonroot ? PROBE : `runuser -u me -- ${PROBE}`]);
+      expect(result.browserCommands).toContain(
+        nonroot ? `${BROWSER} --version` : `runuser -u me -- ${BROWSER} --version`,
+      );
     }),
 );
 
@@ -176,6 +187,18 @@ it.effect("reports ready when the same nonroot browser starts with its sandbox",
     expect(result.output).toContain("This host is ready for syy3code's browser.");
     expect(result.launches).toEqual([PROBE]);
     expect(result.loads).toEqual([]);
+  }),
+);
+
+it.effect("does not report a retired Chrome release as ready", () =>
+  Effect.gen(function* () {
+    const result = yield* runSetup({
+      profile: PreviewBrowserHost.APPARMOR_PROFILE,
+      nonroot: true,
+      oldBrowserOnly: true,
+    });
+    expect(result.output).toContain("installs on first use");
+    expect(result.browserCommands).toEqual([]);
   }),
 );
 
