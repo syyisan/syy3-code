@@ -366,6 +366,7 @@ function sameQuietThreadShell(
     previous.connectionPhase === next.connectionPhase &&
     previous.pendingSubagentRequest === next.pendingSubagentRequest &&
     previous.remoteWorking === next.remoteWorking &&
+    (previous.movedFrom === undefined) === (next.movedFrom === undefined) &&
     sameQuietThread(previous.source, next.source)
   );
 }
@@ -451,6 +452,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     subagentRequests: ReadonlyMap<ThreadId, PendingSubagentRequest>,
     connectionPhase: EnvironmentConnectionPhase | undefined,
     remoteWork?: ReadonlySet<string>,
+    keptSources?: ReadonlySet<string>,
   ) => {
     let byEnvironment = scopedThreads.get(thread);
     if (byEnvironment === undefined) {
@@ -459,7 +461,9 @@ export function createEnvironmentThreadShellAtoms(input: {
     }
     const request = subagentRequests.get(thread.id) ?? null;
     const remote = remoteWork?.has(threadKey({ environmentId, threadId: thread.id })) === true;
-    const key = `${environmentId}:${request ?? ""}:${remote}`;
+    const sourceKept =
+      thread.movedFrom !== undefined && keptSources?.has(threadKey(thread.movedFrom)) === true;
+    const key = `${environmentId}:${request ?? ""}:${remote}:${sourceKept}`;
     let value = byEnvironment.get(key);
     if (value === undefined) {
       const shell = presentThreadShell(environmentId, thread, request);
@@ -468,7 +472,11 @@ export function createEnvironmentThreadShellAtoms(input: {
         threadRuntimeIsActive(shell.runtime) ||
         shell.runtime?.status === "idle" ||
         shell.runtime?.status === "failed";
-      value = { ...shell, remoteWorking: remote && !ownState };
+      value = {
+        ...shell,
+        ...(sourceKept ? { movedFrom: undefined } : {}),
+        remoteWorking: remote && !ownState,
+      };
       byEnvironment.set(key, value);
     }
     // A reconnect flips the phase of every environment at once. Idle rows keep their
@@ -543,6 +551,41 @@ export function createEnvironmentThreadShellAtoms(input: {
       return new Map(threads.map((thread) => [thread.id, thread] as const));
     }).pipe(Atom.withLabel(`environment-thread-index:${environmentId}`)),
   );
+
+  // Sources of moved threads that their live machine still runs, as after "Keep it here" on a move
+  // whose import had landed. Both threads are real then, so list rows drop `movedFrom`.
+  let previousKeptSources: ReadonlySet<string> = new Set();
+  const keptSourcesAtom = Atom.make((get) => {
+    const next = new Set<string>();
+    for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
+      for (const { movedFrom } of get(environmentThreadsAtom(environmentId))) {
+        if (
+          movedFrom === undefined ||
+          get(input.shellStateAtom(movedFrom.environmentId)).status !== "live"
+        ) {
+          continue;
+        }
+        const source = get(environmentThreadIndexAtom(movedFrom.environmentId)).get(
+          movedFrom.threadId,
+        );
+        if (
+          source !== undefined &&
+          source.handoff?.state !== "departing" &&
+          source.handoff?.state !== "departed"
+        ) {
+          next.add(threadKey(movedFrom));
+        }
+      }
+    }
+    if (
+      next.size === previousKeptSources.size &&
+      [...next].every((key) => previousKeptSources.has(key))
+    ) {
+      return previousKeptSources;
+    }
+    previousKeptSources = next;
+    return next;
+  }).pipe(Atom.withLabel("environment-kept-move-sources"));
 
   // Side chats by parent, built once per change for every parent's row. Without side chats
   // it stays the same empty map, so those rows do no work.
@@ -927,11 +970,14 @@ export function createEnvironmentThreadShellAtoms(input: {
   const threadShellsAtom = Atom.make((get): ReadonlyArray<EnvironmentThreadShell> => {
     const next: EnvironmentThreadShell[] = [];
     const remote = get(remoteWorkAtom);
+    const kept = get(keptSourcesAtom);
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
       const subagentRequests = get(pendingSubagentRequestsAtom(environmentId));
       const connectionPhase = get(input.connectionPhaseAtom(environmentId));
       for (const thread of get(environmentThreadsAtom(environmentId))) {
-        next.push(scopedThread(environmentId, thread, subagentRequests, connectionPhase, remote));
+        next.push(
+          scopedThread(environmentId, thread, subagentRequests, connectionPhase, remote, kept),
+        );
       }
     }
     return next;
@@ -1088,6 +1134,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     const hidden = get(hiddenThreadKeysAtom);
     const liveDestinationCopies = get(movedCopyKeysAtom);
     const remote = get(remoteWorkAtom);
+    const kept = get(keptSourcesAtom);
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
       const subagentRequests = get(pendingSubagentRequestsAtom(environmentId));
       const connectionPhase = get(input.connectionPhaseAtom(environmentId));
@@ -1101,7 +1148,9 @@ export function createEnvironmentThreadShellAtoms(input: {
         ) {
           continue;
         }
-        next.push(scopedThread(environmentId, thread, subagentRequests, connectionPhase, remote));
+        next.push(
+          scopedThread(environmentId, thread, subagentRequests, connectionPhase, remote, kept),
+        );
       }
     }
     const movedCopies = movedThreadCopyKeys(next);

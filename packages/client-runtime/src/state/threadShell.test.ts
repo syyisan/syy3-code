@@ -22,6 +22,7 @@ import { presentThreadShell } from "./models.ts";
 import { applyShellStreamEvent } from "./shellReducer.ts";
 import { canSnooze, effectiveSnoozed } from "./threadSettled.ts";
 import { isThreadWorking } from "./threadInbox.ts";
+import { filterSearchableThreads } from "./threadSearch.ts";
 import {
   childThreadInputsTitle,
   createEnvironmentThreadShellAtoms,
@@ -203,6 +204,62 @@ describe("v2 thread shell lists", () => {
       expectListed(["thread-left-behind"]);
     } finally {
       dispose();
+      registry.dispose();
+    }
+  });
+
+  it("lists a thread its live machine kept, though another machine also continues it", () => {
+    const { registry, threads, snapshotAtom, shellStateAtom } = makeHarness([
+      environmentId,
+      remoteEnvironmentId,
+    ]);
+    const source: OrchestrationV2ThreadShell = { ...v2ThreadShell, id: ThreadId.make("source") };
+    const continuation: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      id: ThreadId.make("continuation"),
+      movedFrom: { environmentId, threadId: source.id },
+    };
+    const move = {
+      handoffId: "handoff-1",
+      environmentId: remoteEnvironmentId,
+      label: "There",
+    };
+    const show = (
+      status: EnvironmentShellState["status"],
+      handoff?: OrchestrationV2ThreadShell["handoff"],
+    ) => {
+      registry.set(snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        threads: [handoff === undefined ? source : { ...source, handoff }],
+      });
+      registry.set(shellStateAtom(environmentId), { status, removedAt: new Map() });
+      return {
+        navigation: registry.get(threads.navigationThreadShellsAtom).map(({ id }) => id),
+        search: filterSearchableThreads(registry.get(threads.quietThreadShellsAtom)).map(
+          ({ id }) => id,
+        ),
+      };
+    };
+    const both = { navigation: ["source", "continuation"], search: ["source", "continuation"] };
+    const moved = { navigation: ["continuation"], search: ["continuation"] };
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [continuation],
+    });
+    const dispose = registry.mount(threads.navigationThreadShellsAtom);
+    const disposeQuiet = registry.mount(threads.quietThreadShellsAtom);
+    try {
+      expect(show("cached")).toEqual(moved);
+      expect(show("live", { ...move, state: "departing", confirmingImport: true })).toEqual(moved);
+      // The user gave up on the move ("Keep it here") after its import had landed there.
+      expect(show("live")).toEqual(both);
+      expect(show("live", { ...move, state: "failed", lastError: "Lost" })).toEqual(both);
+      expect(show("live", { ...move, state: "departed", threadId: continuation.id })).toEqual(
+        moved,
+      );
+    } finally {
+      dispose();
+      disposeQuiet();
       registry.dispose();
     }
   });

@@ -20,7 +20,7 @@
 
 - `66680`: 添付も一緒に移すフォークの処理を、同じ「画面に見える会話」から作るようにした。`getEarlierConversationAttachments` は使わなくなったので除いた。
 - `67230`: 取り込みを接続から切り離す所と、サブモジュールごとに時間を数える所を入れた。フォークは断った移動を受付の記録に残すので、失敗をメモリーに覚える上流の仕組みは入れていない。移動元の送り直しもフォークの実装のまま。
-- `67617`: `threadList.ts` と `orchestrationV2ShellWire.ts` はフォークにない。`movedThreadCopyKeys` と `filterWithoutMovedCopies` で同じ絞り込みをする。フォークしたスレッドに `handoff` と `movedFrom` は引き継がない。
+- `67617`: `threadList.ts` と `orchestrationV2ShellWire.ts` はフォークにない。`movedThreadCopyKeys` と `filterWithoutMovedCopies` で同じ絞り込みをする。フォークしたスレッドに `handoff` と `movedFrom` は引き継がない。移動を「ここに残す」で取り消した後に移動先にも届いていた時は、移動元がつながっている間、両方を一覧に出す（上流は移動元を隠す）。
 - `67681`: 画像、ファイル、返信の文脈は前から移していたので、残りの種類を足した。送り先が古い時にモデルへ伝える文 `CONTEXT_LEFT_NOTICE` は、モデルが読むので入れていない。`messageContext` は、新しい上流から受け取れるように引数だけを足し、フォークからは送らない。移した後の最初のターンでモデルに中身を渡すのは上流 `66224` で、フォークにはまだない。今は画面での表示だけに効く。
 - `69373`: 文字を途中で切らない `sliceCodeUnits` と `trimToCodeUnits` だけを `69177` から写した。
 - `69665`: 作ったものだけを片付け、残った場所を返すフォークの `undo` は保った。
