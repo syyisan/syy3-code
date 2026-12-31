@@ -210,40 +210,44 @@ it.layer(NetService.layer)("NetService", (it) => {
       );
     }
 
-    it.effect("findAvailablePort search skips a port a LAN listener holds on Windows", (ctx) => {
-      if (HostProcess.Platform.defaultValue() !== "win32" || ownIpv4 === undefined) {
-        ctx.skip("needs Windows and a non-internal IPv4 interface");
-      }
-      return Effect.acquireUseRelease(
-        openServer(ownIpv4),
-        (server) =>
-          Effect.gen(function* () {
-            const net = yield* NetService.NetService;
-            const held = getPort(server);
-            const listen = NodeNet.Server.prototype.listen;
-            let offered = false;
-            // The OS picks search candidates at random, so offer the held port first.
-            const spy = vi.spyOn(NodeNet.Server.prototype, "listen").mockImplementation(function (
-              this: NodeNet.Server,
-              ...args
-            ) {
-              if (!offered && (args[0] as unknown) === 0) {
-                offered = true;
-                return listen.apply(this, [held, ...args.slice(1)] as typeof args);
+    it.effect(
+      "findAvailablePort search skips a port a LAN listener holds on Windows and macOS",
+      (ctx) => {
+        const platform = HostProcess.Platform.defaultValue();
+        if ((platform !== "win32" && platform !== "darwin") || ownIpv4 === undefined) {
+          ctx.skip("needs Windows or macOS and a non-internal IPv4 interface");
+        }
+        return Effect.acquireUseRelease(
+          openServer(ownIpv4),
+          (server) =>
+            Effect.gen(function* () {
+              const net = yield* NetService.NetService;
+              const held = getPort(server);
+              const listen = NodeNet.Server.prototype.listen;
+              let offered = false;
+              // The OS picks search candidates at random, so offer the held port first.
+              const spy = vi.spyOn(NodeNet.Server.prototype, "listen").mockImplementation(function (
+                this: NodeNet.Server,
+                ...args
+              ) {
+                if (!offered && (args[0] as unknown) === 0) {
+                  offered = true;
+                  return listen.apply(this, [held, ...args.slice(1)] as typeof args);
+                }
+                return listen.apply(this, args);
+              });
+              try {
+                const selected = yield* net.findAvailablePort(0, "0.0.0.0");
+                assert.equal(offered, true);
+                assert.notEqual(selected, held);
+              } finally {
+                spy.mockRestore();
               }
-              return listen.apply(this, args);
-            });
-            try {
-              const selected = yield* net.findAvailablePort(0, "0.0.0.0");
-              assert.equal(offered, true);
-              assert.notEqual(selected, held);
-            } finally {
-              spy.mockRestore();
-            }
-          }),
-        closeServer,
-      );
-    });
+            }),
+          closeServer,
+        );
+      },
+    );
 
     it.effect.skipIf(ownIpv4 === undefined)(
       "findAvailablePort keeps a port that only loopback uses for a specific bind address",

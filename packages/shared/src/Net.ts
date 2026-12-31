@@ -200,19 +200,27 @@ export const make = () => {
     port: number,
     host: string,
   ): Effect.fn.Return<boolean> {
-    if ((yield* HostProcess.Platform) !== "win32") return true;
+    const platform = yield* HostProcess.Platform;
+    if (platform !== "win32" && platform !== "darwin") return true;
 
-    // Windows can bind a wildcard port even when a specific interface owns it.
-    const addresses = Object.values(NodeOS.networkInterfaces())
-      .flatMap((entries) => entries ?? [])
+    // Windows and macOS can bind a wildcard port even when a specific interface owns it.
+    const addresses = Object.entries(NodeOS.networkInterfaces())
+      .flatMap(([name, entries]) => (entries ?? []).map((entry) => ({ ...entry, name })))
       .filter((entry) => !entry.internal && (host !== "0.0.0.0" || entry.family === "IPv4"))
       .map((entry) =>
         entry.family === "IPv6" && entry.scopeid
-          ? `${entry.address}%${entry.scopeid}`
+          ? `${entry.address}%${platform === "win32" ? entry.scopeid : entry.name}`
           : entry.address,
       );
     for (const address of addresses) {
-      if (!(yield* canListenOnHost(port, address))) return false;
+      const available =
+        platform === "win32"
+          ? canListenOnHost(port, address)
+          : // A Mac lists VPN and link-local addresses it may refuse to bind for other reasons.
+            probeListenOnHost(port, address).pipe(
+              Effect.catchTags({ NetListenError: () => Effect.succeed(true) }),
+            );
+      if (!(yield* available)) return false;
     }
     return true;
   });
