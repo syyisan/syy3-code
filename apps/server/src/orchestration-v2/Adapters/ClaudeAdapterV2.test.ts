@@ -85,6 +85,10 @@ import * as TestClock from "effect/testing/TestClock";
 import { Tool } from "effect/ai";
 import { formatClaudeResumeCompactionQuestion } from "@t3tools/shared/claudeCompaction";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  expandAssistantCitationsForProvider,
+  serializeAssistantCitation,
+} from "@t3tools/shared/assistantCitations";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
@@ -7534,6 +7538,30 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       yield* steer("plain-steer", "also check $HOME/cache and $unknown-skill");
       assert.equal(harness.offeredMessages[1]?.priority, "next");
 
+      const cite = (comment: string) =>
+        expandAssistantCitationsForProvider(
+          serializeAssistantCitation({
+            version: 1,
+            environmentId: EnvironmentId.make("environment-1"),
+            threadId: ThreadId.make("thread-1"),
+            messageId: MessageId.make("message-1"),
+            text: "My attempt to invoke $full-send was blocked.",
+            start: 0,
+            end: 44,
+            prefix: "Use $full-send now. ",
+            suffix: " Then $full-send again.",
+            comment,
+          }),
+        );
+      const invoking = cite("then run $full-send on it");
+      assert.isTrue(yield* needsOwnTurn(invoking));
+      const declinedComment = yield* steer("comment-steer", invoking).pipe(Effect.flip);
+      assert.equal(declinedComment._tag, "ProviderAdapterSteerDeclinedError");
+      const quoting = cite("Why was it blocked?");
+      assert.isFalse(yield* needsOwnTurn(quoting));
+      yield* steer("quote-steer", quoting);
+      assert.lengthOf(harness.offeredMessages, 3);
+
       // A turn that only reports finished background work declines the same steers.
       yield* harness.offerAndWait(wakeTaskStarted);
       yield* harness.offerAndWait(turnOneResult);
@@ -9827,6 +9855,96 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           : [],
       );
       assert.deepEqual(signIns, ["logs"]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  // Claude's user and managed servers load in every project; both init and status say so.
+  it.effect("lists a failed MCP server every project loads once, not under one project", () =>
+    Effect.gen(function* () {
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const project = ProjectId.make("project-misc");
+      let status: "failed" | "connected" = "failed";
+      const servers = () => [
+        { name: "user-docs", status, source: "user" },
+        { name: "corp-managed", status, source: "managed" },
+        { name: "repo-tool", status, source: "project" },
+        { name: "legacy-tool", status },
+        { name: "plugin-tool", status, source: "plugin" },
+      ];
+      const harness = yield* makeWakeHarnessWithOptions({
+        mcp: {
+          // Only the init reports the recovery below.
+          mcpServerStatus: Effect.sync(() => (status === "failed" ? servers() : [])),
+          readMcpResource: () => Effect.die("unexpected MCP resource read"),
+          callMcpTool: () => Effect.die("unexpected MCP tool call"),
+        },
+      });
+      yield* sessions.set({
+        environmentId: EnvironmentId.make("environment-claude-shared-mcp"),
+        threadId: harness.threadId,
+        providerSessionId: "provider-session-claude-shared-mcp",
+        providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer secret-claude-token",
+        browserToolsAvailable: true,
+        mcpProject: { id: project, servers: new Set() },
+      });
+      const runTurn = Effect.fnUntraced(function* (ordinal: number) {
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`shared-mcp-${ordinal}`),
+            providerTurnOrdinal: ordinal,
+            nativeThreadHasTurns: ordinal > 1,
+            text: "Read the docs",
+            attachments: [],
+          }),
+        );
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "init",
+            uuid: `shared-mcp-init-${ordinal}`,
+            session_id: WAKE_NATIVE_SESSION,
+            mcp_servers: servers(),
+          }),
+        );
+        yield* Queue.offer(
+          harness.sdkMessages,
+          makeResultFrame({ uuid: `shared-mcp-result-${ordinal}`, result: "Done" }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+      });
+      const rows = sessions.startupFailures.pipe(
+        Effect.map((failures) => failures.map(({ name, projectId }) => [name, projectId])),
+      );
+      yield* runTurn(1);
+      const expected = [
+        ["user-docs", null],
+        ["corp-managed", null],
+        ["repo-tool", project],
+        ["legacy-tool", project],
+        ["plugin-tool", project],
+      ];
+      assert.deepEqual(yield* rows, expected);
+      // Reading the same thread's tools again keeps what it reported.
+      yield* sessions.set((yield* sessions.read(harness.threadId))!);
+      assert.deepEqual(yield* rows, expected);
+      status = "connected";
+      yield* runTurn(2);
+      assert.deepEqual(yield* rows, []);
     }).pipe(
       Effect.scoped,
       Effect.provide(

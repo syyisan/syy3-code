@@ -154,6 +154,9 @@ it.layer(layerTest)("CodexDriver", (it) => {
       const instanceId = ProviderInstanceId.make("restored-managed-account");
       const credentials = new Map<string, Uint8Array>();
       const catalogTokens: Array<string | undefined> = [];
+      const catalogReads = yield* Queue.unbounded<void>();
+      const sharedHomeEvents = yield* Queue.unbounded<FileSystem.WatchEvent>();
+      const fs = yield* FileSystem.FileSystem;
       const probeEntered = yield* Deferred.make<void>();
       const resumeProbe = yield* Deferred.make<void>();
       const secrets = ServerSecretStore.ServerSecretStore.of({
@@ -236,6 +239,13 @@ it.layer(layerTest)("CodexDriver", (it) => {
           environment: [{ name: "OPENAI_API_KEY", value: "ambient-key", sensitive: true }],
           config: { ...CodexDriver.defaultConfig(), setupMode: "managed", homePath: sharedHome },
         }).pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            watch: (directory, options) =>
+              directory === sharedHome
+                ? Stream.fromQueue(sharedHomeEvents)
+                : fs.watch(directory, options),
+          }),
           Effect.provideService(
             CodexAdapterV2.CodexAppServerClientFactory,
             CodexAdapterV2.CodexAppServerClientFactory.of({
@@ -301,6 +311,10 @@ it.layer(layerTest)("CodexDriver", (it) => {
           return;
         }
         expect(catalogTokens).toEqual(["Bearer dummy-owned-access"]);
+        yield* Queue.take(catalogReads);
+        yield* fromTimer(Queue.offer(sharedHomeEvents, { _tag: "Update", path: "config.toml" }));
+        yield* TestClock.adjust("251 millis");
+        yield* Queue.take(catalogReads);
         expect(restored.auth.email).toBe("account@example.test");
         expect(restored.runtimePaths?.homePath).toBe(sharedHome);
         expect(restored.runtimePaths?.shadowHomePath).toContain(
@@ -357,7 +371,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
         Effect.provideService(
           HttpClient.HttpClient,
           HttpClient.make((request) =>
-            Effect.sync(() => {
+            Effect.gen(function* () {
               expect([
                 "https://auth.openai.com/.well-known/openid-configuration",
                 "https://auth.openai.com/revoke",
@@ -365,6 +379,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
               ]).toContain(request.url);
               if (request.url.endsWith("/models")) {
                 catalogTokens.push(request.headers.authorization);
+                yield* Queue.offer(catalogReads, undefined);
                 return HttpClientResponse.fromWeb(request, Response.json({ models: [] }));
               }
               return HttpClientResponse.fromWeb(
@@ -1183,6 +1198,10 @@ it.layer(layerTest)("CodexDriver", (it) => {
             startImmediately: true,
           });
         const first = yield* retention();
+        yield* fromTimer(Queue.offer(homeEvents, { _tag: "Update", path: "config.toml" }));
+        yield* TestClock.adjust("251 millis");
+        yield* Queue.take(probes);
+        expect(first.pollUnsafe()).toBeUndefined();
         expect(yield* changeLogin("account-a", "renewed")).toBe(true);
         expect(first.pollUnsafe()).toBeUndefined();
         expect(yield* changeLogin("account-b", "second")).toBe(false);

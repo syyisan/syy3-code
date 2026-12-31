@@ -222,6 +222,7 @@ import * as ProviderInstallationGate from "../../provider/ProviderInstallationGa
 import {
   hasClaudeSkillMention,
   planClaudeSkillDispatch,
+  steerInvokesClaudeSkill,
   type ClaudeSkillTarget,
 } from "../../provider/Drivers/ClaudeSkillDispatch.ts";
 import {
@@ -7642,9 +7643,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     // so a steer naming one would sit unread until the running turn ends.
     needsOwnTurn: Effect.fn("ClaudeAdapterV2.needsOwnTurn")(function ({ text, providerThreadId }) {
       const skills = runningTurnSkills.get(providerThreadId)?.skills;
-      return Effect.succeed(
-        skills !== undefined && planClaudeSkillDispatch(text, skills) !== undefined,
-      );
+      return Effect.succeed(skills !== undefined && steerInvokesClaudeSkill(text, skills));
     }),
     openSession: Effect.fn("ClaudeAdapterV2.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
@@ -11176,6 +11175,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           return liveQuery;
         });
 
+        // `scope` says the same but is missing from init, so a failure read from it on a CLI
+        // without `source` would never be cleared by the next healthy init.
+        const isEveryProjectMcpSource = (source: string | undefined) =>
+          source === "user" || source === "managed" || source === "enterprise";
+
         /** Claude reports a server that needs a sign-in only in its status, which settles after start. */
         const announceMcpSignIns = Effect.fn("ClaudeAdapterV2.announceMcpSignIns")(function* (
           liveQuery: ClaudeLiveQueryContext,
@@ -11221,12 +11225,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             // Every claude.ai connector the user never connected reports this too.
             if (status.scope === "claudeai" || status.name === CLAUDE_T3_MCP_SERVER) continue;
             const { threadId } = context.input;
+            const everyProject = isEveryProjectMcpSource(status.source);
             if (status.status === "connected") {
               yield* mcpSessions.reportStartup(
                 threadId,
                 adapterOptions.instanceId,
                 status.name,
                 null,
+                { everyProject },
               );
             }
             if (status.status !== "needs-auth" && status.status !== "failed") continue;
@@ -11245,7 +11251,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   : {}),
                 ...(detail === undefined ? {} : { detail }),
               },
-              yield* currentSettings,
+              { settings: yield* currentSettings, everyProject },
             );
             if (needsSignIn) {
               if (announcedMcpSignIns.has(key)) continue;
@@ -11319,7 +11325,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 adapterOptions.instanceId,
                 server,
                 { canDisable: true, reason: "left-out" },
-                yield* currentSettings,
+                { settings: yield* currentSettings },
               );
               if (failure !== undefined) listed.push(mcpFailureKey(failure));
             }
@@ -17349,6 +17355,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                           adapterOptions.instanceId,
                           server.name,
                           null,
+                          { everyProject: isEveryProjectMcpSource(server.source) },
                         );
                       }
                     }
@@ -18328,7 +18335,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             // A skill expands only from a `/name` block, which Claude Code holds for a turn of its own,
             // so a steer naming one would sit unread until this turn ends. Declining runs it next.
             const skills = yield* userInvocableSkills(currentTurn.input.runtimePolicy);
-            if (planClaudeSkillDispatch(turnInput.message.text, skills) !== undefined) {
+            if (steerInvokesClaudeSkill(turnInput.message.text, skills)) {
               return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
                 driver: CLAUDE_PROVIDER,
                 providerThreadId: turnInput.providerThread.id,
