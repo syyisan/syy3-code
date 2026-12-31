@@ -53,9 +53,12 @@ export const DEBIAN_PACKAGES: ReadonlyArray<ReadonlyArray<string>> = [
 
 export class PreviewBrowserSandboxError extends Schema.TaggedError<PreviewBrowserSandboxError>()(
   "PreviewBrowserSandboxError",
-  { setupCommand: Schema.String },
+  { setupCommand: Schema.optionalKey(Schema.String) },
 ) {
   override get message(): string {
+    if (this.setupCommand === undefined) {
+      return `Chrome's sandbox cannot start. Check the host's user namespace policy. In Incus or LXC, check the container's host too. If AppArmor restricts user namespaces, ask the administrator to install T3's profile on that host, then run apparmor_parser -r ${APPARMOR_PROFILE_PATH}.`;
+    }
     return `This host blocks the sandbox T3's browser runs in (AppArmor on Ubuntu 23.10+). Run \`${this.setupCommand}\` on the host once to allow it, then try again.`;
   }
 }
@@ -97,9 +100,8 @@ export const diagnoseLaunchFailure = Effect.fn("PreviewBrowserHost.diagnoseLaunc
     if (input.output.includes(ROOT_SANDBOX_SIGNATURE)) return new PreviewBrowserRootError();
     if (input.output.includes(NO_SANDBOX_SIGNATURE)) {
       // Playwright reports Chrome's refusal to sandbox as root as a sandbox failure too.
-      return (yield* HostProcess.UserId) === 0
-        ? new PreviewBrowserRootError()
-        : new PreviewBrowserSandboxError({ setupCommand });
+      if ((yield* HostProcess.UserId) === 0) return new PreviewBrowserRootError();
+      return new PreviewBrowserSandboxError((yield* sandboxBlocked) ? { setupCommand } : {});
     }
     if ((yield* HostProcess.Platform) !== "linux") return undefined;
     const libraries = yield* missingLibraries(input.executable);
@@ -109,18 +111,24 @@ export const diagnoseLaunchFailure = Effect.fn("PreviewBrowserHost.diagnoseLaunc
   },
 );
 
+export const probeCommand = (command: string, args: ReadonlyArray<string>, sudoUser?: string) =>
+  ChildProcess.make(
+    sudoUser ? "runuser" : command,
+    sudoUser ? ["-u", sudoUser, "--", command, ...args] : args,
+    { stdin: "ignore", forceKillAfter: "2 seconds" },
+  );
+
 /** Detect missing libraries with --version; ldd can report misses that NixOS nix-ld provides. */
 export const missingLibraries = Effect.fn("PreviewBrowserHost.missingLibraries")(function* (
   executable: string,
+  sudoUser?: string,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const run = (command: string, args: ReadonlyArray<string>) =>
-    spawner
-      .string(ChildProcess.make(command, args, { stdin: "ignore" }), { includeStderr: true })
-      .pipe(
-        Effect.timeout("5 seconds"),
-        Effect.orElseSucceed(() => ""),
-      );
+    spawner.string(probeCommand(command, args, sudoUser), { includeStderr: true }).pipe(
+      Effect.timeout("5 seconds"),
+      Effect.orElseSucceed(() => ""),
+    );
   const loaderError = LOADER_ERROR.exec(yield* run(executable, ["--version"]))?.[1];
   if (loaderError === undefined) return [];
   const listed = [...(yield* run("ldd", [executable])).matchAll(MISSING_LIBRARY)].map(

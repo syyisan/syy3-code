@@ -75,12 +75,18 @@ const PROVIDER_FAILURE_CATEGORIES: Partial<
 // macOS privacy protection (TCC) refuses a CLI the project folder with EPERM.
 const PERMISSION_DENIED_OUTPUT = /\bEPERM\b|Operation not permitted/u;
 
+const STORAGE_FULL_CODES: ReadonlySet<unknown> = new Set(["ENOSPC", "EDQUOT"]);
+const STORAGE_FULL_OUTPUT =
+  /\bENOSPC\b|\bEDQUOT\b|no space left on device|disk quota exceeded|not enough space on the disk|database or disk is full/iu;
+const STORAGE_FULL_GUIDANCE = `The disk on the machine running ${APP_NAME} is full. Free some space there, then retry the turn.`;
+
 /**
  * What to do after a provider CLI exits on its own. Only recognises the
  * output; the output itself stays out of the message. `reason` is what the CLI
  * said through its protocol, if anything.
  */
 export function providerProcessExitGuidance(output: unknown, reason?: string): string {
+  if (typeof output === "string" && STORAGE_FULL_OUTPUT.test(output)) return STORAGE_FULL_GUIDANCE;
   return typeof output === "string" && PERMISSION_DENIED_OUTPUT.test(output)
     ? `It was denied access to a file or folder (EPERM). On macOS, allow ${APP_NAME} under System Settings > Privacy & Security > Files and Folders, or move the project out of Desktop, Documents, or Downloads, then retry the turn.`
     : (reason ?? "Check the server logs for the provider's output, then retry the turn.");
@@ -133,6 +139,15 @@ function curatedCauseMessages(cause: unknown): {
         continue;
       }
       if (typeof cause !== "object") break;
+      if (STORAGE_FULL_CODES.has((cause as Record<string, unknown>).code)) {
+        return {
+          known:
+            category === undefined
+              ? STORAGE_FULL_GUIDANCE
+              : `${category.summary}. ${STORAGE_FULL_GUIDANCE}`,
+          category: categoryMessage(),
+        };
+      }
       const tag = (cause as Record<string, unknown>)._tag;
       switch (tag) {
         case "ContextHandoffBudgetError":

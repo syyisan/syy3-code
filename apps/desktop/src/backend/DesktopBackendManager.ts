@@ -288,6 +288,7 @@ export interface BackendInstanceSpec {
   /** Receives the refused run's WSL fields: a WSL backend's home is the distro's, not the desktop's. */
   readonly onStateDirOwned?: (
     run: Pick<DesktopBackendStartConfig, "runningDistro" | "wslT3Home">,
+    stillCurrent: Effect.Effect<boolean>,
   ) => Effect.Effect<void>;
   /** Reports refusals immediately, as well as repeated crashes and readiness timeouts. */
   readonly onStartupFailure?: (failure: BackendStartupFailure) => Effect.Effect<void>;
@@ -1035,7 +1036,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
           ) {
             const stateDirOwned = exitCode === SERVER_EXIT_CODE_STATE_DIR_OWNED;
             const incompatibleDatabase = exitCode === SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE;
-            yield* mutex.withPermits(1)(
+            const refusedOwnedHome = yield* mutex.withPermits(1)(
               Effect.gen(function* () {
                 const { isCurrentRun, nextState, pid, exitObserved, stopRequested, wasReady } =
                   yield* SubscriptionRef.modify(
@@ -1111,28 +1112,33 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                       ...latest,
                       desiredRunning: false,
                     }));
-                    if (stateDirOwned) {
-                      yield* (spec.onStateDirOwned?.(config.value) ?? Effect.void).pipe(
-                        Effect.ignore,
-                      );
-                    } else {
-                      yield* logInstanceError("backend refused incompatible database", { reason });
-                      yield* reportStartupFailure(
-                        m(
-                          msg(
-                            "This version of {appName} does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
-                            { appName: APP_NAME },
-                          ),
+                    if (stateDirOwned) return true;
+                    yield* logInstanceError("backend refused incompatible database", { reason });
+                    yield* reportStartupFailure(
+                      m(
+                        msg(
+                          "This version of {appName} does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
+                          { appName: APP_NAME },
                         ),
-                        "incompatible-database",
-                      );
-                    }
-                    return;
+                      ),
+                      "incompatible-database",
+                    );
+                    return false;
                   }
                   yield* scheduleRestart(reason, exitCode);
                 }
+                return false;
               }),
             );
+            // Outside the lock: this waits for the user's answer, and quitting needs the lock to stop.
+            if (refusedOwnedHome) {
+              const stillCurrent = SubscriptionRef.get(state).pipe(
+                Effect.map((latest) => latest.nextRunId === runId + 1 && !latest.desiredRunning),
+              );
+              yield* (spec.onStateDirOwned?.(config.value, stillCurrent) ?? Effect.void).pipe(
+                Effect.ignore,
+              );
+            }
           });
 
           const program = runBackendProcess({

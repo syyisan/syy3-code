@@ -39,6 +39,7 @@ import { ServerSettingsService } from "../../serverSettings.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as LaunchedChild from "../../process/launchedChild.ts";
 import * as ProcessLauncher from "../../process/ProcessLauncher.ts";
+import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import {
   ClaudeAgentSdkQueryRunner,
   type ClaudeAgentSdkQueryOpenInput,
@@ -1886,6 +1887,37 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       assert.include(missingConversation, "could not find this conversation");
       assert.notInclude(missingConversation, "sk-private-123");
     }).pipe(Effect.provide(realQueryRunner)),
+  );
+
+  // The record's write is what fails first on a full disk, and the CLI never runs without one.
+  it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "says the disk is full when the CLI could not be recorded",
+    () =>
+      Effect.gen(function* () {
+        const cli = fakeClaudeCli("exec sleep 600");
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => NodeFS.rmSync(NodePath.dirname(cli), { recursive: true, force: true })),
+        );
+        const session = yield* openFakeCli(cli);
+        const exit = yield* Stream.runDrain(session.messages).pipe(Effect.exit);
+        assert.isTrue(Exit.isFailure(exit));
+        if (Exit.isFailure(exit)) {
+          assert.match(
+            makeProviderFailure({ cause: exit.cause, class: "transport_error" }).message,
+            /stopped Claude Code before it started\. The disk on the machine running .+ is full\./u,
+          );
+        }
+      }).pipe(
+        Effect.provide(realQueryRunner),
+        Effect.provideService(ProviderProcesses.ProviderProcesses, {
+          hasOtherLiveOwner: false,
+          register: () => {
+            // Linux answers every write here with a real ENOSPC.
+            NodeFS.writeFileSync("/dev/full", "record");
+            return () => {};
+          },
+        }),
+      ),
   );
 
   // What Claude Code writes when the session store behind --resume is gone.

@@ -17227,9 +17227,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         })
         .pipe(mapDispatchError(command));
       // A provider that stopped late already wrote the result; it needs no Force stop, unless the
-      // turn ended and left work running that Stop could not end.
+      // turn ended and left work running that Stop could not end. A Stop before the turn started
+      // wrote the result itself, so that turn can still be running.
       if (
         turnItems.some((item) => item.type === "run_interrupt_result") &&
+        providerTurn?.status !== "running" &&
         !(providerThread !== undefined && (yield* reportsBackgroundWork(providerThread, false)))
       )
         return;

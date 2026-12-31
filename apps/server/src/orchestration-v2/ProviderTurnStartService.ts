@@ -110,6 +110,7 @@ import { nativeSessionLoadFailed, outcomeUnknown, refusedBeforePrompt } from "./
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
+import { userFacingDatabaseErrorMessage } from "./UserFacingErrors.ts";
 import {
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
@@ -371,6 +372,7 @@ const startFailureMessage = (error: Error): string => {
   const nestedCause = "cause" in error ? error.cause : undefined;
   return (
     knownProviderFailureMessage(error) ??
+    userFacingDatabaseErrorMessage(error) ??
     (nestedCause instanceof Error
       ? nestedCause.message
       : typeof nestedCause === "string"
@@ -386,6 +388,7 @@ export interface ProviderTurnStartServiceV2Shape {
     readonly willRetry?: boolean;
     /** Asked once the workspace and session are ready; false holds the run instead of sending it. */
     readonly mayStillSend?: Effect.Effect<boolean, Error>;
+    readonly onStopRefused?: RunExecutionService.RunExecutionServiceV2StartRootRunInput["onStopRefused"];
   }) => Effect.Effect<void, ProviderTurnStartError>;
   readonly failStartingRun: (input: {
     readonly threadId: ThreadId;
@@ -3915,6 +3918,7 @@ export const layer: Layer.Layer<
         shouldFinalizeRun: runControls.shouldFinalizeRun,
         hasUnpairedRunInterruptRequest: runControls.hasUnpairedRunInterruptRequest,
         loadRunInterruptReason: runControls.loadRunInterruptReason,
+        ...(input.onStopRefused === undefined ? {} : { onStopRefused: input.onStopRefused }),
         hasWorkspaceMoved: runControls.hasWorkspaceMoved,
         loadWorktreeHandoffTool: runControls.loadWorktreeHandoffTool,
         loadDroppedInlineHandoffs: () =>

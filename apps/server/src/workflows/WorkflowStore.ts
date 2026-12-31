@@ -529,7 +529,7 @@ export class WorkflowStore extends Context.Service<
       nextAt: string,
     ) => Effect.Effect<void>;
     /** Forgets every trigger but these, so one that comes back starts over. */
-    readonly triggersKeep: (triggerIds: ReadonlyArray<string>) => Effect.Effect<void>;
+    readonly triggersKeep: (triggerIds: ReadonlySet<string>) => Effect.Effect<void>;
     /** The hook's token: the one kept for it, or `fresh` from now on. */
     readonly hookToken: (hookId: string, fresh: string) => Effect.Effect<string>;
     readonly steps: (runId: string) => Effect.Effect<ReadonlyArray<StepRow>>;
@@ -1983,11 +1983,10 @@ export const make = Effect.gen(function* () {
       `.pipe(Effect.orDie);
     }),
     triggersKeep: Effect.fn("WorkflowStore.triggersKeep")(function* (triggerIds) {
-      const kept = yield* sql<{ trigger_id: string }>`SELECT trigger_id FROM workflow_triggers`;
-      for (const { trigger_id } of kept) {
-        if (triggerIds.includes(trigger_id)) continue;
-        yield* sql`DELETE FROM workflow_triggers WHERE trigger_id = ${trigger_id}`;
-      }
+      yield* sql`
+        DELETE FROM workflow_triggers
+        WHERE trigger_id NOT IN (SELECT value FROM json_each(${jsonText([...triggerIds])}))
+      `;
     }, Effect.orDie),
     hookToken: Effect.fn("WorkflowStore.hookToken")(function* (hookId, fresh) {
       yield* sql`

@@ -138,6 +138,31 @@ export class ElectronWindow extends Context.Service<
   }
 >()("@t3tools/desktop/electron/ElectronWindow") {}
 
+const WAYLAND_ACTIVATION_TIMEOUT = "500 millis";
+
+/**
+ * Wayland compositors may refuse to raise or unminimize a window for an app without a valid activation
+ * token, which most launchers do not hand to a second launch. Electron then reports the window as
+ * restored, and is never told about a minimize the compositor made itself, so only the missing focus
+ * shows the refusal. A window mapped anew comes to the front without a token.
+ */
+const remapUnlessActivated = Effect.fn("ElectronWindow.remapUnlessActivated")(function* (
+  window: Electron.BrowserWindow,
+) {
+  if (window.isDestroyed() || window.isFocused()) return;
+  yield* Effect.callback<void>((resume) => {
+    const onFocus = () => resume(Effect.void);
+    window.once("focus", onFocus);
+    return Effect.sync(() => window.removeListener("focus", onFocus));
+  }).pipe(Effect.timeoutOption(WAYLAND_ACTIVATION_TIMEOUT));
+  if (window.isDestroyed() || window.isFocused() || !window.isVisible()) return;
+  const fullScreen = window.isFullScreen();
+  window.hide();
+  window.show();
+  if (fullScreen) window.setFullScreen(true);
+  window.focus();
+});
+
 /** @public */
 export const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
@@ -298,8 +323,15 @@ export const make = Effect.gen(function* () {
           .catch(() => false);
       });
     }),
-    reveal: Effect.fn("ElectronWindow.reveal")(function (window) {
-      return Effect.tryPromise({
+    reveal: Effect.fn("ElectronWindow.reveal")(function* (window) {
+      // Chromium sets this switch to the platform it picked, if none was given.
+      const activationMayBeRefused =
+        platform === "linux" &&
+        !window.isDestroyed() &&
+        // A minimized window reads as not visible.
+        (window.isVisible() || window.isMinimized()) &&
+        Electron.app.commandLine.getSwitchValue("ozone-platform") === "wayland";
+      yield* Effect.tryPromise({
         try: async () => {
           if (window.isDestroyed()) {
             return;
@@ -361,6 +393,7 @@ export const make = Effect.gen(function* () {
             cause,
           }),
       }).pipe(Effect.orDie);
+      if (activationMayBeRefused) yield* remapUnlessActivated(window);
     }),
     sendAll:
       /* Window broadcasts run for streamed updates; avoid a span per broadcast. */

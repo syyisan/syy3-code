@@ -27,6 +27,51 @@ function refuseMountPoints(fs: typeof NodeFS, target: string) {
   }
 }
 
+// Every Btrfs subvolume, such as a snapshot, has its own device number without being a mount.
+// `refuseMountPoints` tells the two apart, but only on Linux.
+const isSubvolumeOrMount = (folder: NodeFS.Stats, parentDev: number) =>
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- This standalone worker runs before any Effect services are loaded.
+  process.platform === "linux" && folder.dev !== parentDev;
+
+const holdsFiles = (fs: typeof NodeFS, folder: string): boolean =>
+  fs
+    .readdirSync(folder, { withFileTypes: true })
+    .some((entry) => !entry.isDirectory() || holdsFiles(fs, NodePath.join(folder, entry.name)));
+
+// A mount can arrive after staging. Pin each opened directory before checking its mount ID:
+// Btrfs subvolumes share that ID with their parent, while bind mounts get a different one.
+function deleteAsideOnSameMount(fs: typeof NodeFS, target: string) {
+  const openDirectory = (path: string) =>
+    fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+  const mountId = (fd: number) => {
+    const info = fs.readFileSync(`/proc/self/fdinfo/${fd}`, "utf8");
+    const id = /^mnt_id:\s*(\d+)$/m.exec(info)?.[1];
+    if (id === undefined) throw new Error(`could not identify the mount for '${target}'`);
+    return id;
+  };
+  const remove = (entry: string, path: string, expectedMount: string) => {
+    const fd = openDirectory(entry);
+    try {
+      if (mountId(fd) !== expectedMount) throw new Error(`'${path}' is a mount point`);
+      const directory = `/proc/self/fd/${fd}`;
+      for (const child of fs.readdirSync(directory, { withFileTypes: true })) {
+        const name = NodePath.join(directory, child.name);
+        if (child.isDirectory()) remove(name, NodePath.join(path, child.name), expectedMount);
+        else fs.unlinkSync(name);
+      }
+      fs.rmdirSync(entry);
+    } finally {
+      fs.closeSync(fd);
+    }
+  };
+  const parent = openDirectory(NodePath.dirname(target));
+  try {
+    remove(`/proc/self/fd/${parent}/${NodePath.basename(target)}`, target, mountId(parent));
+  } finally {
+    fs.closeSync(parent);
+  }
+}
+
 // Electron on Windows can refuse recursive removal of a read-only file or a hard link to a
 // loaded DLL. Unlinking preserves the permissions and contents of its other hard links.
 function deleteAside(fs: typeof NodeFS, target: string) {
@@ -103,6 +148,7 @@ export function removeWorktreeContents(
   // What stays aside while putting back, because another process has since taken its path.
   const blocked: string[] = [];
   let restoring = false;
+  let movedWhole = false;
   // Where the files went; a full disk can add a second folder.
   const asides: string[] = [];
   const isTaken = (entry: NodeFS.Dirent, target: string) => {
@@ -139,9 +185,8 @@ export function removeWorktreeContents(
     }
     fs.unlinkSync(source);
   };
-  const moveTree = (from: string, to: string) => {
+  const moveTree = (from: string, to: string, { mode, dev } = fs.statSync(from)) => {
     const blockedBefore = blocked.length;
-    const { mode } = fs.statSync(from);
     // Moving back, a directory that was never removed is already there and keeps its mode.
     const created = fs.mkdirSync(to, { recursive: true }) !== undefined;
     const entries = fs.readdirSync(from, { withFileTypes: true });
@@ -152,8 +197,14 @@ export function removeWorktreeContents(
       const source = NodePath.join(from, entry.name);
       const target = NodePath.join(to, entry.name);
       if (restoring && entry.isDirectory() && putBackWhole(source, target)) continue;
-      if (restoring && isTaken(entry, target)) blocked.push(source);
-      else if (entry.isDirectory()) moveTree(source, target);
+      const folder = entry.isDirectory() ? fs.lstatSync(source) : undefined;
+      // Files cannot be renamed out of a subvolume, but the subvolume itself can be renamed. One
+      // without files needs neither, and an empty read-only snapshot would fail `moveWhole`.
+      const whole =
+        folder !== undefined && isSubvolumeOrMount(folder, dev) && holdsFiles(fs, source);
+      if (restoring && (whole || isTaken(entry, target))) blocked.push(source);
+      else if (whole) moveWhole(source, target);
+      else if (folder) moveTree(source, target, folder);
       else if (restoring && entry.isFile()) putBackFile(source, target);
       else {
         fs.renameSync(source, target);
@@ -163,37 +214,40 @@ export function removeWorktreeContents(
     if (created) fs.chmodSync(to, mode);
     if (blocked.length === blockedBefore) fs.rmdirSync(from);
   };
-  // A full disk has no room for new folders, but renaming what is left as one piece needs none.
-  // Deleting it must not stop partway, so whatever would have refused to move refuses here.
-  const moveWhole = (to: string) => {
-    refuseMountPoints(fs, worktreePath);
-    const { dev } = fs.lstatSync(worktreePath);
+  // Deleting what moved as one piece must not stop partway, so whatever would have refused to
+  // move refuses here.
+  const moveWhole = (from: string, to: string) => {
+    refuseMountPoints(fs, from);
+    const links: string[] = [];
     // Setting the mode a path already has fails for an immutable or append-only one and for another
     // user's, such as a sticky folder. Folder access does not show that these cannot be deleted.
-    const refuseProtected = (path: string) => {
-      const stat = fs.lstatSync(path);
+    const refuseProtected = (path: string, dev: number, stat = fs.lstatSync(path)) => {
       if (stat.dev !== dev) throw new Error(`'${path}' is on another filesystem`);
       fs.chmodSync(path, stat.mode);
     };
     const inspected = new Set<string>();
-    const inspect = (directory: string) => {
-      refuseProtected(directory);
+    const inspect = (directory: string, parentDev?: number) => {
+      const folder = fs.lstatSync(directory);
+      const dev =
+        parentDev === undefined || isSubvolumeOrMount(folder, parentDev) ? folder.dev : parentDev;
+      refuseProtected(directory, dev, folder);
       const entries = fs.readdirSync(directory, { withFileTypes: true });
       if (entries.length > 0) fs.accessSync(directory, fs.constants.W_OK | fs.constants.X_OK);
       for (const entry of entries) {
         const source = NodePath.join(directory, entry.name);
-        const name = NodePath.relative(worktreePath, source);
-        if (asides[0] !== undefined && isTaken(entry, NodePath.join(asides[0], name)))
-          throw new Error(`'${name}' was written again during the removal`);
+        const name = NodePath.relative(from, source);
+        const path = NodePath.relative(worktreePath, source);
+        if (asides[0] !== undefined && isTaken(entry, NodePath.join(asides[0], path)))
+          throw new Error(`'${path}' was written again during the removal`);
         inspected.add(name);
-        if (entry.isDirectory()) inspect(source);
-        else if (entry.isSymbolicLink()) movedLinks.push(NodePath.join(to, name));
-        else refuseProtected(source);
+        if (entry.isDirectory()) inspect(source, dev);
+        else if (entry.isSymbolicLink()) links.push(NodePath.join(to, name));
+        else refuseProtected(source, dev);
       }
     };
-    inspect(worktreePath);
+    inspect(from);
     stopWithServer();
-    fs.renameSync(worktreePath, to);
+    fs.renameSync(from, to);
     // Moving file by file notices what is written meanwhile, so this looks again before deleting.
     const findNew = (directory: string): string | undefined => {
       for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
@@ -208,14 +262,23 @@ export function removeWorktreeContents(
       }
       return undefined;
     };
-    const written = findNew(to);
-    if (written === undefined) return;
     try {
-      fs.renameSync(to, worktreePath);
-    } catch (cause) {
-      throw new Error(`could not put back the files moved to '${to}'`, { cause });
+      // A rename takes along what was mounted since the first look, and deleting would enter it.
+      refuseMountPoints(fs, to);
+      const written = findNew(to);
+      if (written !== undefined) throw new Error(`'${written}' was written during the removal`);
+    } catch (problem) {
+      try {
+        fs.renameSync(to, from);
+      } catch (cause) {
+        throw new Error(`could not put back the files moved to '${to}'`, {
+          cause: new AggregateError([problem, cause]),
+        });
+      }
+      throw problem;
     }
-    throw new Error(`'${written}' was written during the removal`);
+    movedLinks.push(...links);
+    movedWhole = true;
   };
   // Beside the worktree, so the moves stay on its filesystem.
   const prefix = `${worktreePath}.removing-`;
@@ -229,9 +292,10 @@ export function removeWorktreeContents(
       moveTree(worktreePath, asides[0]!);
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code !== "ENOSPC") throw cause;
+      // A full disk has no room for new folders, but renaming what is left as one piece needs none.
       const rest = `${prefix}${process.getBuiltinModule("node:crypto").randomUUID()}`;
       made.push(rest);
-      moveWhole(rest);
+      moveWhole(worktreePath, rest);
       asides.push(rest);
     }
   } catch (cause) {
@@ -265,6 +329,12 @@ export function removeWorktreeContents(
     if (!isInUse(cause)) throw cause;
     process.stderr.write(`${String(cause)}\n`);
     process.exitCode = WORKTREE_IN_USE_EXIT_CODE;
+    return;
+  }
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- This standalone worker runs before any Effect services are loaded.
+  if (movedWhole && process.platform === "linux") {
+    for (const aside of asides) refuseMountPoints(fs, aside);
+    for (const aside of asides) deleteAsideOnSameMount(fs, aside);
     return;
   }
   // A link into the worktree, such as a junction Next.js keeps in `.next`, now points nowhere.
