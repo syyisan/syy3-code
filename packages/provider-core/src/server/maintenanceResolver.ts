@@ -19,6 +19,7 @@ import { compareSemverVersions, satisfiesSemverRange } from "@t3tools/shared/sem
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { causeErrorTag } from "@t3tools/shared/errorTag";
 import {
+  CommandResolutionCache,
   resolveCommandPath,
   resolveSpawnCommand,
   windowsPathDirectories,
@@ -1601,7 +1602,23 @@ export const resolveProviderMaintenanceCapabilitiesEffect = Effect.fn(
       env,
       platform,
     };
-    const capabilities = yield* resolver.resolve(context);
+    const resolved = yield* resolver.resolve(context);
+    const update = resolved.update;
+    // The updater runs in the server's environment, which can lack the package manager that
+    // installed the provider.
+    const canRunUpdate =
+      update === null ||
+      (yield* resolveCommandPath(update.executable, {
+        env: { ...stripAppImageRuntimeEnv(yield* HostProcess.Environment), ...update.env },
+      })) !== null;
+    // The version lookup is made first: it reads the registry settings in the update's environment.
+    const capabilities = canRunUpdate
+      ? resolved
+      : {
+          ...(yield* withConfiguredNpmVersionLookup(resolved, options?.npmCacheDir)),
+          update: null,
+          installPath: realCommandPath,
+        };
     return {
       ...capabilities,
       commandPath:
@@ -1620,7 +1637,8 @@ export const makeCachedProviderMaintenanceResolution = Effect.fn(
   const cache = yield* Cache.make({
     capacity: 1,
     timeToLive: MAINTENANCE_CAPABILITIES_CACHE_TTL,
-    lookup: () => resolve,
+    // A fresh check must see installers added or removed since the last PATH lookup.
+    lookup: () => resolve.pipe(Effect.provideService(CommandResolutionCache, new Map())),
   });
   let last: ProviderMaintenanceCapabilities | undefined;
   const cached = Cache.get(cache, undefined).pipe(

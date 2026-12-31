@@ -15,6 +15,7 @@ import { applyAppearanceFontVariables, TYPOGRAPHY_ADVANCED_STORAGE_KEY } from ".
 import { startElectronBrowserHost } from "./browser/ElectronBrowserHost";
 import { startBrowserProfileReporting } from "./browser/BrowserProfileReporter";
 import { startPreviewTitleRecording } from "./browserHistoryStore";
+import { startFollowingWorkspaceDefaults } from "./lib/followWorkspaceDefaults";
 import {
   dismissChatOverlays,
   retainThreadOverlaysForThread,
@@ -358,6 +359,7 @@ export function startAppServices(): AppRouter {
   startBrowserChromeThemeSync(router);
   startDefaultThemeAdoption();
   startModelPreferencesMigration();
+  startFollowingWorkspaceDefaults();
   startAgentOpenedPreviews((host) => {
     if (router.state.status !== "idle" || isThreadPoppedOut(host)) return false;
     const mounted = readMountedThreadRef(router);
