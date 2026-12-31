@@ -32,9 +32,10 @@ describe("appendTerminalOutput", () => {
     ["trailing backspace", "[....]\b\nnext", "[....]\nnext"],
     ["bar that moves within its line", "[   ] 1/2\u001b[8D=\u001b[4C2\u001b[2G==", "[== ] 2/2"],
     ["right-aligned status", "test\u001b[8Gok\u001b[2Cend", "test   ok  end"],
+    ["tabbed status redraw", "lint:   FAIL\r\tPASS\tok", "lint:   PASS    ok"],
     ["spinner cleared at the end", "⠋ working\r\u001b[K", ""],
     ["spinner that backs up", "10%\b\b\b20%\b\b\b30%", "30%"],
-    ["CRLF", "one\r\ntwo\r\n", "one\ntwo\n"],
+    ["CRLF", "one\tfield\r\ntwo\tfield\r\r\n", "one\tfield\ntwo\tfield\n"],
     ["C1 next line and ESC E", "web: FAIL\u0085api: PASS\u001bEdone", "web: FAIL\napi: PASS\ndone"],
     ["normal Unicode and tabs", "全角\t🚀 e\u0301 👍🏽\r\n", "全角\t🚀 e\u0301 👍🏽\n"],
     ["unsupported erase mode", "keep\u001b[99K this", "keep this"],
@@ -117,6 +118,11 @@ describe("appendTerminalOutput", () => {
     expect(feed(["\u001b[31mred\n", "still red\n", "and here"], 10).text).toBe(
       "\u001b[0;31mand here",
     );
+    // Restoring the colour can add more characters than the cut removed.
+    const cropped = feed(["\u001b[31m!xxxxxxxx"], 8);
+    expect(cropped).toMatchObject({ text: "\u001b[0;31mxxxxxxxx", truncated: true });
+    expect(appendTerminalOutput(cropped, "\r\u001b[Kok", 8).truncated).toBe(true);
+    expect(feed(["\u001b[31mxxxxxxxx"], 8).truncated).toBe(false);
     for (let max = 1; max < 20; max += 1) {
       expect(
         spans(feed(["aaaa\u001b[31mbbbb\u001b[0mcccc"], max).text)
@@ -124,6 +130,16 @@ describe("appendTerminalOutput", () => {
           .join(""),
       ).toMatch(/^a*b*c+$/u);
     }
+  });
+
+  it("redraws in the kept line's own style after the tail drops every newline", () => {
+    const line = "a".repeat(20);
+    expect(feed([`\u001b[31mred\n${line}`, "\rOK"], 20).text).toBe(
+      `\u001b[0;31mOK${"a".repeat(18)}`,
+    );
+    expect(feed([`\u001b[31mred\n\u001b[0m${line}`, "\u001b[2K\r\tOK"], 20).text).toBe(
+      "        OK",
+    );
   });
 });
 
@@ -135,6 +151,16 @@ describe("terminalOutputPlainText", () => {
 });
 
 describe("terminalOutputSpans", () => {
+  it("dims only the text of a span that has a background", () => {
+    const [badge, plain] = spans("\u001b[2;37;44mPASS\u001b[49m x");
+    expect(badge?.style).toMatchObject({
+      color: expect.stringMatching(/^rgba\(.*,0\.65\)$/u),
+      backgroundColor: TERMINAL_PALETTES.dark[4],
+    });
+    expect(badge?.style).not.toHaveProperty("opacity");
+    expect(plain?.style).toMatchObject({ opacity: 0.65 });
+  });
+
   it("reads basic, palette and true colours in both separator forms", () => {
     const styles = (text: string) => spans(text).map((span) => span.style);
     expect(styles("\u001b[1;31ma\u001b[39mb\u001b[mc")).toEqual([

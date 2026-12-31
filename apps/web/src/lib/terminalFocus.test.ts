@@ -19,12 +19,12 @@ const threadRef = (threadId: string) =>
   scopeThreadRef(EnvironmentId.make("env"), ThreadId.make(threadId));
 
 // Node has no DOM; entry only listens on the root's document for focus changes.
-const enterThread = (ref: ReturnType<typeof threadRef>) =>
+const enterThread = (ref: ReturnType<typeof threadRef>, focusComposer: () => void = () => {}) =>
   restoreFocusOnThreadEnter(ref, {
     root: {
       ownerDocument: Object.assign(new EventTarget(), { activeElement: null }),
     } as unknown as HTMLElement,
-    focusComposer: () => {},
+    focusComposer,
   });
 
 describe("focusTerminal", () => {
@@ -176,15 +176,17 @@ describe("focusTerminal", () => {
     unregister();
   });
 
-  it("entering a thread with its drawer open focuses the active drawer terminal", () => {
+  it("focuses the composer when the drawer is open but the thread has no remembered focus", () => {
     const ref = threadRef("entered");
     useTerminalUiStateStore.getState().ensureTerminal(ref, "a", { open: true, active: true });
     const focus = vi.fn(() => true);
     const unregister = registerTerminalFocusTarget({ threadRef: ref, terminalId: "a", focus });
 
-    const leave = enterThread(ref);
+    const focusComposer = vi.fn();
+    const leave = enterThread(ref, focusComposer);
 
-    expect(focus).toHaveBeenCalledTimes(1);
+    expect(focusComposer).toHaveBeenCalledOnce();
+    expect(focus).not.toHaveBeenCalled();
     leave();
     unregister();
   });
@@ -217,7 +219,7 @@ describe("focusTerminal", () => {
     unregisterPanel();
   });
 
-  it("re-entering a thread after in-thread terminal actions focuses the drawer", () => {
+  it("re-entering a thread ignores requests from in-thread terminal actions", () => {
     const ref = threadRef("re-entered");
     useTerminalUiStateStore.getState().ensureTerminal(ref, "drawer", { open: true, active: true });
     const drawer = vi.fn(() => true);
@@ -232,9 +234,11 @@ describe("focusTerminal", () => {
     focusTerminalOnNavigation(ref, "drawer");
     leaveFirst();
     drawer.mockClear();
-    const leaveSecond = enterThread(ref);
+    const focusComposer = vi.fn();
+    const leaveSecond = enterThread(ref, focusComposer);
 
-    expect(drawer).toHaveBeenCalledTimes(1);
+    expect(focusComposer).toHaveBeenCalledOnce();
+    expect(drawer).not.toHaveBeenCalled();
     leaveSecond();
     unregisterDrawer();
   });
@@ -251,9 +255,11 @@ describe("focusTerminal", () => {
       terminalId: "drawer",
       focus: drawer,
     });
-    const leave = enterThread(ref);
+    const focusComposer = vi.fn();
+    const leave = enterThread(ref, focusComposer);
 
-    expect(drawer).toHaveBeenCalledTimes(1);
+    expect(focusComposer).toHaveBeenCalledOnce();
+    expect(drawer).not.toHaveBeenCalled();
     leave();
     unregisterDrawer();
   });

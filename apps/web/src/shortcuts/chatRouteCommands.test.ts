@@ -192,6 +192,7 @@ describe("preview commands", () => {
     stack.defer(installChatRouteCommands(router));
     const event = { preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as KeyboardEvent;
 
+    expect(register.mock.calls[0]![1]!.available!(command)).toBe(true);
     register.mock.calls[0]![0][command]!(event);
 
     expect(dispatch).toHaveBeenCalledWith(action);
@@ -199,19 +200,13 @@ describe("preview commands", () => {
 
   it("preview.find leaves the key unclaimed on non-thread chat routes", () => {
     using _focus = vi.spyOn(previewFocus, "isPanelFindAvailable").mockReturnValue(true);
-    using dispatch = vi.spyOn(previewActions, "dispatchPreviewAction").mockImplementation(() => {});
     using register = vi.spyOn(dispatcher, "registerCommands").mockReturnValue(() => {});
     const router = {
       state: { matches: [{ routeId: "/_chat/pull-requests", params: {} }] },
     } as unknown as AnyRouter;
     using stack = new DisposableStack();
     stack.defer(installChatRouteCommands(router));
-    const event = { preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as KeyboardEvent;
 
-    const result = register.mock.calls[0]![0]["preview.find"]!(event);
-
-    expect(result).toBe(false);
-    expect(event.preventDefault).not.toHaveBeenCalled();
-    expect(dispatch).not.toHaveBeenCalled();
+    expect(register.mock.calls[0]![1]!.available!("preview.find")).toBe(false);
   });
 });
