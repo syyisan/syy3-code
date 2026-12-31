@@ -1587,6 +1587,10 @@ describe("server browser recording encoder", () => {
       ] as const) {
         const page = await browser.newPage({ viewport: { width: 320, height: 240 } });
         await page.setContent(`<!doctype html>${html}`);
+        // The first screencast frame can predate the page's first paint, and is then plain white.
+        await page.evaluate(
+          "new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
+        );
         const cdp = await page.context().newCDPSession(page);
         const frame = new Promise<string>((resolve) =>
           cdp.once("Page.screencastFrame", ({ data }) => resolve(data)),
