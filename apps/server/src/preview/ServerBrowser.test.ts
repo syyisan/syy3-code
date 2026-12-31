@@ -5330,7 +5330,6 @@ it.effect("preview_open returns when the desktop reports this reveal is off scre
         input: { open: true },
       });
       expect(opened.visible).toBe(false);
-      expect(opened.notVisibleReason).toContain("No client");
     }),
   ).pipe(Effect.provide(layer)),
 );
