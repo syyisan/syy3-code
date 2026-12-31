@@ -5,8 +5,8 @@ name: Desktop release
 # candidates to the update feed installed apps read (the `update-feed` GitHub Release). See
 # docs/operations/syy3code-release.md.
 #
-# The Apple silicon files (macos-build.yml) are added to the published Release afterwards, so a failed
-# or slow macOS job holds back nothing else.
+# While the repository variable MACOS_RELEASE is `true`, the Apple silicon files (macos-build.yml) are
+# added to the published Release afterwards, so a failed or slow macOS job holds back nothing else.
 #
 # The JS bundle and the Linux CLI archive build on Linux. The installer embeds the archive as its WSL
 # runtime, and `syy3code update`, `service install` and SSH hosts download it from the Release.
@@ -479,6 +479,7 @@ jobs:
   macos:
     name: macOS
     needs: [meta, bundle]
+    if: vars.MACOS_RELEASE == 'true'
     uses: ./.github/workflows/macos-build.yml
     # The macos-signing environment's secrets reach a called workflow only this way.
     secrets: inherit
@@ -587,13 +588,15 @@ jobs:
             fi
           fi
 
-      # The macOS jobs may still need theirs.
       - name: Delete build artifacts
         continue-on-error: true
+        env:
+          # The macOS jobs may still need theirs.
+          KEEP: ${{ vars.MACOS_RELEASE == 'true' && 'js-bundle macos-files' || '' }}
         run: |
           set -euo pipefail
           ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
-            --jq '.artifacts[] | select(.name != "js-bundle" and .name != "macos-files") | .id')
+            --jq '.artifacts[] | select(.name as $name | env.KEEP | split(" ") | index($name) | not) | .id')
           for id in $ids; do
             gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
           done
