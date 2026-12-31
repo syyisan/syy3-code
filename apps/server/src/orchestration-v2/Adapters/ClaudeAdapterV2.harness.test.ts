@@ -27,6 +27,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
@@ -36,6 +37,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
 import {
   ClaudeSdkFrames as F,
+  claudeRunnerError,
   makeFakeClaudeQueryRunner,
   type FakeClaudeQueryController,
   type FakeClaudeQueryOptions,
@@ -331,6 +333,8 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
   };
 });
 
+type ClaudeHarness = Effect.Success<ReturnType<typeof makeClaudeHarness>>;
+
 const runMcpAppTurn = Effect.fnUntraced(function* (
   overrides?: FakeClaudeQueryOptions["mcp"],
   toolName = "mcp__probe_server__show_weather",
@@ -401,6 +405,13 @@ const MCP_APP_CAPABILITIES = [
   "mcp_read_resource_v1",
   "mcp_call_result_not_for_model_v1",
 ];
+
+const WAKE_TASK_ID = "bdqirlcyw";
+
+const rosterEvents = (h: ClaudeHarness) =>
+  h.harness
+    .eventsOf("provider_thread.updated")
+    .filter((e) => e.providerThread.id === h.providerThread.id);
 
 describe("ClaudeAdapterV2 with the fake query runner", () => {
   it.effect.each([
@@ -814,6 +825,77 @@ describe("ClaudeAdapterV2 with the fake query runner", () => {
           ["message-first", "completed"],
           ["message-second", "completed"],
         ],
+      );
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("marks a running task awaited while the session is stuck on another message", () =>
+    Effect.gen(function* () {
+      const reading = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const h = yield* makeClaudeHarness({
+        query: {
+          mcp: {
+            mcpServerStatus: Effect.succeed([
+              {
+                name: "probe.server",
+                status: "connected",
+                tools: [
+                  {
+                    name: "show_weather",
+                    _meta: { ui: { resourceUri: "ui://probe/weather.html" } },
+                  },
+                ],
+              },
+            ]),
+            readMcpResource: () =>
+              Deferred.succeed(reading, undefined).pipe(
+                Effect.andThen(Deferred.await(release)),
+                Effect.andThen(Effect.fail(claudeRunnerError("readMcpResource", "unavailable"))),
+              ),
+          },
+        },
+      });
+      yield* h.startTurn("Run tests and show the weather.");
+      yield* h.claude.emitAndWait(
+        F.init({
+          capabilities: [
+            "mcp_tool_ui_meta_v1",
+            "mcp_read_resource_v1",
+            "mcp_call_result_not_for_model_v1",
+          ],
+        }),
+      );
+      yield* h.claude.emitAndWait(
+        F.bgTasksChanged([
+          { task_id: WAKE_TASK_ID, task_type: "local_bash", description: "Run tests" },
+        ]),
+      );
+      yield* h.claude.emitAndWait(
+        F.assistantToolUse({ id: "app-call", name: "mcp__probe_server__show_weather", input: {} }),
+      );
+      yield* h.claude.emit(
+        F.toolResult(
+          { toolUseId: "app-call", content: "{}" },
+          { toolUseResult: { content: "{}", structuredContent: {} } },
+        ),
+      );
+      yield* Deferred.await(reading);
+
+      const waiting = yield* h.runtime.awaitBackgroundTasks!({
+        providerThread: h.providerThread,
+        taskIds: [WAKE_TASK_ID],
+        awaited: true,
+      }).pipe(Effect.timeoutOption("15 seconds"), Effect.forkScoped);
+      yield* TestClock.adjust("15 seconds");
+      const answer = yield* Fiber.join(waiting);
+      yield* Deferred.succeed(release, undefined);
+      assert.deepStrictEqual(answer, Option.some({ matched: [WAKE_TASK_ID] }));
+
+      yield* h.harness.awaitMatchingEvent(() =>
+        rosterEvents(h).some((event) =>
+          event.providerThread.pendingBackgroundTasks?.some((task) => task.awaited === true),
+        ),
       );
     }).pipe(Effect.provide(layerAdapterTest)),
   );
