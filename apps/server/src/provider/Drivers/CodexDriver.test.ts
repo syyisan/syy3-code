@@ -14,6 +14,7 @@ import * as Cause from "effect/Cause";
 import { SkipUsageRead } from "@t3tools/provider-core/server/managedProvider";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -1443,7 +1444,6 @@ it.layer(layerTest)("CodexDriver", (it) => {
         const codexHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-helper-update-" });
         const skillHelpers: Array<{ closed: boolean }> = [];
         const homeEvents = yield* Queue.unbounded<FileSystem.WatchEvent>();
-        const spawned = yield* Queue.unbounded<void>();
         const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
             if (ChildProcess.isStandardCommand(command) && command.args.includes("--version")) {
@@ -1466,7 +1466,6 @@ it.layer(layerTest)("CodexDriver", (it) => {
             const output = yield* Queue.unbounded<Uint8Array, Cause.Done>();
             const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
             const helper = { closed: false };
-            yield* Queue.offer(spawned, undefined);
             const close = Effect.sync(() => (helper.closed = true)).pipe(
               Effect.andThen(Deferred.succeed(exited, ChildProcessSpawner.ExitCode(0))),
               Effect.andThen(Queue.end(output)),
@@ -1563,14 +1562,17 @@ it.layer(layerTest)("CodexDriver", (it) => {
           expect(skillHelpers.map((helper) => helper.closed)).toEqual([true, true]);
 
           yield* instance.snapshotForCwd!(codexHome);
-          // Each provider check starts two app-servers of its own, after any helper is stopped.
-          const providerCheck = Queue.takeN(spawned, 2);
-          yield* providerCheck;
-          yield* Queue.takeN(spawned, skillHelpers.length);
+          // The provider check follows any helper stop, so its snapshot marks both as done.
           const changeFile = Effect.fnUntraced(function* (path: string) {
+            const before = DateTime.formatIso(yield* DateTime.now);
+            const checked = yield* instance.snapshot.streamChanges.pipe(
+              Stream.filter((snapshot) => snapshot.checkedAt > before),
+              Stream.runHead,
+              Effect.forkScoped({ startImmediately: true }),
+            );
             yield* fromTimer(Queue.offer(homeEvents, { _tag: "Update", path }));
             yield* TestClock.adjust("251 millis");
-            yield* providerCheck;
+            yield* Fiber.join(checked);
           });
           yield* changeFile("config.toml");
           expect(skillHelpers.map((helper) => helper.closed)).toEqual([true, true, false]);
