@@ -236,6 +236,7 @@ export class WorkflowStore extends Context.Service<
   WorkflowStore,
   {
     readonly changes: PubSub.PubSub<string>;
+    /** True only for the caller that recorded this run. */
     readonly runStarted: (run: {
       readonly runId: string;
       readonly workflow: string;
@@ -245,7 +246,7 @@ export class WorkflowStore extends Context.Service<
       readonly input: Schema.Json;
       readonly parent?: RunParent | undefined;
       readonly subject?: ReferenceInput | undefined;
-    }) => Effect.Effect<void>;
+    }) => Effect.Effect<boolean>;
     readonly runStatus: (
       runId: string,
       status: "running" | "waiting",
@@ -936,9 +937,10 @@ export const make = Effect.gen(function* () {
           }),
         )
         .pipe(Effect.orDie);
-      if (inserted.length === 0) return;
+      if (inserted.length === 0) return false;
       yield* PubSub.publish(changes, run.runId);
       yield* tell(run.runId, run.runId, at, { type: "workflow.run_started" });
+      return true;
     }),
     runStatus: Effect.fn("WorkflowStore.runStatus")(function* (runId, status, detail) {
       const at = yield* now;
