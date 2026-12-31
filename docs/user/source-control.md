@@ -556,8 +556,15 @@ Code, commands, links, images, mentions, references such as `#123`, checklists, 
 they are. Parts the model
 missed are asked for once more. If some still could not be translated, the text says **Partly translated**.
 
-A translation is only for reading. Editing, replying, adding a comment to a chat, and what agents
-read all use the original. Checkboxes can be ticked while the original is shown.
+A translation is only for reading. Editing, adding a comment to a chat, and what agents read all use
+the original. Checkboxes can be ticked while the original is shown.
+
+When you send a comment, reply, or review while a translation is shown, syy3code asks whether to
+translate what you wrote into the language of the conversation, send it as written, or cancel. You can
+pick another language, and you check and edit the translation before it is sent. A review's summary and
+line comments are translated together or not at all. Your own text stays in the draft until it is
+sent. You are not asked when you already wrote in that language. Comments that agents post are sent
+as the agent wrote them.
 
 **Your text goes to a model provider.** Translating sends the text to the provider of the translation
 model, also for private repositories, and uses your plan or credits there. Choose the model and its

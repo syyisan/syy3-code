@@ -41,6 +41,8 @@ export interface TranslationScope {
 }
 
 export interface TranslationEntry {
+  readonly scopeKey: string;
+  readonly original: string;
   readonly pending: boolean;
   readonly translated: { readonly text: string; readonly complete: boolean } | null;
   readonly failure: { readonly detail: string | null } | null;
@@ -49,13 +51,13 @@ export interface TranslationEntry {
   readonly showOriginal: boolean;
 }
 
-const EMPTY_ENTRY: TranslationEntry = {
+const EMPTY_ENTRY = {
   pending: false,
   translated: null,
   failure: null,
   nothing: false,
   showOriginal: false,
-};
+} satisfies Partial<TranslationEntry>;
 // The environment keeps every translation; this only spares a request when a tab reopens.
 const MAX_ENTRIES = 300;
 
@@ -64,7 +66,10 @@ export const useContentTranslationStore = create<{
   readonly entries: ReadonlyMap<string, TranslationEntry>;
 }>(() => ({ entries: new Map() }));
 
-function updateEntry(key: string, change: Partial<TranslationEntry>) {
+function updateEntry(
+  key: string,
+  change: Partial<TranslationEntry> & Pick<TranslationEntry, "scopeKey" | "original">,
+) {
   useContentTranslationStore.setState(({ entries }) => {
     const next = new Map(entries);
     next.delete(key);
@@ -77,11 +82,14 @@ function updateEntry(key: string, change: Partial<TranslationEntry>) {
   });
 }
 
+const translationScopeKey = (scope: TranslationScope) =>
+  JSON.stringify([scope.environmentId, scope.subject, scope.modelKey, scope.targetLanguage]);
+
 export const translationKey = (
   scope: TranslationScope,
   text: string,
   format: ContentTranslationInput["format"],
-) => JSON.stringify([scope.environmentId, scope.modelKey, scope.targetLanguage, format, text]);
+) => JSON.stringify([translationScopeKey(scope), format, text]);
 
 export async function requestTranslation(
   scope: TranslationScope,
@@ -92,13 +100,15 @@ export async function requestTranslation(
   const key = translationKey(scope, text, format);
   const existing = useContentTranslationStore.getState().entries.get(key);
   if (existing?.pending || (trigger === "auto" && existing !== undefined)) return;
-  updateEntry(key, { pending: true, failure: null });
+  const source = { scopeKey: translationScopeKey(scope), original: text };
+  updateEntry(key, { ...source, pending: true, failure: null });
   const result = await scope.translate({
     environmentId: scope.environmentId,
     input: { subject: scope.subject, format, text, targetLanguage: scope.targetLanguage, trigger },
   });
   if (result._tag === "Failure") {
     updateEntry(key, {
+      ...source,
       pending: false,
       failure: { detail: translationFailureDetail(result) },
     });
@@ -109,16 +119,28 @@ export async function requestTranslation(
     key,
     value._tag === "Translated"
       ? {
+          ...source,
           pending: false,
           translated: { text: value.text, complete: value.complete },
           showOriginal: false,
         }
       : {
+          ...source,
           pending: false,
           nothing: value.reason === "same-language" || value.reason === "nothing-to-translate",
         },
   );
 }
 
-export const showTranslationOriginal = (key: string, showOriginal: boolean) =>
-  updateEntry(key, { showOriginal });
+export function showTranslationOriginal(key: string, showOriginal: boolean) {
+  const entry = useContentTranslationStore.getState().entries.get(key);
+  if (entry !== undefined) updateEntry(key, { ...entry, showOriginal });
+}
+
+/** The originals on this page that are being read as a translation. */
+export function originalsReadTranslated(scope: TranslationScope): ReadonlyArray<string> {
+  const scopeKey = translationScopeKey(scope);
+  return [...useContentTranslationStore.getState().entries.values()]
+    .filter((entry) => entry.scopeKey === scopeKey && entry.translated && !entry.showOriginal)
+    .map((entry) => entry.original);
+}
