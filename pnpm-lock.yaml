@@ -271,6 +271,7 @@ overrides:
   '@legendapp/list': 3.9.0
   '@pierre/diffs': 1.7.0-beta.4
   dbus-next: 0.10.2
+  playwright-core: 1.64.1
   node-pty: 1.2.0-beta.15
   app-builder-lib: 26.16.1
   electron-updater: 6.8.9
@@ -358,6 +359,7 @@ patchedDependencies:
   micromark@4.0.2: cb79edde7eca83bbcaaafb6ceb7b044b81b987314cde4910823b15257ecada67
   node-pty@1.2.0-beta.15: baeeeb71bb6889010408bed607ca71f8699497fc26ca4cc7e0eefd006a806eff
   plist@5.2.2: 0dac0a44cfe82b4cfb1b9535a20919e9ea2574eca8518522536ab3e485e4d21e
+  playwright-core@1.64.1: caa93a48268da2e11e05f869f87a882f08bc73c53f5129db95cd02510c659794
   prosemirror-view@1.42.3: 44e8c5e64c27d3912e6b85f9781737c7bfebaaaac51a16dd5aee3e394892c6f8
 
 importers:
@@ -438,7 +440,7 @@ importers:
         version: 3.3.6
       playwright-core:
         specifier: 1.64.1
-        version: 1.64.1
+        version: 1.64.1(patch_hash=caa93a48268da2e11e05f869f87a882f08bc73c53f5129db95cd02510c659794)
       react-grab:
         specifier: ^0.1.32
         version: 0.1.44(react@19.3.0)
@@ -603,7 +605,7 @@ importers:
         version: 1.2.0-beta.15(patch_hash=baeeeb71bb6889010408bed607ca71f8699497fc26ca4cc7e0eefd006a806eff)
       playwright-core:
         specifier: 1.64.1
-        version: 1.64.1
+        version: 1.64.1(patch_hash=caa93a48268da2e11e05f869f87a882f08bc73c53f5129db95cd02510c659794)
       proper-lockfile:
         specifier: 4.1.2
         version: 4.1.2
@@ -2378,7 +2380,7 @@ importers:
         version: 4.2.2(patch_hash=efbaf77d10f02f99b74e1f06606fc75f8c1fdefa3486590058622f36ed01082d)
       playwright-core:
         specifier: 1.64.1
-        version: 1.64.1
+        version: 1.64.1(patch_hash=caa93a48268da2e11e05f869f87a882f08bc73c53f5129db95cd02510c659794)
       plist:
         specifier: 5.2.2
         version: 5.2.2(patch_hash=0dac0a44cfe82b4cfb1b9535a20919e9ea2574eca8518522536ab3e485e4d21e)
@@ -11323,7 +11325,7 @@ snapshots:
   '@e2e-dev/web@0.15.5(e2e@0.24.0)':
     dependencies:
       e2e: 0.24.0
-      playwright-core: 1.64.1
+      playwright-core: 1.64.1(patch_hash=caa93a48268da2e11e05f869f87a882f08bc73c53f5129db95cd02510c659794)
 
   '@effect/atom-react@4.2.0(effect@4.2.2(patch_hash=efbaf77d10f02f99b74e1f06606fc75f8c1fdefa3486590058622f36ed01082d))(react@19.3.0)(scheduler@0.28.0)':
     dependencies:
@@ -17375,11 +17377,11 @@ snapshots:
       pvutils: 1.1.5
       tslib: 2.8.1
 
-  playwright-core@1.64.1: {}
+  playwright-core@1.64.1(patch_hash=caa93a48268da2e11e05f869f87a882f08bc73c53f5129db95cd02510c659794): {}
 
   playwright@1.64.1:
     dependencies:
-      playwright-core: 1.64.1
+      playwright-core: 1.64.1(patch_hash=caa93a48268da2e11e05f869f87a882f08bc73c53f5129db95cd02510c659794)
 
   plist@5.2.2(patch_hash=0dac0a44cfe82b4cfb1b9535a20919e9ea2574eca8518522536ab3e485e4d21e):
     dependencies:

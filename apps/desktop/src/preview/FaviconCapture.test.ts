@@ -11,6 +11,7 @@ import {
 const PNG = "data:image/png;base64,cG5n";
 const SOURCE_PNG = Buffer.alloc(24);
 Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(SOURCE_PNG);
+SOURCE_PNG.write("IHDR", 12, "ascii");
 SOURCE_PNG.writeUInt32BE(1, 16);
 SOURCE_PNG.writeUInt32BE(1, 20);
 const SOURCE_PNG_URL = `data:image/png;base64,${SOURCE_PNG.toString("base64")}`;
@@ -182,6 +183,14 @@ function sourceIco(embedded: Buffer): Buffer {
   buffer.writeUInt32LE(embedded.byteLength, 14);
   buffer.writeUInt32LE(22, 18);
   embedded.copy(buffer, 22);
+  return buffer;
+}
+
+function sourceIcoDib(width: number, height: number): Buffer {
+  const buffer = Buffer.alloc(40);
+  buffer.writeUInt32LE(40, 0);
+  buffer.writeInt32LE(width, 4);
+  buffer.writeInt32LE(height * 2, 8);
   return buffer;
 }
 
@@ -418,6 +427,13 @@ describe("captureFavicon", () => {
     expect(executeJavaScriptInIsolatedWorld).not.toHaveBeenCalled();
   });
 
+  it("accepts an ICO bitmap at the pixel limit without counting its mask", () => {
+    expect(sourceDimensions(sourceIco(sourceIcoDib(1024, 1024)))).toEqual({
+      width: 256,
+      height: 256,
+    });
+  });
+
   it.each([
     ["GIF", "image/gif", sourceGif(4096, 4096)],
     ["GIF frame", "image/gif", sourceGif(1, 1, 4096, 4096)],
@@ -437,6 +453,7 @@ describe("captureFavicon", () => {
     ["WebP", "image/webp", sourceWebp(4096, 4096)],
     ["ICO with PNG", "image/x-icon", sourceIco(makeUnsafePng())],
     ["ICO with DIB", "image/x-icon", sourceIco(makeUnsafeDib())],
+    ["ICO with DIB just over the limit", "image/x-icon", sourceIco(sourceIcoDib(1024, 1025))],
     ["SVG", "image/svg+xml", Buffer.from('<svg width="1" height="1"/>')],
     [
       "SVG with embedded bitmap",
