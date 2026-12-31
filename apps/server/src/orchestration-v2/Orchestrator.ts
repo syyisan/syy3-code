@@ -9601,7 +9601,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               (projection.thread.snoozedUntil != null &&
                 DateTime.toEpochMillis(projection.thread.snoozedUntil) >
                   DateTime.toEpochMillis(now)))
-              ? { limitRecovery: { ...recovery, requestId: command.commandId } }
+              ? {
+                  limitRecovery: {
+                    ...recovery,
+                    explicitResume: explicitLimitResume(recovery, projection.runs),
+                    requestId: command.commandId,
+                  },
+                }
               : {}),
           },
         });

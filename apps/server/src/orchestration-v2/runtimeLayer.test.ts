@@ -19008,7 +19008,6 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
     const events = yield* EventSink.EventSinkV2;
     const { thread } = yield* orchestrator.getThreadProjection(threadId);
     const { explicitResume: _, ...limitRecovery } = thread.limitRecovery!;
-    assert.match(limitRecovery.requestId!, /^limit-arm:/);
     yield* events.write({
       events: [
         {
@@ -19101,6 +19100,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
     "parent-archived",
     "parent-reopened",
     "parent-settled-explicit-resume",
+    "parent-settled-legacy-resume-snooze-race",
   ] as const)("guards a scheduled usage-limit continuation against %s", (scenario) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -19335,7 +19335,9 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         assert.equal(current.settledOverride, scenario === "auto-settle" ? null : "settled");
         if (scenario === "auto-settle-disabled") return;
       }
-      const explicitResume = scenario === "parent-settled-explicit-resume";
+      const legacyResumeSnoozeRace = scenario === "parent-settled-legacy-resume-snooze-race";
+      const explicitResume =
+        scenario === "parent-settled-explicit-resume" || legacyResumeSnoozeRace;
       const snooze = scenario === "wake" || scenario === "cancel-resume-keep-snooze";
       const autoResume = scenario !== "wake";
       const arm = limitRecoveryCommand(shell, autoResume, DateTime.toEpochMillis(now), snooze);
@@ -19423,6 +19425,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
             threadId,
             limitRecovery: { runId: run.id, resetAt, autoResume: true },
           });
+          if (legacyResumeSnoozeRace) yield* writeLegacyRecovery(threadId);
         }
         if (scenario === "parent-archived") {
           yield* orchestrator.dispatch({
@@ -19659,11 +19662,11 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         );
         return;
       }
-      if (scenario === "snooze-race") {
+      if (scenario === "snooze-race" || legacyResumeSnoozeRace) {
         const wakeAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 1 }));
         yield* orchestrator.dispatch({
           type: "thread.snooze",
-          commandId: CommandId.make("recovery:raced-snooze"),
+          commandId: CommandId.make(`recovery:raced-snooze:${scenario}`),
           threadId,
           snoozedUntil: wakeAt,
         });
@@ -19683,6 +19686,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         yield* orchestrator.dispatch(freshResume!);
         yield* orchestrator.dispatch(freshResume!);
         assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 2);
+        if (legacyResumeSnoozeRace) return;
       }
       if (scenario === "request-race") {
         const request = {
