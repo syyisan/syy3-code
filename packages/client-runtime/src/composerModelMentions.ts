@@ -103,7 +103,8 @@ export function collectModelMentionsOutsideCodeBlocks(
   if (mentions.length === 0) return mentions;
   const codeBlocks = composerCodeBlockRanges(text);
   return mentions.filter(
-    (mention) => !codeBlocks.some((block) => mention.start < block.end && block.start < mention.end),
+    (mention) =>
+      !codeBlocks.some((block) => mention.start < block.end && block.start < mention.end),
   );
 }
 

@@ -325,6 +325,7 @@ it("adds a pasted image's chip after the text being composed beside it is commit
     const [draft, setDraft] = useState({ value: prompt, cursor: prompt.length });
     return (
       <ComposerPromptEditorTiptap
+        draftKey={target}
         editorRef={composerEditorRef}
         value={draft.value}
         cursor={draft.cursor}
