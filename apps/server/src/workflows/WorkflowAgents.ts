@@ -22,6 +22,8 @@ export class WorkflowAgentError extends Schema.TaggedError<WorkflowAgentError>()
     final: Schema.optional(Schema.Boolean),
     /** The thread it was asked about no longer exists. */
     threadGone: Schema.optional(Schema.Boolean),
+    /** A read that saw the turn at work before it failed: the failure continues no earlier one. */
+    reached: Schema.optional(Schema.Boolean),
   },
 ) {
   override get message(): string {
