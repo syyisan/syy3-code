@@ -44,6 +44,7 @@ const stopEarlierBackgroundWork = ({
   backgroundWorkAfterStop,
   stalledRun,
   workflowMember = false,
+  keptThroughRollback = false,
 }: {
   readonly wakeAfterStop?: boolean;
   readonly failedStart?: boolean;
@@ -51,6 +52,7 @@ const stopEarlierBackgroundWork = ({
   readonly stopWithQueue?: "thread.stop" | "run.interrupt";
   readonly olderStart?: boolean;
   readonly workflowMember?: boolean;
+  readonly keptThroughRollback?: boolean;
   readonly stalledRun?: "missing-session-terminal" | "returned-interrupt" | "superseded-attempt";
 }) =>
   Effect.gen(function* () {
@@ -561,6 +563,73 @@ const stopEarlierBackgroundWork = ({
       const backgroundTasks = [
         { taskId: "sleep", description: "Wait before the recheck", kind: "command" as const },
       ];
+      if (keptThroughRollback) {
+        const [run] = (yield* orchestrator.getThreadProjection(threadId)).runs;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("kept-roster"),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                ...codexProviderThread,
+                pendingBackgroundTasks: [{ taskId: "review", kind: "subagent" }],
+                rollbackKeptBackgroundWork: true,
+              },
+            },
+            {
+              id: EventId.make("rolled-back-run"),
+              type: "run.updated",
+              threadId,
+              occurredAt: now,
+              payload: { ...run!, status: "rolled_back" },
+            },
+          ],
+        });
+        // The running command belongs to the discarded run, so only the roster entry is listed.
+        assert.deepEqual(
+          (yield* orchestrator.getThreadShell(threadId))?.pendingBackgroundTasks?.map(
+            (task) => task.taskId,
+          ),
+          ["review"],
+        );
+        const refused = yield* orchestrator
+          .dispatch({ type: "thread.settle", commandId: CommandId.make("settle-kept"), threadId })
+          .pipe(Effect.flip);
+        assert.include(String(refused.cause), "still running background agents");
+
+        yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("stop-kept"),
+          threadId,
+        });
+        yield* drainUnconfirmedStop;
+        assert.deepEqual(
+          interrupts.map((interrupt) => interrupt.providerTurnId),
+          [codexTurn.id],
+        );
+        const stopped = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(stopped.runs[0]?.status, "rolled_back");
+        assert.isEmpty(stopped.providerThreads[0]?.pendingBackgroundTasks ?? []);
+
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("next"),
+          threadId,
+          messageId: MessageId.make("message:next"),
+          text: "Next",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* worker.drain();
+        const next = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(started, 2);
+        assert.isUndefined(next.providerThreads[0]?.rollbackKeptBackgroundWork);
+        return;
+      }
       const otherBackgroundTasks = [{ ...backgroundTasks[0]!, taskId: "other-sleep" }];
       const subagentThread = (name: string) =>
         Effect.gen(function* () {
@@ -1163,6 +1232,10 @@ const stopEarlierBackgroundWork = ({
 
 it.effect("Stop reaches background work an earlier provider thread still runs", () =>
   stopEarlierBackgroundWork({}),
+);
+
+it.effect("Work a rewind kept running is shown, protected from settling and ended by Stop", () =>
+  stopEarlierBackgroundWork({ keptThroughRollback: true }),
 );
 
 it.effect("Stop settles workflow members without subagent turn items", () =>
