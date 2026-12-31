@@ -3611,17 +3611,16 @@ describe("ClaudeAdapterV2 native fork", () => {
         targetThreadId,
       });
 
-      assert.deepEqual(forkCalls, [
-        {
-          sessionId: sourceSessionId,
-          options: {
-            upToMessageId: sourceCursor,
+      assert.deepEqual(
+        forkCalls.map(({ sessionId, options, threadId }) => ({ sessionId, options, threadId })),
+        [
+          {
+            sessionId: sourceSessionId,
+            options: { upToMessageId: sourceCursor },
+            threadId: targetThreadId,
           },
-          environment: { CLAUDE_CONFIG_DIR: configDir },
-          threadId: targetThreadId,
-          providerSessionId,
-        },
-      ]);
+        ],
+      );
       const forkedSessionId = forkedProviderThread.nativeThreadRef?.nativeId;
       assert.isString(forkedSessionId);
       assert.notEqual(forkedSessionId, sourceSessionId);

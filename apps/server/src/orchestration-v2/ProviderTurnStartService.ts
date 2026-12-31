@@ -36,7 +36,9 @@ import {
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -251,6 +253,61 @@ export const findBaselineSourceOrdinal = Effect.fn("findBaselineSourceOrdinal")(
       : undefined;
   }
   return undefined;
+});
+
+const NATIVE_FORK_PENDING = "native-fork-pending" as const;
+
+/**
+ * Runs a start's native fork in the caller's scope. Copying a long conversation takes minutes and
+ * does not touch the checkout, so a slow one outlives the start, which gives up its checkout lease
+ * and picks the same copy up when it starts again.
+ */
+const makeNativeFork = Effect.fnUntraced(function* (
+  holdForTurnStart: ProviderSessionManager.ProviderSessionManagerV2Shape["holdForTurnStart"],
+) {
+  type Session = ProviderAdapter.ProviderAdapterV2SessionRuntime;
+  type Fork = ReturnType<Session["forkThread"]>;
+  const scope = yield* Effect.scope;
+  let current:
+    | {
+        readonly session: Session;
+        readonly result: Deferred.Deferred<Effect.Success<Fork>, Effect.Error<Fork>>;
+        readonly fiber: Fiber.Fiber<unknown, unknown>;
+      }
+    | undefined;
+  return {
+    isFor: (session: Session) => current?.session === session,
+    /** None while the copy is still being made. */
+    run: Effect.fnUntraced(function* (
+      session: Session,
+      hold: Parameters<typeof holdForTurnStart>[0],
+      fork: Fork,
+    ) {
+      if (current?.session !== session) {
+        if (current !== undefined) yield* Fiber.interrupt(current.fiber);
+        const result = yield* Deferred.make<Effect.Success<Fork>, Effect.Error<Fork>>();
+        // The session must not be released as idle before the start picks the copy up.
+        const fiber = yield* holdForTurnStart(
+          hold,
+          fork.pipe(
+            Effect.onExit((exit) => Deferred.done(result, exit)),
+            Effect.andThen(Effect.never),
+          ),
+        ).pipe(Effect.forkIn(scope));
+        current = { session, result, fiber };
+      }
+      const { result, fiber } = current;
+      const settled = yield* Deferred.await(result).pipe(
+        Effect.result,
+        Effect.timeoutOption("5 seconds"),
+      );
+      if (Option.isSome(settled)) yield* Fiber.interrupt(fiber);
+      return settled;
+    }),
+    settled: Effect.suspend(() =>
+      current === undefined ? Effect.void : Deferred.await(current.result).pipe(Effect.exit),
+    ),
+  };
 });
 
 /**
@@ -1083,6 +1140,7 @@ export const layer: Layer.Layer<
     const start = Effect.fn("orchestrationV2.providerTurnStart.start")(function* (
       input: Parameters<ProviderTurnStartServiceV2Shape["start"]>[0],
       captureStartingRun: (run: OrchestrationV2Run) => void,
+      nativeFork: Effect.Success<ReturnType<typeof makeNativeFork>>,
     ) {
       const { runId, threadId } = input;
       const projection = yield* projectionStore.getTurnStartContext(input.threadId, runId);
@@ -2687,9 +2745,13 @@ export const layer: Layer.Layer<
           let nativeForkFailure: string | undefined;
           if (
             sourceHistoryIntact &&
-            (sourceRun.status === "completed" || sourceRun.status === "waiting") &&
-            (!sourceBusy ||
-              canForkBusySourceNatively(capabilities, sourceProviderTurn?.nativeTurnRef != null))
+            (nativeFork.isFor(session) ||
+              ((sourceRun.status === "completed" || sourceRun.status === "waiting") &&
+                (!sourceBusy ||
+                  canForkBusySourceNatively(
+                    capabilities,
+                    sourceProviderTurn?.nativeTurnRef != null,
+                  ))))
           ) {
             // Rolled-back turns are no longer in the source conversation, so they cannot bound a fork.
             const rolledBackAttemptIds = new Set(
@@ -2707,7 +2769,13 @@ export const layer: Layer.Layer<
               ["messages"],
               { messageIds: [sourceRun.userMessageId] },
             )).messages.find((message) => message.id === sourceRun.userMessageId);
-            const forked = yield* Effect.result(
+            const settledFork = yield* nativeFork.run(
+              session,
+              {
+                providerSessionId,
+                providerThreadId: providerThread.id,
+                runOrdinal: run.ordinal,
+              },
               session.forkThread({
                 sourceProviderThread,
                 sourceRunHasAssistantMessage: projectionStore
@@ -2733,6 +2801,8 @@ export const layer: Layer.Layer<
                 ...(sourceMessage === undefined ? {} : { message: sourceMessage }),
               }),
             );
+            if (Option.isNone(settledFork)) return NATIVE_FORK_PENDING;
+            const forked = settledFork.value;
             if (forked._tag === "Success") return forked.success;
             if (input.willRetry === true) return yield* forked.failure;
             if (!(yield* isCurrentAttemptInStatus("starting"))) return undefined;
@@ -3186,6 +3256,11 @@ export const layer: Layer.Layer<
         return replacement;
       });
       if (loadedProviderThread === undefined) return;
+      if (loadedProviderThread === NATIVE_FORK_PENDING) {
+        // The repeated start captures the same baseline; never let the two write at once.
+        yield* baseline;
+        return NATIVE_FORK_PENDING;
+      }
       if (!(yield* isCurrentAttemptInStatus("starting"))) {
         return;
       }
@@ -3965,51 +4040,59 @@ export const layer: Layer.Layer<
         return yield* Effect.gen(function* () {
           // Storage cleanup removes worktrees under the same lease. Only startup
           // holds it; the provider turn runs after it is released.
-          const { thread } = yield* projectionStore.getThreadRecords(input.threadId, []);
-          const project =
-            thread.worktreePath === null
-              ? Option.getOrUndefined(
-                  yield* projects.getById(thread.projectId, { includeDeleted: true }),
-                )
-              : undefined;
-          const cwd = thread.worktreePath ?? project?.workspaceRoot;
-          // Settling cut-off turns changes what a start reads. Each pass
-          // settles at least one or finds one the provider ended, so this ends.
-          const startSettled = start(input, captureStartingRun).pipe(
-            Effect.repeat({
-              until: (started): started is Exclude<typeof started, typeof CUT_TURN_SETTLED> =>
-                started !== CUT_TURN_SETTLED,
-            }),
-          );
-          // Moving to a compacted session changes what a start reads, so it starts again, once.
-          const startOnCurrentSession = startSettled.pipe(
-            Effect.filterOrElse(
-              (started) => started !== COMPACTION_APPLIED,
-              () => startSettled,
-            ),
-            Effect.map((started) => (started === COMPACTION_APPLIED ? undefined : started)),
-          );
-          const providerTurn = yield* cwd === undefined
-            ? startOnCurrentSession
-            : Effect.suspend(() => {
-                // A thread in the project's own folder also works in the folders it tracks.
-                const startup = withStartupReservation(
-                  fileSystem,
-                  path,
-                  [cwd, ...(project?.trackedFolders ?? []).map((folder) => folder.path)].map(
-                    (folder) => path.resolve(folder),
-                  ),
-                  startOnCurrentSession,
-                );
-                return withTurnStartReservation(
-                  fileSystem,
-                  path,
-                  path.resolve(cwd),
-                  thread.worktreePath === null
-                    ? startup
-                    : withTurnStartLease(path.resolve(thread.worktreePath), startup),
-                );
-              });
+          const nativeFork = yield* makeNativeFork(providerSessions.holdForTurnStart);
+          const withLease = Effect.gen(function* () {
+            const { thread } = yield* projectionStore.getThreadRecords(input.threadId, []);
+            const project =
+              thread.worktreePath === null
+                ? Option.getOrUndefined(
+                    yield* projects.getById(thread.projectId, { includeDeleted: true }),
+                  )
+                : undefined;
+            const cwd = thread.worktreePath ?? project?.workspaceRoot;
+            // Settling cut-off turns changes what a start reads. Each pass
+            // settles at least one or finds one the provider ended, so this ends.
+            const startSettled = start(input, captureStartingRun, nativeFork).pipe(
+              Effect.repeat({
+                until: (started): started is Exclude<typeof started, typeof CUT_TURN_SETTLED> =>
+                  started !== CUT_TURN_SETTLED,
+              }),
+            );
+            // Moving to a compacted session changes what a start reads, so it starts again, once.
+            const startOnCurrentSession = startSettled.pipe(
+              Effect.filterOrElse(
+                (started) => started !== COMPACTION_APPLIED,
+                () => startSettled,
+              ),
+              Effect.map((started) => (started === COMPACTION_APPLIED ? undefined : started)),
+            );
+            return yield* cwd === undefined
+              ? startOnCurrentSession
+              : Effect.suspend(() => {
+                  // A thread in the project's own folder also works in the folders it tracks.
+                  const startup = withStartupReservation(
+                    fileSystem,
+                    path,
+                    [cwd, ...(project?.trackedFolders ?? []).map((folder) => folder.path)].map(
+                      (folder) => path.resolve(folder),
+                    ),
+                    startOnCurrentSession,
+                  );
+                  return withTurnStartReservation(
+                    fileSystem,
+                    path,
+                    path.resolve(cwd),
+                    thread.worktreePath === null
+                      ? startup
+                      : withTurnStartLease(path.resolve(thread.worktreePath), startup),
+                  );
+                });
+          });
+          let providerTurn = yield* withLease;
+          while (providerTurn === NATIVE_FORK_PENDING) {
+            yield* nativeFork.settled;
+            providerTurn = yield* withLease;
+          }
           if (providerTurn !== undefined && "worktreeSetup" in providerTurn) {
             yield* providerTurn.worktreeSetup;
           } else if (providerTurn !== undefined) {
