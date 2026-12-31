@@ -256,6 +256,10 @@
       "types": "./src/projectSettings.ts",
       "import": "./src/projectSettings.ts"
     },
+    "./repositoryProjects": {
+      "types": "./src/repositoryProjects.ts",
+      "import": "./src/repositoryProjects.ts"
+    },
     "./t3ProjectFile": {
       "types": "./src/t3ProjectFile.ts",
       "import": "./src/t3ProjectFile.ts"

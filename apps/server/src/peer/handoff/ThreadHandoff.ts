@@ -20,7 +20,6 @@ import {
   type ThreadHandoffOption,
   type ThreadHandoffAttachmentNotice,
   type ThreadHandoffAttachmentUpload,
-  type ThreadHandoffProjectChoice,
   type ThreadId,
   type ThreadToolOverrides,
   TurnItemId,
@@ -42,11 +41,12 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import { projectsWithRepository } from "@t3tools/shared/repositoryProjects";
 
 import { runtimeModeRank } from "../../mcp/delegatedTaskModes.ts";
 import type * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { AttachmentToolkit } from "../../mcp/toolkits/attachment/tools.ts";
-import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
+import { type ProjectListRow, ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
@@ -418,15 +418,11 @@ const make = Effect.gen(function* () {
             .resolve(here.workspaceRoot)
             .pipe(Effect.orElseSucceed(() => null)))?.canonicalKey;
     const listProjects = Effect.gen(function* () {
-      const found: Array<
-        ThreadHandoffProjectChoice & {
-          readonly repositoryIdentity?: { readonly canonicalKey: string } | null | undefined;
-        }
-      > = [];
+      const found: Array<ProjectListRow> = [];
       let cursor: number | null = 0;
       while (cursor !== null) {
         const page: {
-          readonly projects: Readonly<typeof found>;
+          readonly projects: ReadonlyArray<ProjectListRow>;
           readonly nextCursor: number | null;
         } = yield* forwarding
           .call(scope, ProjectToolkit.tools.t3_project_list, environmentId, { limit: 100, cursor })
@@ -436,7 +432,7 @@ const make = Effect.gen(function* () {
       }
       return found;
     });
-    const choices = (found: Effect.Success<typeof listProjects>) => [
+    const choices = (found: ReadonlyArray<ProjectListRow>) => [
       ...new Map(
         found.map(({ id, title, workspaceRoot }) => [id, { id, title, workspaceRoot }]),
       ).values(),
@@ -451,9 +447,7 @@ const make = Effect.gen(function* () {
         ...(projectChoices.length > 0 ? { projectChoices } : {}),
       } as const;
     }
-    const matches = choices(
-      (yield* listProjects).filter((project) => project.repositoryIdentity?.canonicalKey === key),
-    );
+    const matches = choices(projectsWithRepository(yield* listProjects, key));
     if (matches.length === 1) return { projectId: matches[0]!.id, reason: null } as const;
     return {
       projectId: null,
