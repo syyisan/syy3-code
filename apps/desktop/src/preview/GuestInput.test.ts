@@ -249,7 +249,7 @@ describe("preview guest input", () => {
       expect(document.activeElement).toBe(expected);
       stuckPressEnds.resolve();
       await stuck;
-      expect(Object.keys(context)).toEqual(["document"]);
+      expect(Object.keys(context)).toEqual(["document", "window"]);
     },
   );
 
