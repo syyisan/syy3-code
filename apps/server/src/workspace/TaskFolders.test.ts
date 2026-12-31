@@ -878,7 +878,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         yield* restore;
         assert.deepEqual(recreated, []);
 
-        yield* fileSystem.remove(checkout, { recursive: true });
+        yield* removeOnceReleased(checkout);
         yield* restore;
         assert.deepEqual(recreated, [checkout]);
       }),
@@ -922,7 +922,7 @@ for (const kind of ["link", "gitfile", "commondir"]) {
           state.trackedFolders = tracked(api).map((folder) => ({ ...folder, discovered: true }));
           const refused = yield* Effect.flip(restore);
           assert.include(refused.detail, `${path.join(api, ".git")} may lead onto another`);
-          yield* fileSystem.remove(path.join(taskFolder.root, "api"), { recursive: true });
+          yield* removeOnceReleased(path.join(taskFolder.root, "api"));
           state.trackedFolders = tracked(api);
           yield* restore;
         }),
@@ -1538,7 +1538,7 @@ it.live("leaves a project's layout commands out for a request that may not run t
       const { taskFolder } = yield* create("feature");
       assert.equal(yield* fileSystem.readFileString(ran), "create\n");
       // A missing checkout comes back plain, and the folder goes without the project's teardown.
-      yield* fileSystem.remove(path.join(taskFolder.root, "api"), { recursive: true });
+      yield* removeOnceReleased(path.join(taskFolder.root, "api"));
       yield* run(api, "worktree", "prune");
       yield* taskFolders.restore({
         taskFolder,
@@ -1659,7 +1659,7 @@ it.live.each([{ linked: false }, { linked: true }])(
 
         // A folder that went missing is rebuilt by the same command, not as a bare checkout.
         const taskFolders = yield* TaskFolders.TaskFolders;
-        yield* fileSystem.remove(taskFolder.root, { recursive: true });
+        yield* removeOnceReleased(taskFolder.root);
         yield* run(mono, "worktree", "prune");
         yield* taskFolders.restore({
           taskFolder,
@@ -2815,7 +2815,7 @@ it.live(
         const { taskFolder } = yield* create("feature");
         const packages = path.join(taskFolder.root, "packages");
 
-        yield* fileSystem.remove(packages, { recursive: true });
+        yield* removeOnceReleased(packages);
         yield* fileSystem.writeFileString(packages, "not a folder\n");
         const failed = yield* (yield* TaskFolders.TaskFolders)
           .restore({
@@ -2950,7 +2950,7 @@ it.live("removes and restores a thread folder without layout commands nobody app
       yield* writeLayout("create-2", "remove-2");
 
       // A missing checkout comes back plain.
-      yield* fileSystem.remove(kept!.worktree.path, { recursive: true });
+      yield* removeOnceReleased(kept!.worktree.path);
       yield* run(project, "worktree", "prune");
       yield* taskFolders.restore({
         taskFolder: keptFolder,
@@ -2975,7 +2975,7 @@ it.live("removes and restores a thread folder without layout commands nobody app
 
       // Approved as written now, both run again.
       yield* approveLayoutCommands;
-      yield* fileSystem.remove(kept!.worktree.path, { recursive: true });
+      yield* removeOnceReleased(kept!.worktree.path);
       yield* run(project, "worktree", "prune");
       yield* taskFolders.restore({
         taskFolder: keptFolder,
@@ -3500,14 +3500,14 @@ it.live.each(submoduleWork)("looks inside a submodule with $name", (testCase) =>
 it.live("keeps the branch of a checkout whose folder is gone while only it holds commits", () =>
   withState(() =>
     Effect.gen(function* () {
-      const { fileSystem, path, run, repository, tmp } = yield* fixture;
+      const { path, run, repository, tmp } = yield* fixture;
       const taskFolders = yield* TaskFolders.TaskFolders;
       const shop = yield* repository("shop");
       const worktreePath = path.join(tmp, "checkout");
       const checkout = { repositoryPath: shop, worktreePath };
       yield* run(shop, "worktree", "add", "-q", "-b", "feature/new", worktreePath);
       yield* run(worktreePath, "commit", "--allow-empty", "-m", "work");
-      yield* fileSystem.remove(worktreePath, { recursive: true });
+      yield* removeOnceReleased(worktreePath);
 
       assert.match(
         (yield* taskFolders.checkoutWork(checkout, "feature/new")) ?? "",
