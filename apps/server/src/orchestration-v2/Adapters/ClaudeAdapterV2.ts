@@ -11175,6 +11175,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           return liveQuery;
         });
 
+        // `scope` says the same but is missing from init, so a failure read from it on a CLI
+        // without `source` would never be cleared by the next healthy init.
+        const isEveryProjectMcpSource = (source: string | undefined) =>
+          source === "user" || source === "managed" || source === "enterprise";
+
         /** Claude reports a server that needs a sign-in only in its status, which settles after start. */
         const announceMcpSignIns = Effect.fn("ClaudeAdapterV2.announceMcpSignIns")(function* (
           liveQuery: ClaudeLiveQueryContext,
@@ -11220,12 +11225,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             // Every claude.ai connector the user never connected reports this too.
             if (status.scope === "claudeai" || status.name === CLAUDE_T3_MCP_SERVER) continue;
             const { threadId } = context.input;
+            const everyProject = isEveryProjectMcpSource(status.source);
             if (status.status === "connected") {
               yield* mcpSessions.reportStartup(
                 threadId,
                 adapterOptions.instanceId,
                 status.name,
                 null,
+                { everyProject },
               );
             }
             if (status.status !== "needs-auth" && status.status !== "failed") continue;
@@ -11244,7 +11251,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   : {}),
                 ...(detail === undefined ? {} : { detail }),
               },
-              yield* currentSettings,
+              { settings: yield* currentSettings, everyProject },
             );
             if (needsSignIn) {
               if (announcedMcpSignIns.has(key)) continue;
@@ -11318,7 +11325,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 adapterOptions.instanceId,
                 server,
                 { canDisable: true, reason: "left-out" },
-                yield* currentSettings,
+                { settings: yield* currentSettings },
               );
               if (failure !== undefined) listed.push(mcpFailureKey(failure));
             }
@@ -17348,6 +17355,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                           adapterOptions.instanceId,
                           server.name,
                           null,
+                          { everyProject: isEveryProjectMcpSource(server.source) },
                         );
                       }
                     }

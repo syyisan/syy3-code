@@ -835,7 +835,7 @@ export const layerWithOptions = (
               providerInstanceId,
               name,
               { canDisable: true, reason: "unset-variables", unsetVariables },
-              settings,
+              { settings },
             );
             if (failure !== undefined) listed.push(mcpFailureKey(failure));
           }

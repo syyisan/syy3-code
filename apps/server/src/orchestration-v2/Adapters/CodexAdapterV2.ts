@@ -3881,8 +3881,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     adapterOptions.instanceId,
                     name,
                     null,
-                    undefined,
-                    load,
+                    { load },
                   );
                 }
                 continue;
@@ -3903,8 +3902,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       ? { signIn: { threadId, providerThreadId: context.providerThread.id } }
                       : { detail: failure.message }),
                   },
-                  yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined)),
-                  load,
+                  {
+                    settings: yield* serverSettings.getSettings.pipe(
+                      Effect.orElseSucceed(() => undefined),
+                    ),
+                    load,
+                  },
                 );
                 if (row !== undefined) startupFailures.push(mcpFailureKey(row));
               }
