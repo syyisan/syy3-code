@@ -384,6 +384,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1168 Codex のアダプター](upstream-ledger/syy3-1168-codex.md)
 - [#1208 0.1.18 の残り、束 A: サーバーの読み取り、予約タスクとターン、委譲、Git](upstream-ledger/syy3-1208-a.md)
 - [#1166・#1168 0.1.18 の残り、停止まわり](upstream-ledger/syy3-1166-stop.md)
+- [#1168 使用量の集計と、プロバイダーの更新](upstream-ledger/syy3-1168-usage.md)
 - [#1208 0.1.18 の残り、束 B: プロバイダー](upstream-ledger/syy3-1208-b.md)
 - [#1208 0.1.18 の残り、束 D: GitLab・GitHub、内蔵ブラウザー、入力欄、タイムライン](upstream-ledger/syy3-1208-d.md)
 - [#1208 0.1.18 の残り、束 E: 添付ファイルの文の取り出し](upstream-ledger/syy3-1208-e.md)

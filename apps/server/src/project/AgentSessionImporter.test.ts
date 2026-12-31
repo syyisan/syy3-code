@@ -106,6 +106,7 @@ function candidate(
       providerSessionId,
       title: "Imported thread",
       model: modelSelection.model,
+      contextTokens: null as number | null,
       createdAt: timestamp,
       updatedAt: timestamp,
       omittedMessageCount: 0,
@@ -1201,6 +1202,42 @@ it.effect("certifies new native history only with its messages after a partial i
     expect(Option.getOrThrow(yield* runtimes.getByThreadId({ threadId }))).toMatchObject({
       runtimePayload: { importedTranscripts: [continued.source] },
     });
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("re-import updates how full an imported thread's context is", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const first = candidate(
+      CLAUDE_MODEL_SELECTION,
+      "7a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+      "claudeAgent",
+    );
+    first.thread.contextTokens = 100_000;
+    const threadId = importId(first);
+    yield* (yield* makeImporter([first])).run;
+    // The window a client opens the thread with.
+    const usedTokens = projections
+      .getThreadSnapshotWindow(threadId, { rowLimit: 10 })
+      .pipe(
+        Effect.map(({ projection }) => projection.providerThreads[0]?.contextUsage?.usedTokens),
+      );
+    expect(yield* usedTokens).toBe(100_000);
+
+    const continued = candidate(
+      CLAUDE_MODEL_SELECTION,
+      "7a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+      "claudeAgent",
+    );
+    continued.source.size = 200;
+    continued.source.mtimeMs = 3;
+    continued.thread.contextTokens = 300_000;
+    continued.thread.messages.push(
+      { role: "user", text: "Continue in the terminal", createdAt: timestamp },
+      { role: "assistant", text: "Continued in the terminal", createdAt: timestamp },
+    );
+    expect(yield* (yield* makeImporter([continued])).run).toMatchObject({ skippedCount: 0 });
+    expect(yield* usedTokens).toBe(300_000);
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 

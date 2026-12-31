@@ -1602,7 +1602,13 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
       const recovered = yield* instance.snapshot.getSnapshot;
       const expectedReads = !scenario.enabled ? 0 : shouldRecover ? 2 : 1;
       assert.strictEqual(usageReads, expectedReads);
-      if (recovery) assert.deepStrictEqual(Array.from(yield* Fiber.join(recovery)), [recovered]);
+      // The version advisory reads the disk, so it can land between the two snapshots.
+      if (recovery) {
+        assert.deepStrictEqual(
+          Array.from(yield* Fiber.join(recovery), (snapshot) => snapshot.usageLimits),
+          [recovered.usageLimits],
+        );
+      }
       assert.strictEqual(
         recovered.usageLimits?.unavailable?.reason,
         shouldRecover ? undefined : initialReason,
@@ -1795,12 +1801,13 @@ const npmGlobalInstall = (prefix: string, packagePath: ReadonlyArray<string>, bi
   const link = NodePath.join(prefix, "bin", "opencode");
   NodeFS.mkdirSync(NodePath.dirname(link), { recursive: true });
   NodeFS.symlinkSync(target, link);
+  NodeFS.writeFileSync(NodePath.join(prefix, "bin", "npm"), "#!/bin/sh\n", { mode: 0o755 });
   return link;
 };
 const resolveUpdate = (generation: "v1" | "v2", binaryPath: string) =>
   ProviderMaintenance.resolveProviderMaintenanceCapabilitiesEffect(openCodeUpdateFor(generation), {
     binaryPath,
-    env: { PATH: "" },
+    env: { PATH: NodePath.dirname(binaryPath) },
   }).pipe(
     Effect.provideService(
       ChildProcessSpawner.ChildProcessSpawner,

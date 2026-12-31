@@ -270,6 +270,7 @@ describe("scan cache round trip", () => {
         ...encoded,
         version,
         piCacheWrite1h: undefined,
+        codexRepeatedSnapshot: undefined,
         files: {
           ...encoded.files,
           "/gone.jsonl": {
@@ -317,51 +318,8 @@ describe("scan cache round trip", () => {
     },
   );
 
-  it("re-parses a v14 Codex entry that skipped records and restarts a clean one when it grows", () => {
-    const codex = (malformedRecords: readonly number[]): CachedFile => ({
-      size: 10,
-      mtimeMs: 100,
-      provider: "codex",
-      records: [record({ provider: "codex", model: "gpt-6-astra", dedupeKey: null })],
-      tailRecords: [],
-      malformedRecords,
-      position: position({
-        state: { ...initialCodexScanState(), model: "gpt-6-astra", sessionId: "session-a" },
-      }),
-    });
-    const original: ScanCache = new Map([
-      ["/skipped-codex.jsonl", codex([1])],
-      ["/clean-codex.jsonl", codex([])],
-    ]);
-    const v14 = { ...parse(makeScanCacheWriter()(original, {})), version: 14 };
-
-    const restored = decodeScanCache(JSON.parse(JSON.stringify(v14)), TEST_FORMAT_MAP);
-    expect(restored.get("/skipped-codex.jsonl")).toEqual({
-      ...codex([1]),
-      size: -1,
-      position: { resumeOffset: 0, guardLength: 0, guardHash: 0, state: null },
-    });
-    // Served while unchanged, but its state predates the latest snapshot time, so it cannot resume.
-    expect(restored.get("/clean-codex.jsonl")).toEqual({
-      ...codex([]),
-      position: { resumeOffset: 0, guardLength: 0, guardHash: 0, state: null },
-    });
-    // The migrated entries persist without a state and load again under the current version.
-    expect(decodeScanCache(parse(makeScanCacheWriter()(restored, {})), TEST_FORMAT_MAP)).toEqual(
-      restored,
-    );
-  });
-
-  it("restarts a grown v15 Codex entry, whose baseline time can be older than its totals", () => {
-    const request = {
-      input_tokens: 100,
-      cached_input_tokens: 0,
-      cache_write_input_tokens: 0,
-      output_tokens: 20,
-      reasoning_output_tokens: 0,
-      total_tokens: 120,
-    };
-    const entry: CachedFile = {
+  it("re-parses Codex entries saved before repeated snapshots kept their pending requests", () => {
+    const codex: CachedFile = {
       size: 10,
       mtimeMs: 100,
       provider: "codex",
@@ -369,23 +327,24 @@ describe("scan cache round trip", () => {
       tailRecords: [],
       malformedRecords: [],
       position: position({
-        state: {
-          ...initialCodexScanState(),
-          model: "gpt-6-astra",
-          lastCumulativeUsage: request,
-          latestCumulativeAtMs: 1_786_000_000_000,
-        },
+        state: { ...initialCodexScanState(), model: "gpt-6-astra", sessionId: "session-a" },
       }),
     };
-    const current = parse(makeScanCacheWriter()(new Map([["/codex.jsonl", entry]]), {}));
+    const older = {
+      ...parse(makeScanCacheWriter()(new Map([["/codex.jsonl", codex]]), {})),
+      codexRepeatedSnapshot: undefined,
+    };
 
-    expect(
-      decodeScanCache({ ...current, version: 15 }, TEST_FORMAT_MAP).get("/codex.jsonl"),
-    ).toEqual({
-      ...entry,
+    const restored = decodeScanCache(older, TEST_FORMAT_MAP);
+    expect(restored.get("/codex.jsonl")).toEqual({
+      ...codex,
+      size: -1,
       position: { resumeOffset: 0, guardLength: 0, guardHash: 0, state: null },
     });
-    expect(decodeScanCache(current, TEST_FORMAT_MAP).get("/codex.jsonl")).toEqual(entry);
+    // The migrated entries persist without a state and load again under the current version.
+    expect(decodeScanCache(parse(makeScanCacheWriter()(restored, {})), TEST_FORMAT_MAP)).toEqual(
+      restored,
+    );
   });
 
   it("re-parses a Claude transcript cached before 1-hour cache writes were counted", () => {
