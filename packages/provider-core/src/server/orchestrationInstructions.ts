@@ -6,7 +6,7 @@ import type { McpToolExposureMode } from "./mcpSession.ts";
 export const t3CodeOrchestrationSections = (nativeSubagents = true): ReadonlyArray<string> => [
   `## ${APP_NAME} orchestration
 
-Ordinary coding tasks need no T3 tools.
+Ordinary coding tasks need no T3 tools. Asked about the running ${APP_NAME} app: T3 tools first (\`t3_environment_read\`), then files/web.
 
 - ${
     nativeSubagents
