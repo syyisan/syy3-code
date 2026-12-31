@@ -395,6 +395,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1236 Btrfs・Wayland・Chrome サンドボックスと、サービス使用中のデスクトップの起動](upstream-ledger/syy3-1236.md)
 - [#1172 端末パネルとコマンド出力の不具合と性能](upstream-ledger/syy3-1172-terminal.md)
 - [#1175 組 1: 入力欄の編集、貼り付け、カーソル](upstream-ledger/syy3-1175-editor.md)
+- [#1175 組 2: `@`・`$`・`/` のメニューと、モデル名の表示](upstream-ledger/syy3-1175-menus.md)
 - [#1237 Windows の作業ツリーの大文字・小文字と、後から入れた CLI のサインイン](upstream-ledger/syy3-1237.md)
 
 ## 台帳の書き方

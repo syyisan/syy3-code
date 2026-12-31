@@ -24,14 +24,14 @@ it("keeps composer chip labels separate from the prompt when masking prices", as
   await Promise.resolve();
   expect(masked()).toEqual([]);
   paragraph.prepend("$");
-  prompt.data = "25";
+  prompt.data = "250";
   await Promise.resolve();
   expect(masked()).toEqual([]);
 
   label.textContent = "demo@example.org";
-  prompt.data = " $25";
+  prompt.data = " $250";
   await Promise.resolve();
-  expect(masked().sort()).toEqual(["$25", "demo@example.org"]);
+  expect(masked().sort()).toEqual(["$250", "demo@example.org"]);
 });
 
 it("masks pasted and streamed credentials without editing the underlying message", async () => {
