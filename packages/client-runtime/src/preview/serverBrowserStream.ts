@@ -24,6 +24,7 @@ export interface PreviewStreamControl {
   readonly controller: "agent" | "you" | "another-viewer" | "unclaimed";
   readonly generation: number;
   readonly dialog: null | {
+    readonly dialogId?: string;
     readonly type: string;
     readonly message: string;
     readonly defaultValue: string;
@@ -58,6 +59,7 @@ const isPreviewStreamDialog = (value: unknown): value is PreviewStreamControl["d
     typeof value.message === "string" &&
     "defaultValue" in value &&
     typeof value.defaultValue === "string" &&
+    (!("dialogId" in value) || typeof value.dialogId === "string") &&
     (!("authChallengeId" in value) || typeof value.authChallengeId === "string"));
 
 /** Coordinates are page CSS px. */
@@ -66,6 +68,8 @@ export type PreviewStreamInput =
   | { readonly type: "releaseControl" }
   | {
       readonly type: "dialog";
+      /** The dialog the person saw; another may have opened since. */
+      readonly dialogId?: string | undefined;
       readonly accept: boolean;
       readonly promptText?: string;
       readonly authChallengeId?: string | undefined;
@@ -214,6 +218,25 @@ export const previewStreamModifiers = (event: {
   (event.ctrlKey ? 2 : 0) |
   (event.metaKey ? 4 : 0) |
   (event.shiftKey ? 8 : 0);
+
+/**
+ * Whether a key held with Ctrl or Cmd would edit the hidden input that forwards keys to the page.
+ * That edit puts the input's sentinel in its undo history, and undo then types it into the page.
+ */
+export const previewStreamShortcutEditsInput = (event: {
+  readonly key: string;
+  readonly altKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly metaKey: boolean;
+  readonly shiftKey: boolean;
+}): boolean =>
+  (event.ctrlKey || event.metaKey) &&
+  (event.key === "Backspace" ||
+    event.key === "Delete" ||
+    (event.key.toLowerCase() === "z" &&
+      event.ctrlKey !== event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey));
 
 export interface PreviewStreamTarget {
   readonly access: DeviceHubAccess;

@@ -396,6 +396,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1172 端末パネルとコマンド出力の不具合と性能](upstream-ledger/syy3-1172-terminal.md)
 - [#1264 vite-plus 1.12.0](upstream-ledger/syy3-1264.md)
 - [#1237 Windows の作業ツリーの大文字・小文字と、後から入れた CLI のサインイン](upstream-ledger/syy3-1237.md)
+- [#1172 内蔵ブラウザーと HTML プレビューの不具合と性能](upstream-ledger/syy3-1172-browser.md)
 
 ## 台帳の書き方
 

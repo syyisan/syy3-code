@@ -59,6 +59,7 @@ import {
   type PullRequestTimelineThread,
 } from "./pullRequestDetail.logic";
 import { canEditPullRequestComment } from "@t3tools/client-runtime/pull-request-editing";
+import { TranslatedText } from "../translation/ContentTranslation";
 import { PullRequestMarkdown } from "./PullRequestMarkdown";
 import { PullRequestMoreReplies } from "./PullRequestMoreReplies";
 import { PullRequestMarkdownEditor } from "./PullRequestMarkdownEditor";
@@ -123,12 +124,16 @@ function TimelineBody({
   return (
     <div className="mt-3">
       {markdown ? (
-        <PullRequestMarkdown
-          text={body}
-          cwd={cwd}
-          environmentId={environmentId}
-          threadRef={threadRef}
-        />
+        <TranslatedText text={body}>
+          {(shown) => (
+            <PullRequestMarkdown
+              text={shown.text}
+              cwd={cwd}
+              environmentId={environmentId}
+              threadRef={threadRef}
+            />
+          )}
+        </TranslatedText>
       ) : (
         <p className="whitespace-pre-wrap text-xs text-muted-foreground">{body}</p>
       )}

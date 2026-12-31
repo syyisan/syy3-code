@@ -4,6 +4,7 @@ import { MessageSquareIcon, Trash2Icon, XIcon } from "lucide-react";
 import { T, useGT } from "gt-react";
 import { useRef, useState } from "react";
 
+import { useAskingHowToSend } from "../translation/ContentTranslation";
 import { Button } from "../ui/button";
 import { OpenPopupRegistration } from "../ui/open-popups";
 import { Popover, PopoverClose, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
@@ -46,6 +47,7 @@ export function PullRequestComposer({
 }) {
   const gt = useGT();
   const term = changeRequestTermKind(sourceControlClients.get(detail.provider).changeRequest);
+  const askingHowToSend = useAskingHowToSend();
   const [open, setOpen] = useState(false);
   const [reviewPending, setReviewPending] = useState(false);
   const [requestedMode, setRequestedMode] = useState<"comment" | "review">("comment");
@@ -77,7 +79,11 @@ export function PullRequestComposer({
   return (
     <Popover
       open={open}
-      onOpenChange={(next) => {
+      onOpenChange={(next, details) => {
+        if (!next && askingHowToSend) {
+          details.cancel();
+          return;
+        }
         if (next) setRequestedMode(reviewStarted ? "review" : "comment");
         setOpen(next);
       }}

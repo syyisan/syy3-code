@@ -110,6 +110,7 @@ overrides:
   "@legendapp/list": 3.9.0
   "@pierre/diffs": 1.7.0-beta.4
   dbus-next: 0.10.2
+  playwright-core: 1.64.1
   node-pty: 1.2.0-beta.15
   app-builder-lib: 26.16.1
   electron-updater: 6.8.9
@@ -232,6 +233,8 @@ patchedDependencies:
   # numbers in a thread pop-out.
   "@pierre/diffs@1.7.0-beta.4": patches/@pierre__diffs@1.7.0-beta.4.patch
   dbus-next@0.10.2: patches/dbus-next@0.10.2.patch
+  # Bounds page snapshots inside the page, so a large one is not serialized and sent to be cut.
+  playwright-core@1.64.1: patches/playwright-core@1.64.1.patch
   node-pty@1.2.0-beta.15: patches/node-pty@1.2.0-beta.15.patch
   # Observe the owned host exit independently of descendants retaining its stdio.
   "@muse-code/sdk@1.4.6": patches/@muse-code__sdk@1.4.6.patch

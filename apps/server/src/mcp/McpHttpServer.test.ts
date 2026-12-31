@@ -563,6 +563,42 @@ it.effect("saves the uncapped screenshot while the agent sees the capped one", (
   ).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("saves a screenshot from a host that returns only its URL and pixels", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+      const connected = yield* Deferred.make<void>();
+      const png =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+      const events = yield* broker.connect({ clientId: "mcp-save-only-client", environmentId });
+      yield* Stream.runForEach(events, (event) => {
+        if (event.type === "connected") return Deferred.succeed(connected, undefined);
+        expect(event.request.input).toEqual({ fullScreenshot: true, pageDetailsRequired: false });
+        return broker.respond({
+          clientId: "mcp-save-only-client",
+          connectionId: event.connectionId,
+          requestId: event.request.requestId,
+          ok: true,
+          result: {
+            url: "http://example.test/",
+            screenshot: { mimeType: "image/png", data: png, width: 1, height: 1 },
+          },
+        });
+      }).pipe(Effect.forkScoped);
+      yield* Deferred.await(connected);
+
+      const snapshot = yield* callSnapshot({ tabId: alternateTabId, save: true });
+      expect(snapshot.structuredContent).toEqual({
+        url: "http://example.test/",
+        screenshotPath: expect.any(String),
+      });
+      const { screenshotPath } = snapshot.structuredContent as { readonly screenshotPath: string };
+      const saved = yield* (yield* FileSystem.FileSystem).readFile(screenshotPath);
+      expect(Buffer.from(saved).toString("base64")).toBe(png);
+    }),
+  ).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("keeps screenshot results only for provider instances that recover them", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -601,7 +637,7 @@ it.effect("names the screenshot destination when saving it fails", () =>
       const snapshot = yield* callSnapshot({ tabId: alternateTabId, save: true });
       const text = snapshot.content[0]?.type === "text" ? snapshot.content[0].text : "";
 
-      expect(inputs).toEqual([{ fullScreenshot: true }]);
+      expect(inputs).toEqual([{ fullScreenshot: true, pageDetailsRequired: false }]);
       expect(snapshot.isError).toBe(true);
       expect(text).toMatch(/^Preview snapshot failed: Could not save preview screenshot to /);
       expect(text).toContain(config.browserArtifactsDir);
@@ -923,6 +959,51 @@ it.effect("bounds large ARIA trees without dropping every server locator", () =>
       );
     }),
   ).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "keeps console problems and failed requests when a large ARIA tree fills the snapshot",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const problems = [
+          { level: "error", text: "boom-load", timestamp: "t" },
+          { level: "warning", text: "deprecated", timestamp: "t" },
+        ];
+        const request = { url: "http://localhost/", method: "GET", failed: false, timestamp: "t" };
+        const failures = [
+          { ...request, status: 404 },
+          { ...request, status: null, failed: true },
+        ];
+        yield* serveSnapshots("mcp-preserve-failures", {
+          ...snapshotResult,
+          accessibilityTree: '- button "Order" [ref=t3-snapshot-e0]\n'.repeat(2_000),
+          visibleText: "Order\n".repeat(2_000),
+          consoleEntries: [
+            ...problems,
+            ...Array.from({ length: 30 }, () => ({ level: "log", text: "ok", timestamp: "t" })),
+          ],
+          networkEntries: [
+            ...failures,
+            ...Array.from({ length: 30 }, () => ({ ...request, status: 200 })),
+          ],
+        });
+        const snapshot = yield* callSnapshot({ includeImage: false });
+        expect(snapshot.structuredContent).toMatchObject({
+          consoleEntries: problems,
+          networkEntries: failures,
+        });
+        const body = snapshot.content[1];
+        const text = body?.type === "text" ? body.text : "";
+        expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(
+          McpHttpServer.MAX_SNAPSHOT_TEXT_BYTES,
+        );
+        const { accessibilityTree } = decodeJsonText(text) as {
+          readonly accessibilityTree: string;
+        };
+        expect(accessibilityTree.length).toBeGreaterThan(5_000);
+      }),
+    ).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("keeps the snapshot text under the agent's output ceiling", () =>

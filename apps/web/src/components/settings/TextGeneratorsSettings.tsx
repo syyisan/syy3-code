@@ -272,6 +272,7 @@ const TASKS = [
     label: msg("Commit messages, pull requests, and branch names"),
   },
   { key: "speechPostProcessingModelSelection", label: msg("Voice transcript cleanup") },
+  { key: "contentTranslationModelSelection", label: msg("Pull request and issue translation") },
 ] as const;
 
 /**
@@ -299,6 +300,8 @@ function TextGeneratorWizard({
   ) => void;
   readonly newId: (preset: TextGeneratorPreset) => ProviderInstanceId;
 }) {
+  const translatesContent =
+    useServerConfigs().get(environmentId)?.environment.capabilities.contentTranslation === true;
   const messages = useMessages();
   const gt = useGT();
   const formId = useId();
@@ -525,7 +528,9 @@ function TextGeneratorWizard({
               </p>
               {/* One grid for all rows, so pickers and Test buttons line up in columns. */}
               <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-4">
-                {TASKS.map((task) => (
+                {TASKS.filter(
+                  (task) => task.key !== "contentTranslationModelSelection" || translatesContent,
+                ).map((task) => (
                   <TextGenerationTaskPicker
                     key={task.key}
                     environmentId={environmentId}
