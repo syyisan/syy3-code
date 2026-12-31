@@ -482,6 +482,8 @@ describe("environment theme", () => {
               path.join(previous, "shared", "themes", "nightfall.json"),
               encodeThemeFile(NIGHTFALL_THEME),
             );
+            // A macOS watch does not follow the moved folder, so a client's read finds it missing.
+            if ((yield* HostProcess.Platform) === "darwin") yield* service.read();
             assert.deepEqual(yield* Queue.take(snapshots), []);
             yield* fs.rename(previous, active);
             yield* Deferred.succeed(resumeProbes, undefined);

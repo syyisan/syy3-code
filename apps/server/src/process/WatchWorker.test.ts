@@ -26,13 +26,19 @@ it.live("reports a file's creation, update and removal in a folder that can then
     const folder = path.join(root, "folder");
     const file = path.join(folder, "settings.json");
     yield* fs.makeDirectory(folder);
+    const mac = HostProcess.Platform.defaultValue() === "darwin";
     const next = (tag: string, change: Effect.Effect<void, PlatformError.PlatformError>) =>
       Effect.gen(function* () {
         const ready = yield* Deferred.make<void>();
         const seen = yield* fs
           .watch(folder, { onReady: () => Deferred.doneUnsafe(ready, Exit.void) })
           .pipe(
-            Stream.filter((event) => event._tag === tag && event.path === "settings.json"),
+            Stream.filter(
+              (event) =>
+                event.path === "settings.json" &&
+                // macOS still reports a new file's first edit as part of its creation.
+                (event._tag === tag || (mac && tag === "Update" && event._tag === "Create")),
+            ),
             Stream.runHead,
             Effect.forkChild,
           );
