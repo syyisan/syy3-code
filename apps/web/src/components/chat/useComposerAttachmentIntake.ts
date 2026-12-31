@@ -623,14 +623,15 @@ export function useComposerAttachmentIntake(input: {
       rememberComposerImageSource(file, result.file);
       compressed.push({ id, file: result.file });
     }
-    // Inserting into an open composition duplicates its text. The limit is for Android, which can keep
-    // a word composing while idle and would block a held send.
+    // Inserting into an open composition duplicates its text. Only Android gets a limit: it can keep a
+    // word composing while idle and would block a held send. Elsewhere sending ends the composition,
+    // and a Japanese conversion can stay open for longer than any limit.
     if (
       imageAttachmentsGetChips &&
       compressed.some(({ id }) => isPreparingComposerImage(attachmentTargetKey, id))
     )
       await composerEditorRef.current?.waitForComposition(
-        AbortSignal.timeout(10_000),
+        /Android/.test(navigator.userAgent) ? AbortSignal.timeout(10_000) : undefined,
         attachmentTargetKey,
       );
     pendingInsertion?.dispose();
