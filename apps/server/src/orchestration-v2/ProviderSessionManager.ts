@@ -2581,9 +2581,12 @@ export const layerWithOptions = (
           const hasListeningAgentServer = yield* hasListeningAgentServerFor(
             entry.attachedThreadIds,
           );
+          const holdsSkillHooks =
+            probedRuntime.holdsSkillHooks !== undefined && (yield* probedRuntime.holdsSkillHooks);
           const hasPendingWork =
             hasPendingRuntimeWork ||
             hasListeningAgentServer ||
+            holdsSkillHooks ||
             // Releasing the session drops its background copies, while preparing and once ready.
             (yield* Ref.get(entry.preparingCompactions)) > 0 ||
             (yield* Ref.get(entry.readyCompactions)).size > 0 ||
@@ -2599,11 +2602,16 @@ export const layerWithOptions = (
             if (input.keepIfPending === true) return;
             const now = yield* Clock.currentTimeMillis;
             const pinnedSinceMs = entry.pinnedSinceMs ?? now;
-            // Closing the process would kill work that ends with it (or a listening agent dev server),
-            // so only cap pins it would survive.
+            // Closing the process would kill work that ends with it (or a listening agent dev server,
+            // or a skill's hooks), so only cap pins it would survive.
             const processBound =
               hasPendingRuntimeWork && probedRuntime.backgroundTasksEndWithProcess === true;
-            if (hasListeningAgentServer || processBound || now - pinnedSinceMs < maxIdlePinMs) {
+            if (
+              hasListeningAgentServer ||
+              holdsSkillHooks ||
+              processBound ||
+              now - pinnedSinceMs < maxIdlePinMs
+            ) {
               const shouldContinuePin = yield* Ref.modify(sessions, (latest) => {
                 const latestEntry = latest.get(key);
                 if (
@@ -2625,6 +2633,7 @@ export const layerWithOptions = (
                 providerSessionId: input.providerSessionId,
                 pinnedForMs: now - pinnedSinceMs,
                 ...(hasListeningAgentServer ? { listeningAgentServer: true } : {}),
+                ...(holdsSkillHooks ? { skillHooks: true } : {}),
               });
               return "retry";
             }
