@@ -182,6 +182,7 @@ const localRemoteShellLayer = (home: string) =>
 // Tests that run the remote host's script need a POSIX shell, which Windows does not have: the
 // remote end of an SSH environment is always POSIX.
 const windowsHost = HostProcess.Platform.defaultValue() === "win32";
+const macHost = HostProcess.Platform.defaultValue() === "darwin";
 
 describe("ssh tunnel scripts", () => {
   it.live("distinguishes an incompatible remote Node from a missing executable", () =>
@@ -537,6 +538,15 @@ describe("ssh tunnel scripts", () => {
               encoding: "utf8",
             }).trim(),
             NodePath.join(bin, tool),
+          );
+        }
+        // The macOS tar gunzips by itself, so stand in for one that needs gzip.
+        if (macHost) {
+          NodeFS.rmSync(NodePath.join(bin, "tar"));
+          NodeFS.writeFileSync(
+            NodePath.join(bin, "tar"),
+            "#!/bin/sh\necho 'tar (child): gzip: Cannot exec' >&2\nexit 2\n",
+            { mode: 0o755 },
           );
         }
         NodeFS.writeFileSync(
