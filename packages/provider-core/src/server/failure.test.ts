@@ -116,6 +116,21 @@ it("does not expose arbitrary cause messages and preserves explicit messages", (
   }
 });
 
+it("marks a turn that background work refused", () => {
+  for (const error of [
+    new ContextHandoffBackgroundWorkError(),
+    {
+      _tag: "ClaudeBackgroundWorkBlocksQueryReplacementError",
+      message: "Claude is still running.",
+    },
+  ]) {
+    assert.equal(
+      makeProviderFailure({ cause: Cause.fail({ _tag: "Wrapper", cause: error }) }).code,
+      "background_work_running",
+    );
+  }
+});
+
 it("preserves actionable T3 errors wrapped by turn startup", () => {
   for (const error of [
     new ContextHandoffBudgetError(),

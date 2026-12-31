@@ -1039,6 +1039,8 @@ export type OrchestrationV2ThreadLaunchWorkspaceStrategy =
   typeof OrchestrationV2ThreadLaunchWorkspaceStrategy.Type;
 
 export const ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE = "workspace_preparation_failed";
+/** On a failed run: background work blocks it until the work ends or the user presses Stop. */
+export const ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE = "background_work_running";
 
 /** What a run returned as data: a value the server accepted against the run's `outputSchema`. */
 export const OrchestrationV2RunOutput = Schema.Struct({

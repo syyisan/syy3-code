@@ -2835,6 +2835,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return { thread, parentRun, runs, messages, subagents };
     });
 
+  // Per thread and parent run: tasks out of retries because the provider would not cancel its
+  // background work, and whether that work was seen running. Not stored: startup recovery offers
+  // reserved wakes again.
+  const heldDelegatedWakes = new Map<
+    ThreadId,
+    ReadonlyMap<
+      RunId,
+      { readonly taskIds: ReadonlySet<OrchestrationV2Subagent["id"]>; readonly workSeen: boolean }
+    >
+  >();
+
   const offerDelegatedCompletionDelivery =
     /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
     Effect.fnUntraced(function* (threadId: ThreadId, parentRunId: RunId, delayMs?: number) {
@@ -2853,6 +2864,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         controls.thread.deletedAt !== null
       )
         return;
+      // Only a repeat waits: a result that joined since is tried now and carries the held ones.
+      const held = heldDelegatedWakes.get(threadId)?.get(parentRunId);
+      if (held !== undefined && delivery.taskIds.every((id) => held.taskIds.has(id))) return;
       const messages = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
         messageIds: [delivery.messageId],
       });
@@ -20084,6 +20098,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  const threadHasBackgroundWork = Effect.fn("Orchestrator.threadHasBackgroundWork")(function* (
+    threadId: ThreadId,
+  ) {
+    const { providerSessions: sessions, providerThreads } = yield* projectionStore.getThreadRecords(
+      threadId,
+      ["providerSessions", "providerThreads"],
+    );
+    for (const session of sessions) {
+      if (yield* sessionHasBackgroundWork(session, providerThreads)) return true;
+    }
+    return false;
+  });
+
+  /** Offers held wakes once a turn can take them as steers, or the work that blocked them ended. */
+  const releaseHeldDelegatedWakes = Effect.fn("Orchestrator.releaseHeldDelegatedWakes")(function* (
+    threadId: ThreadId,
+    turnRunning: boolean,
+  ) {
+    const held = heldDelegatedWakes.get(threadId);
+    if (held === undefined) return;
+    if (!turnRunning) {
+      const workSeen = [...held.values()].some((wake) => wake.workSeen);
+      if (!workSeen || (yield* threadHasBackgroundWork(threadId))) return;
+    }
+    heldDelegatedWakes.delete(threadId);
+    yield* Effect.forEach(
+      held.keys(),
+      (parentRunId) => offerDelegatedCompletionDelivery(threadId, parentRunId),
+      { discard: true },
+    ).pipe(Effect.tapCause(() => Effect.sync(() => heldDelegatedWakes.set(threadId, held))));
+  });
+
   const finalizeDelegatedCompletionDelivery = Effect.fn(
     "Orchestrator.finalizeDelegatedCompletionDelivery",
   )(function* (threadId: ThreadId, runId: RunId) {
@@ -20125,7 +20171,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return;
     }
 
-    const retryDelayMs =
+    const retry =
       (deliveryRun.status === "failed" || deliveryRun.status === "interrupted") &&
       cohort.disposition === "open" &&
       projection.thread.archivedAt === null &&
@@ -20160,12 +20206,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         continue;
       }
       nextTaskStates.set(task.id, {
-        state:
-          deliveryRun.status === "cancelled" || retryDelayMs !== undefined
-            ? "pending"
-            : "delivered",
+        state: deliveryRun.status === "cancelled" || retry !== undefined ? "pending" : "delivered",
         observedByRunId: null,
       });
+    }
+    // The timed retries come first: the refusal can clear, such as by a restored setting, while the
+    // work still runs.
+    if (retry === "after-background-work" && nextTaskStates.size > 0) {
+      const hold = (workSeen: boolean) =>
+        heldDelegatedWakes.set(
+          threadId,
+          new Map(heldDelegatedWakes.get(threadId)).set(parentRun.id, {
+            taskIds: new Set(nextTaskStates.keys()),
+            workSeen,
+          }),
+        );
+      // Held before the probe, so work that ends in between still releases the wake.
+      hold(true);
+      if (!(yield* threadHasBackgroundWork(threadId))) hold(false);
     }
     yield* settleDelegatedCompletionTasks({
       projection,
@@ -20173,7 +20231,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       cohort: { ...cohort, delivery: null },
       nextTaskStates,
       now,
-      ...(retryDelayMs === undefined ? {} : { retryDelayMs }),
+      ...(typeof retry === "number" ? { retryDelayMs: retry } : {}),
     });
   });
 
@@ -22093,9 +22151,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Effect.forkScoped,
     );
 
+  // Shares the subscriptions below; without a held wake it is one map lookup per update.
+  const releaseHeldWakesOnUpdate =
+    /* This runs for every provider update; `releaseHeldDelegatedWakes` owns the span. */
+    Effect.fnUntraced(function* ({ event }: OrchestrationV2StoredEvent) {
+      const { threadId } = event;
+      if (!heldDelegatedWakes.has(threadId)) return;
+      const turnRunning =
+        event.type === "provider-turn.updated" && event.payload.status === "running";
+      const rosterEmpty =
+        event.type === "provider-thread.updated" &&
+        (event.payload.pendingBackgroundTasks?.length ?? 0) === 0;
+      if (!turnRunning && !rosterEmpty) return;
+      yield* threadReactions.run(
+        threadId,
+        threadDispatch
+          .withLock(threadId, releaseHeldDelegatedWakes(threadId, turnRunning))
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Failed to offer a held delegated completion", { threadId, cause }),
+            ),
+          ),
+      );
+    });
+
   yield* eventSink
     .stream({ afterSequence: terminalEventsAfterSequence, eventType: "provider-turn.updated" })
     .pipe(
+      Stream.tap(releaseHeldWakesOnUpdate),
       Stream.filter(
         (stored) =>
           stored.event.type === "provider-turn.updated" &&
@@ -22196,6 +22279,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         eventType: "runtime-request.updated",
       }),
     ),
+    Stream.tap(releaseHeldWakesOnUpdate),
     Stream.filter(settlesChildWork),
     Stream.runForEach(({ event: { threadId } }) =>
       // Let the child's terminal reaction requeue unread steers before reporting its result.

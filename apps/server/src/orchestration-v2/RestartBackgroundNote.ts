@@ -3,6 +3,7 @@ import {
   isDeliveredProviderTurn,
   latestProviderTurnForAttempt,
   type NodeId,
+  ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2PendingBackgroundTask,
@@ -699,6 +700,7 @@ const DELEGATED_WAKE_RETRY_DELAYS_MS = [5_000, 30_000];
 /**
  * Backoff before sending a delegated completion wake again, or undefined to let it fail. The whole
  * wake repeats while any of its tasks has a retry left, so a task out of retries is not lost early.
+ * A wake that background work still refuses after its retries waits for that work instead.
  */
 export function delegatedWakeRetryDelayMs(
   run: OrchestrationV2Run,
@@ -714,7 +716,7 @@ export function delegatedWakeRetryDelayMs(
     >;
     readonly turnItems: Parameters<typeof latestRootProviderFailure>[1];
   },
-): number | undefined {
+): number | "after-background-work" | undefined {
   const failure = latestRootProviderFailure(run, projection.turnItems);
   if (
     !delegatedWakeNeverSent(run, projection, failure) ||
@@ -741,7 +743,10 @@ export function delegatedWakeRetryDelayMs(
     const failedStarts = failedWakes.filter((failed) => failed.taskIds.includes(taskId)).length;
     return DELEGATED_WAKE_RETRY_DELAYS_MS[failedStarts - 1] ?? [];
   });
-  return delays.length === 0 ? undefined : Math.max(...delays);
+  if (delays.length > 0) return Math.max(...delays);
+  return failure?.code === ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE
+    ? "after-background-work"
+    : undefined;
 }
 
 export function restartContinuationBlockReason(

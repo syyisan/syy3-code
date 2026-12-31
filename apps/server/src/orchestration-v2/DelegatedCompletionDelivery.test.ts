@@ -50,6 +50,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import { ClaudeBackgroundWorkBlocksQueryReplacementError } from "./Adapters/ClaudeAdapterV2.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -60,6 +61,10 @@ import { layerHomeIdentity } from "./testkit/CheckpointRefsTestkit.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 import * as ProviderTurnStartServiceTestkit from "./ProviderTurnStartService.testkit.ts";
+import {
+  makeProviderFailure,
+  makeProviderFailureTurnItem,
+} from "@t3tools/provider-core/server/failure";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -102,6 +107,8 @@ const childSessionCapabilities = {
     supportsMultipleProviderThreadsPerSession: false,
   },
 };
+/** Sessions whose background work a test has ended. */
+const endedBackgroundWork = new Set<string>();
 const unexpectedSessionCall = () => Effect.die("only the session background probe is needed");
 const orchestrationAdapter = {
   instanceId: modelSelection.instanceId,
@@ -133,7 +140,11 @@ const orchestrationAdapter = {
             hasPendingBackgroundWork: Effect.succeed(false),
             hasRunningDetachedCommand: Effect.succeed(true),
           }
-        : { hasPendingBackgroundWork: Effect.succeed(true) }),
+        : {
+            hasPendingBackgroundWork: Effect.sync(
+              () => !endedBackgroundWork.has(providerSessionId),
+            ),
+          }),
       ensureThread: unexpectedSessionCall,
       resumeThread: unexpectedSessionCall,
       startTurn: unexpectedSessionCall,
@@ -2270,6 +2281,7 @@ it.layer(layerContinuationWorkerTest)("interrupted completion wakes", (it) => {
   const failWake = Effect.fn("failWake")(function* (
     wake: OrchestrationV2Run,
     extra: Partial<OrchestrationV2Run> = {},
+    failure?: ReturnType<typeof makeProviderFailure>,
   ) {
     const sink = yield* EventSink.EventSinkV2;
     const now = yield* DateTime.now;
@@ -2277,6 +2289,33 @@ it.layer(layerContinuationWorkerTest)("interrupted completion wakes", (it) => {
     const origin = wakeOrigin(wake.threadId);
     yield* sink.write({
       events: [
+        ...(failure === undefined
+          ? []
+          : [
+              {
+                id: EventId.make(`event:${wake.id}:refused`),
+                type: "turn-item.updated" as const,
+                threadId: wake.threadId,
+                runId: wake.id,
+                nodeId: wake.rootNodeId!,
+                occurredAt: now,
+                payload: {
+                  ...makeProviderFailureTurnItem({
+                    id: TurnItemId.make(`item:${wake.id}:refused`),
+                    driver,
+                    threadId: wake.threadId,
+                    runId: wake.id,
+                    nodeId: wake.rootNodeId,
+                    providerThreadId: wake.providerThreadId!,
+                    providerTurnId: ProviderTurnId.make(`turn:${wake.id}:refused`),
+                    itemOrdinal: 1,
+                    failure,
+                    occurredAt: now,
+                  }),
+                  providerTurnId: null,
+                },
+              },
+            ]),
         {
           ...runEvent({
             threadId: wake.threadId,
@@ -2394,6 +2433,125 @@ it.layer(layerContinuationWorkerTest)("interrupted completion wakes", (it) => {
       yield* TestClock.adjust("1 hour");
       assert.deepEqual((yield* readWakes(threadId)).generations, [1, 2, 3]);
     }),
+  );
+
+  it.effect.each(["background work ends", "a turn runs", "another result arrives"] as const)(
+    "holds a wake that background work refuses past its retries until %s",
+    (release) =>
+      Effect.gen(function* () {
+        const key = `wake-held-${release.replaceAll(" ", "-")}`;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const { threadId, taskId } = yield* startFirstWake(key);
+        const providerSessionId = ProviderSessionId.make(`session:${key}`);
+        yield* (yield* ProviderSessionManager.ProviderSessionManagerV2).open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: null },
+        });
+        const refusal = makeProviderFailure({
+          cause: new ClaudeBackgroundWorkBlocksQueryReplacementError(),
+          class: "provider_error",
+        });
+        for (const delay of ["5 seconds", "30 seconds"] as const) {
+          yield* failWake((yield* readWakes(threadId)).latest, {}, refusal);
+          const before = yield* sink.latestSequence();
+          yield* TestClock.adjust(delay);
+          yield* awaitWake(before, threadId);
+        }
+        yield* failWake((yield* readWakes(threadId)).latest, {}, refusal);
+        // Out of timed retries with the work still running, so nothing is tried on a timer.
+        yield* TestClock.adjust("10 minutes");
+        const held = yield* readWakes(threadId);
+        assert.deepEqual(held.generations, [1, 2, 3]);
+        assert.equal(held.deliveryState, "claimed");
+
+        const before = yield* sink.latestSequence();
+        const now = yield* DateTime.now;
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        const parentRun = projection.runs[0]!;
+        const providerThread = projection.providerThreads.find(
+          (candidate) => candidate.id === parentRun.providerThreadId,
+        )!;
+        const siblingId = NodeId.make(`${key}-sibling`);
+        const providerThreadUpdate = (id: string) => ({
+          id: EventId.make(`event:${key}:${id}`),
+          type: "provider-thread.updated" as const,
+          threadId,
+          driver,
+          providerInstanceId: modelSelection.instanceId,
+          occurredAt: now,
+          payload: { ...providerThread, pendingBackgroundTasks: [], updatedAt: now },
+        });
+        if (release === "background work ends") {
+          // The roster can empty before the session's own probe agrees.
+          yield* sink.write({ events: [providerThreadUpdate("still-working")] });
+          yield* TestClock.adjust("1 second");
+          assert.deepEqual((yield* readWakes(threadId)).generations, [1, 2, 3]);
+          endedBackgroundWork.add(providerSessionId);
+          yield* sink.write({ events: [providerThreadUpdate("ended")] });
+        } else if (release === "a turn runs") {
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make(`event:${key}:turn`),
+                type: "provider-turn.updated",
+                threadId,
+                driver,
+                providerInstanceId: modelSelection.instanceId,
+                occurredAt: now,
+                payload: {
+                  id: ProviderTurnId.make(`turn:${key}`),
+                  providerThreadId: providerThread.id,
+                  nodeId: parentRun.rootNodeId!,
+                  runAttemptId: null,
+                  nativeTurnRef: null,
+                  ordinal: 9,
+                  status: "running",
+                  startedAt: now,
+                  completedAt: null,
+                },
+              },
+            ],
+          });
+        } else {
+          const { task: sibling, run } = yield* delegateChild({
+            threadId,
+            projectId: ProjectId.make(`${key}-project`),
+            runId: parentRun.id,
+            rootNodeId: parentRun.rootNodeId!,
+            name: siblingId,
+            now,
+          });
+          yield* sink.write({
+            events: [
+              {
+                ...runEvent({
+                  threadId: run.threadId,
+                  runId: run.id,
+                  ordinal: run.ordinal,
+                  status: "completed",
+                  now,
+                }),
+                payload: { ...run, status: "completed" as const, completedAt: now },
+              },
+            ],
+          });
+          yield* sink.stream({ afterSequence: before, eventType: "run.created" }).pipe(
+            Stream.filter((stored) => stored.event.threadId === threadId),
+            Stream.take(1),
+            Stream.runDrain,
+          );
+          const joined = yield* readWakes(threadId);
+          assert.deepEqual([...joined.taskIds].sort(), [taskId, sibling.id].sort());
+          return;
+        }
+        yield* awaitWake(before, threadId);
+        const released = yield* readWakes(threadId);
+        assert.deepEqual(released.generations, [1, 2, 3, 4]);
+        assert.deepEqual(released.taskIds, [taskId]);
+      }),
   );
 
   it.effect("refuses to resume a dropped wake while its retry is reserved", () =>
