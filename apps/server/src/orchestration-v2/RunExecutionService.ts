@@ -744,7 +744,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
   readonly loadRunInterruptReason?: () => Effect.Effect<string | undefined, never>;
   /** The provider kept refusing to end a turn that started after Stop, so it still runs. */
-  readonly onStopRefused?: (turn: OrchestrationV2ProviderTurn) => Effect.Effect<void, unknown>;
+  readonly onStopRefused?: (turn: OrchestrationV2ProviderTurn) => Effect.Effect<void, Error>;
   readonly hasWorkspaceMoved?: () => Effect.Effect<boolean, never>;
   readonly loadWorktreeHandoffTool?: (
     providerTurnId: ProviderTurnId,
