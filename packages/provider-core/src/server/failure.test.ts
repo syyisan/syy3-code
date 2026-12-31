@@ -188,6 +188,37 @@ it("names how the provider process exited and the stage it failed in, without it
   assert.notInclude(denied, "/Users/private");
 });
 
+it("says the disk is full when that is why the provider could not start", () => {
+  const full = /The disk on the machine running .+ is full\. Free some space there/u;
+  for (const [code, text] of [
+    ["ENOSPC", "ENOSPC: no space left on device, write '/home/private/state.json'"],
+    ["EDQUOT", "EDQUOT: disk quota exceeded, write '/home/private/state.json'"],
+  ] as const) {
+    const message = makeProviderFailure({
+      cause: Cause.fail(
+        new ProviderAdapter.ProviderAdapterOpenSessionError({
+          driver: ProviderDriverKind.make("cursor"),
+          providerSessionId: ProviderSessionId.make("provider-session:full-disk"),
+          cause: { _tag: "RunnerError", cause: Object.assign(new Error(text), { code }) },
+        }),
+      ),
+    }).message;
+    assert.match(message, /^The provider session could not be opened\. /u);
+    assert.match(message, full);
+    assert.notInclude(message, "/home/private");
+  }
+  for (const _tag of ["AcpProcessExitedError", "CodexAppServerProcessExitedError"]) {
+    for (const stderr of [
+      "Error: No space left on device (os error 28) at /home/private",
+      "failed to open state db: database or disk is full",
+    ]) {
+      const message = makeProviderFailure({ cause: { _tag, code: 1, stderr } }).message;
+      assert.match(message, full);
+      assert.notInclude(message, "/home/private");
+    }
+  }
+});
+
 it("explains ACP sign-in and MCP startup failures without exposing agent details", () => {
   const providerSessionId = ProviderSessionId.make("provider-session:private-id");
   const sessionOpenFailure = (code: number, details?: string, method = "session/new") => ({

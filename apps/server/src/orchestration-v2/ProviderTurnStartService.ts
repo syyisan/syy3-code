@@ -110,6 +110,7 @@ import { nativeSessionLoadFailed, outcomeUnknown, refusedBeforePrompt } from "./
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
+import { userFacingDatabaseErrorMessage } from "./UserFacingErrors.ts";
 import {
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
@@ -371,6 +372,7 @@ const startFailureMessage = (error: Error): string => {
   const nestedCause = "cause" in error ? error.cause : undefined;
   return (
     knownProviderFailureMessage(error) ??
+    userFacingDatabaseErrorMessage(error) ??
     (nestedCause instanceof Error
       ? nestedCause.message
       : typeof nestedCause === "string"

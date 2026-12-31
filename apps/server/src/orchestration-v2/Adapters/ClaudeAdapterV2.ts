@@ -2110,6 +2110,19 @@ export const layerQueryRunner: Layer.Layer<
       let answered = false;
       let conversationMissing = false;
       let startupFailure: string | undefined;
+      let launchFailure: unknown;
+      const { register } = providerProcesses;
+      // A CLI that cannot be recorded is killed before it runs, so it has no output to explain it.
+      const registerCli =
+        register &&
+        ((pid: number) => {
+          try {
+            return register(pid);
+          } catch (cause) {
+            launchFailure = cause;
+            throw cause;
+          }
+        });
       const appendStderr = (text: string) => {
         if (answered) return;
         stderrTail = (stderrTail + text).slice(-CLAUDE_STDERR_TAIL_LENGTH);
@@ -2130,7 +2143,7 @@ export const layerQueryRunner: Layer.Layer<
               stopScope,
               appendStderr,
               stderrDone,
-              providerProcesses.register,
+              registerCli,
               launchChild,
             );
             if (unit !== undefined) {
@@ -2453,6 +2466,7 @@ export const layerQueryRunner: Layer.Layer<
                     threadId: input.threadId,
                     status: startupExit.status,
                     stderr: stderrTail,
+                    ...(launchFailure === undefined ? {} : { launchFailure }),
                   });
                 }
                 return yield* queryRunnerError(
@@ -2463,9 +2477,12 @@ export const layerQueryRunner: Layer.Layer<
                       ? new ClaudeConversationNotFoundError({ cause })
                       : startupExit !== undefined
                         ? new ClaudeCodeStartupExitError({
-                            status: startupExit.status,
+                            status:
+                              launchFailure === undefined
+                                ? startupExit.status
+                                : `${APP_NAME} stopped Claude Code`,
                             guidance: providerProcessExitGuidance(
-                              `${stderrTail}\n${startupFailure ?? ""}`,
+                              `${stderrTail}\n${startupFailure ?? ""}\n${launchFailure ?? ""}`,
                               startupFailure,
                             ),
                             cause,

@@ -2,11 +2,12 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, expect, it } from "@effect/vitest";
+import { assert, describe, expect, it, vi } from "@effect/vitest";
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
@@ -223,6 +224,21 @@ describe.runIf(HostProcess.Platform.defaultValue() === "linux")("ProviderProcess
       forget();
       expect(recordedPids()).not.toContain(hosted.pid);
       expect(() => register(process.pid)).toThrow("Cannot identify spawned provider");
+
+      const rename = vi
+        .spyOn(process.getBuiltinModule("node:fs"), "renameSync")
+        .mockImplementationOnce(() => {
+          throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+        });
+      NodeModule.syncBuiltinESMExports();
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          rename.mockRestore();
+          NodeModule.syncBuiltinESMExports();
+        }),
+      );
+      expect(() => register(hosted.pid)).toThrow("ENOSPC");
+      expect(NodeFS.readdirSync(directory).filter((file) => file.endsWith(".pending"))).toEqual([]);
     }).pipe(
       Effect.scoped,
       Effect.provideService(HostProcess.Platform, "linux"),

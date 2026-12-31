@@ -78,18 +78,26 @@ const make = Effect.gen(function* () {
     const instanceId = NodeCrypto.randomUUID();
     const recordPath = NodePath.join(directory, `${instanceId}.json`);
     const pendingPath = `${recordPath}.pending`;
-    NodeFS.writeFileSync(
-      pendingPath,
-      JSON.stringify({
-        version: 1,
-        instanceId,
-        hostname,
-        stateDir,
-        owner: { pid: owner.pid, startTime: owner.startTime },
-        processes,
-      } satisfies typeof OwnershipRecord.Type),
-    );
-    NodeFS.renameSync(pendingPath, recordPath);
+    try {
+      NodeFS.writeFileSync(
+        pendingPath,
+        JSON.stringify({
+          version: 1,
+          instanceId,
+          hostname,
+          stateDir,
+          owner: { pid: owner.pid, startTime: owner.startTime },
+          processes,
+        } satisfies typeof OwnershipRecord.Type),
+      );
+      NodeFS.renameSync(pendingPath, recordPath);
+    } catch (cause) {
+      // A full disk can take the name but not the contents; every retry would leave one more.
+      try {
+        NodeFS.rmSync(pendingPath, { force: true });
+      } catch {}
+      throw cause;
+    }
     return () => NodeFS.rmSync(recordPath, { force: true });
   };
   // Publish the server identity even before its first provider. Another server
