@@ -5021,11 +5021,13 @@ it.effect.each([
     name: "DNS failure",
     stderr: "fatal: Could not resolve host: example.com",
     expected: "could not reach the remote",
+    retryable: true,
   },
   {
     name: "connection failure",
     stderr: "ssh: connect to host example.com port 22: Connection refused",
     expected: "could not reach the remote",
+    retryable: true,
   },
   {
     name: "missing remote",
@@ -5062,6 +5064,19 @@ it.effect.each([
     attempts: 2,
   },
   {
+    name: "dropped SSH connection",
+    stderr: "Connection closed by 192.0.2.1 port 22",
+    expected: "git fetch origin failed",
+    retryable: true,
+  },
+  {
+    name: "stalled HTTPS transfer",
+    stderr: "error: RPC failed; curl 28 Operation too slow",
+    expected: "git fetch origin failed",
+    attempts: 2,
+    retryable: true,
+  },
+  {
     name: "broken local ref",
     stderr: "fatal: bad object refs/remotes/origin/dev 2",
     expected: "broken local ref",
@@ -5077,6 +5092,7 @@ it.effect.each([
     stderr:
       "fatal: unable to access 'https://example.com/repo.git/': Could not resolve host: example.com",
     expected: "could not reach the remote",
+    retryable: true,
   },
   {
     name: "unknown failure",
@@ -5127,6 +5143,8 @@ it.effect.each([
     assert.notProperty(error, "stderr");
     assert.notProperty(error, "args");
     assert.equal(yield* Ref.get(attempts), "attempts" in scenario ? scenario.attempts : 1);
+    // Only a network failure is worth trying again later with nothing changed.
+    assert.equal(error.retryable === true, "retryable" in scenario);
   }).pipe(
     Effect.provide(
       layerServerConfig.pipe(

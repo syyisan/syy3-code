@@ -4632,6 +4632,37 @@ it.effect("says a taken branch name in the user's words when the setup is retrie
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect.each([true, false])(
+  "says whether a failed fetch is worth another try: %s",
+  (temporary) => {
+    const harness = makeHarness({
+      createWorktree: (input) =>
+        Effect.fail(
+          new GitCommandError({
+            operation: "GitVcsDriver.fetchRemote",
+            command: "git fetch",
+            cwd: input.cwd,
+            detail: "Git could not reach the remote.",
+            ...(temporary ? { retryable: true } : {}),
+          }),
+        ),
+    });
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const { threadId } = yield* launches.launch(
+        launchInput({
+          command: "launch:unreachable",
+          thread: "thread:unreachable",
+          message: "Start",
+          workspace: { type: "worktree", baseRef: "main", branch: "ho/wt1" },
+        }),
+      );
+      const { turnItems } = yield* preparationSettled(threadId);
+      assert.equal(turnItems.find((item) => item.type === "error")?.failure.retryable, temporary);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
 it.effect("says in the thread what an interrupted setup left, and binds the branch it got", () => {
   const harness = makeHarness({
     createWorktree: (_input, options) =>
