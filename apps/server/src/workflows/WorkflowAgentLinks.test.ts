@@ -57,7 +57,11 @@ const input = {
   environment: "env-b",
   thread: undefined,
 };
-const run = (status: string) => ({ recentRuns: [{ runId: "turn-1", status }], items: [] });
+const run = (status: string) => ({
+  thread: { latestRunId: "turn-1" },
+  recentRuns: [{ runId: "turn-1", status }],
+  items: [],
+});
 const waited = { threadId: "thread-1", runId: "turn-1", status: "idle" };
 
 const assistant = (position: number, runId: string, text: string) => ({
@@ -481,8 +485,28 @@ it.effect("a turn that failed there reports the turn's error, not only its statu
     assert.equal(result.ending, "failed");
     assert.match(result.detail, /^failed: .*Codex exited with code 1: connection reset/);
 
+    assert.isUndefined(result.refused);
+
     // The error comes with the status read: ending the step costs no extra call.
     assert.equal(there.calls.filter((call) => call.tool === "t3_thread_read").length, 1);
+
+    // A refusal lost on the way back has the step send the prompt again
+    const refusals = [];
+    for (const latestRunId of ["turn-1", "turn-2"]) {
+      const refusing = peer({
+        t3_thread_wait: [{ ...waited, timedOut: false }],
+        t3_thread_read: [{ ...run("failed"), thread: { latestRunId, lastErrorCode: "refusal" } }],
+      });
+      const refused = yield* Effect.provide(
+        Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+          links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b"),
+        ),
+        refusing.layer,
+      );
+      refusals.push(refused.refused);
+    }
+    // A later turn's refusal says nothing about this one.
+    assert.deepStrictEqual(refusals, [true, undefined]);
   }),
 );
 

@@ -573,6 +573,8 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   latestRunId: Schema.NullOr(RunId),
   lastErrorClass: Schema.optional(OrchestrationV2ThreadShell.fields.lastErrorClass),
   usageLimitResetAt: Schema.optional(OrchestrationV2ThreadShell.fields.usageLimitResetAt),
+  /** The latest run's failure code. Only for clients outside a thread, and missing from older peers. */
+  lastErrorCode: OrchestrationV2ThreadShell.fields.lastErrorCode,
   activeRunId: Schema.NullOr(RunId),
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
