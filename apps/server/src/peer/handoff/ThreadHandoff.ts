@@ -1,5 +1,6 @@
 import {
   AgentAttachmentCreateUploadUrlInput,
+  type ChatAttachment,
   ChatAttachmentId,
   CommandId,
   type EnvironmentId,
@@ -7,10 +8,11 @@ import {
   linkOriginIsFenced,
   MessageId,
   ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES,
+  ORCHESTRATOR_MCP_TITLE_MAX_LENGTH,
   type OrchestratorMcpFailure,
   ThreadHandoffError,
   type OrchestrationV2AppThread,
-  type OrchestrationV2ConversationMessage,
+  type OrchestrationMessageContext,
   type OrchestrationV2ThreadHandoff,
   type OrchestratorMcpImportedMessage,
   type OrchestratorMcpThreadImportInput,
@@ -20,10 +22,10 @@ import {
   type ThreadHandoffOption,
   type ThreadHandoffAttachmentNotice,
   type ThreadHandoffAttachmentUpload,
-  type ThreadHandoffProjectChoice,
   type ThreadId,
   type ThreadToolOverrides,
   TurnItemId,
+  repositoryGroupingKeyOf,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -42,11 +44,13 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import { projectsWithRepository } from "@t3tools/shared/repositoryProjects";
+import { trimToCodeUnits } from "@t3tools/shared/String";
 
 import { runtimeModeRank } from "../../mcp/delegatedTaskModes.ts";
 import type * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { AttachmentToolkit } from "../../mcp/toolkits/attachment/tools.ts";
-import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
+import { type ProjectListRow, ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
@@ -162,10 +166,24 @@ const SUBAGENTS_STILL_WORK =
 
 const MAX_SUBAGENTS_CARRIED = 500;
 const MAX_HANDOFF_MESSAGES = 2_000;
+
+interface ShownMessage {
+  readonly id: MessageId;
+  readonly role: "user" | "assistant";
+  readonly text: string;
+  readonly createdAt: string;
+  readonly attachments: ReadonlyArray<ChatAttachment>;
+  readonly context: OrchestrationMessageContext | undefined;
+}
 const decodeAttachmentUpload = Schema.decodeUnknownEffect(AgentAttachmentCreateUploadUrlInput);
 const MAX_SUBAGENT_REPORT_CHARS = 8_000;
 const MAX_SUBAGENT_REPORTS_CHARS = 150_000;
 const MAX_SUBAGENT_LISTING_CHARS = 190_000;
+
+const importTitle = (title: string): string =>
+  trimToCodeUnits(title, ORCHESTRATOR_MCP_TITLE_MAX_LENGTH) ||
+  // One grapheme can exceed the limit, and the import refuses an empty title.
+  title.trim().slice(0, ORCHESTRATOR_MCP_TITLE_MAX_LENGTH).toWellFormed().trimEnd();
 
 /** A branch name there for a subagent's work, distinct per move and per subagent checkout. */
 const movedBranch = (handoffId: string, index: number, from: string | null) => {
@@ -411,22 +429,18 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => undefined),
     );
     // The project's own identity reads blank while its cache is cold.
-    const key =
+    const identity =
       here === undefined
-        ? undefined
-        : (yield* repositoryIdentities
+        ? null
+        : yield* repositoryIdentities
             .resolve(here.workspaceRoot)
-            .pipe(Effect.orElseSucceed(() => null)))?.canonicalKey;
+            .pipe(Effect.orElseSucceed(() => null));
     const listProjects = Effect.gen(function* () {
-      const found: Array<
-        ThreadHandoffProjectChoice & {
-          readonly repositoryIdentity?: { readonly canonicalKey: string } | null | undefined;
-        }
-      > = [];
+      const found: Array<ProjectListRow> = [];
       let cursor: number | null = 0;
       while (cursor !== null) {
         const page: {
-          readonly projects: Readonly<typeof found>;
+          readonly projects: ReadonlyArray<ProjectListRow>;
           readonly nextCursor: number | null;
         } = yield* forwarding
           .call(scope, ProjectToolkit.tools.t3_project_list, environmentId, { limit: 100, cursor })
@@ -436,12 +450,12 @@ const make = Effect.gen(function* () {
       }
       return found;
     });
-    const choices = (found: Effect.Success<typeof listProjects>) => [
+    const choices = (found: ReadonlyArray<ProjectListRow>) => [
       ...new Map(
         found.map(({ id, title, workspaceRoot }) => [id, { id, title, workspaceRoot }]),
       ).values(),
     ];
-    if (key === undefined) {
+    if (identity === null) {
       // The client lists projects itself only where it has its own connection.
       const projectChoices = choices(yield* listProjects.pipe(Effect.orElseSucceed(() => [])));
       return {
@@ -451,16 +465,14 @@ const make = Effect.gen(function* () {
         ...(projectChoices.length > 0 ? { projectChoices } : {}),
       } as const;
     }
-    const matches = choices(
-      (yield* listProjects).filter((project) => project.repositoryIdentity?.canonicalKey === key),
-    );
+    const matches = choices(projectsWithRepository(yield* listProjects, identity));
     if (matches.length === 1) return { projectId: matches[0]!.id, reason: null } as const;
     return {
       projectId: null,
       projectSelectionRequired: true,
       reason:
         matches.length === 0
-          ? `No project there has this repository (${key}). Add it there first.`
+          ? `No project there has this repository (${repositoryGroupingKeyOf(identity)}). Add it there first.`
           : `Several projects there have this repository; pick one: ${matches.map((p) => p.title).join(", ")}.`,
       ...(matches.length > 1 ? { projectChoices: matches } : {}),
     } as const;
@@ -594,45 +606,86 @@ const make = Effect.gen(function* () {
       message: "The conversation could not be read.",
       cause,
     });
-  const conversationRecords = (threadId: ThreadId) =>
-    threads
-      .getThreadRecords(threadId, ["messages"], {
-        messageRoles: ["user", "assistant"],
-        recentMessageLimit: MAX_HANDOFF_MESSAGES,
-      })
-      .pipe(
-        Effect.map(({ messages }) => ({
-          reachedLimit: messages.length === MAX_HANDOFF_MESSAGES,
-          messages: messages.filter(
-            (message) =>
-              !message.streaming &&
-              message.notification === undefined &&
-              message.delegatedCompletion === undefined,
-          ),
-        })),
-        Effect.mapError(conversationReadFailed),
-      );
 
-  const portableHistory = (records: ReadonlyArray<OrchestrationV2ConversationMessage>) => {
+  /**
+   * The conversation the thread shows, newest first: with what a fork inherits, without what was
+   * rewound. `earlierAttachments` are on messages past the ones a move can carry.
+   */
+  const shownConversation = Effect.fn("ThreadHandoff.shownConversation")(function* (
+    threadId: ThreadId,
+  ) {
+    const messages: Array<ShownMessage> = [];
+    const earlierAttachments: Array<Pick<ChatAttachment, "id" | "name">> = [];
+    let beforePosition = Number.POSITIVE_INFINITY;
+    let hasEarlier = true;
+    while (hasEarlier) {
+      const page = yield* threads.getTimelinePage(threadId, {
+        view: "messages",
+        beforePosition,
+        limit: MAX_HANDOFF_MESSAGES,
+      });
+      for (const { item } of page.items.toReversed()) {
+        if (
+          (item.type !== "user_message" && item.type !== "assistant_message") ||
+          (item.type === "assistant_message" && item.streaming)
+        )
+          continue;
+        const attachments = item.attachments ?? [];
+        if (item.text.trim() === "" && attachments.length === 0) continue;
+        if (messages.length === MAX_HANDOFF_MESSAGES) {
+          earlierAttachments.push(...attachments.map(({ id, name }) => ({ id, name })));
+          continue;
+        }
+        messages.push({
+          id: item.messageId,
+          role: item.type === "user_message" ? "user" : "assistant",
+          text: item.text.slice(0, 200_000),
+          createdAt: DateTime.formatIso(item.startedAt ?? item.updatedAt),
+          attachments,
+          context: item.type === "user_message" ? item.context : undefined,
+        });
+      }
+      hasEarlier = page.hasEarlier;
+      beforePosition = page.items[0]?.position ?? beforePosition;
+    }
+    return { messages, earlierAttachments };
+  }, Effect.mapError(conversationReadFailed));
+
+  const portableHistory = (shown: ReadonlyArray<ShownMessage>) => {
     const messages: OrchestratorMcpImportedMessage[] = [];
     let bytes = 0;
-    for (const message of records.toReversed()) {
-      if (message.text.trim() === "" && message.attachments.length === 0) continue;
-      const records = message.context?.records.filter(
+    // Newest first, so recent context outlasts old messages. The cap keeps it from taking the
+    // whole conversation's place.
+    let contextRoom = 2 * 1024 * 1024;
+    const maxBytes = 3 * 1024 * 1024;
+    const sizeOf = (value: unknown) => Buffer.byteLength(JSON.stringify(value)) + 1;
+    for (const message of shown) {
+      const all = message.context?.records ?? [];
+      const bindings = all.filter(
         ({ kind }) => kind === "image" || kind === "file" || kind === "response",
       );
-      const imported: OrchestratorMcpImportedMessage = {
-        role: message.role === "user" ? "user" : "assistant",
-        text: message.text.slice(0, 200_000),
-        createdAt: DateTime.formatIso(message.createdAt),
+      const withRecords = (records: typeof all): OrchestratorMcpImportedMessage => ({
+        role: message.role,
+        text: message.text,
+        createdAt: message.createdAt,
         sourceMessageId: message.id,
         attachmentIds: message.attachments.map(({ id }) => id),
-        ...(records?.length ? { context: { version: 1, records } } : {}),
-      };
-      bytes += Buffer.byteLength(JSON.stringify(imported)) + 1;
+        ...(records.length > 0 ? { context: { version: 1, records } } : {}),
+      });
+      const base = withRecords(bindings);
+      const baseBytes = sizeOf(base);
       // Leave room for the subagent reports and attachment manifest.
-      if (messages.length === 1_900 || bytes > 3 * 1024 * 1024) break;
-      messages.push(imported);
+      if (messages.length === 1_900 || bytes + baseBytes > maxBytes) break;
+      bytes += baseBytes;
+      const whole = withRecords(all);
+      const extraBytes = sizeOf(whole) - baseBytes;
+      if (extraBytes > Math.min(maxBytes - bytes, contextRoom)) {
+        messages.push(base);
+        continue;
+      }
+      bytes += extraBytes;
+      contextRoom -= extraBytes;
+      messages.push(whole);
     }
     return messages;
   };
@@ -641,19 +694,14 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     supported: boolean,
   ) {
-    const { messages, reachedLimit } = yield* conversationRecords(threadId);
+    const { messages, earlierAttachments } = yield* shownConversation(threadId);
     const history = supported ? portableHistory(messages) : [];
-    const earlier = reachedLimit
-      ? yield* projections
-          .getEarlierConversationAttachments(threadId, MAX_HANDOFF_MESSAGES)
-          .pipe(Effect.mapError(conversationReadFailed))
-      : [];
     return yield* HandoffAttachments.plan(
       attachmentsDir,
-      messages.toReversed().flatMap((message) => message.attachments),
+      messages.flatMap((message) => message.attachments),
       supported,
       supported ? new Set(history.flatMap((message) => message.attachmentIds ?? [])) : undefined,
-      earlier,
+      earlierAttachments,
     ).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Digest.Digest, digest),
@@ -676,8 +724,8 @@ const make = Effect.gen(function* () {
 
   /** The conversation as the thread there will see it, with these reports in it. */
   const conversation = (threadId: ThreadId) =>
-    conversationRecords(threadId).pipe(
-      Effect.flatMap(({ messages: records }) =>
+    shownConversation(threadId).pipe(
+      Effect.flatMap(({ messages: shown }) =>
         DateTime.now.pipe(
           Effect.map((now) => (reports: ReadonlyArray<string>) => {
             const chunks: Array<OrchestratorMcpImportedMessage> = reports.map((text) => ({
@@ -690,13 +738,13 @@ const make = Effect.gen(function* () {
               (sum, message) => sum + Buffer.byteLength(JSON.stringify(message)) + 1,
               0,
             );
-            for (const message of records.toReversed()) {
+            for (const message of shown) {
               if (messages.length + chunks.length === MAX_HANDOFF_MESSAGES) break;
               if (message.text.trim() === "") continue;
               const imported = {
-                role: message.role === "user" ? ("user" as const) : ("assistant" as const),
-                text: message.text.slice(0, 200_000),
-                createdAt: DateTime.formatIso(message.createdAt),
+                role: message.role,
+                text: message.text,
+                createdAt: message.createdAt,
               };
               bytes += Buffer.byteLength(JSON.stringify(imported)) + 1;
               if (bytes > 4 * 1024 * 1024) break;
@@ -1082,7 +1130,7 @@ const make = Effect.gen(function* () {
             handoffId: handoff.handoffId,
           },
           ...(projectId === undefined ? {} : { projectId }),
-          title: thread.title,
+          title: importTitle(thread.title),
           modelSelection: thread.modelSelection,
           runtimeMode,
           interactionMode: thread.interactionMode,

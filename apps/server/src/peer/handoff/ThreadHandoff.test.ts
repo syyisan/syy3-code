@@ -12,7 +12,11 @@ import {
   linkOriginIsFenced,
   MessageId,
   OrchestratorMcpFailure,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
+  PlanId,
   type Project,
   type TaskFolder,
   ProjectId,
@@ -720,7 +724,51 @@ it.live.each([
         const contextId = ComposerContextId.make("image-login");
         const answerId = MessageId.make("message:laptop-answer");
         const replyId = ComposerContextId.make("reply-login");
-        const text = "This is the screenshot: [screenshot](t3-context://v1/image/image-login)";
+        const text =
+          "This is the screenshot: [screenshot](t3-context://v1/image/image-login), fix [cart.js L2](t3-context://v1/review-comment/comment)";
+        const comment = {
+          version: 1 as const,
+          kind: "review-comment" as const,
+          contextId: ComposerContextId.make("comment"),
+          label: "cart.js L2",
+          sectionId: "section",
+          sectionTitle: "Changes",
+          filePath: "cart.js",
+          startIndex: 1,
+          endIndex: 1,
+          rangeLabel: "L2",
+          text: "Rename this to grandTotal73.",
+          diff: "+const total = 0;",
+        };
+        const annotation = {
+          version: 1 as const,
+          kind: "preview-annotation" as const,
+          contextId: ComposerContextId.make("annotation"),
+          label: "Login form",
+          annotationId: "annotation-1",
+          pageUrl: "https://example.test/login",
+          pageTitle: "Login",
+          comment: "Center the submit button.",
+          targetSummary: "button.submit",
+          styleChanges: [],
+          screenshotContextId: contextId,
+        };
+        const withoutScreenshot = {
+          ...annotation,
+          contextId: ComposerContextId.make("annotation-alone"),
+          screenshotContextId: ComposerContextId.make("image-that-stays"),
+        };
+        const oversized = Array.from({ length: 64 }, (_, index) => ({
+          version: 1 as const,
+          kind: "terminal" as const,
+          contextId: ComposerContextId.make(`terminal-${index}`),
+          label: "Terminal",
+          terminalId: "terminal",
+          terminalLabel: "Terminal",
+          lineStart: 1,
+          lineEnd: 1,
+          text: "x".repeat(64_000),
+        }));
         const fileText = "Saved notes for this thread.";
         const fileId = ChatAttachmentId.make(
           "thread-laptop-login-bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee-txt",
@@ -743,91 +791,87 @@ it.live.each([
         yield* fs.writeFileString(path.join(a.attachmentsDir, `${fileId}.txt`), fileText);
         yield* a.sink.write({
           events: [
-            {
-              id: EventId.make("event:laptop-answer"),
+            ...shownMessage(1, {
+              ...common,
+              id: answerId,
+              role: "assistant",
+              createdBy: "agent",
+              text: "Open the log",
+              attachments: [],
+              createdAt: now,
+              updatedAt: now,
+            }),
+            ...shownMessage(2, {
+              id: MessageId.make("message:laptop-attachment"),
               threadId,
-              type: "message.updated",
-              occurredAt: now,
-              payload: {
-                ...common,
-                id: answerId,
-                role: "assistant",
-                createdBy: "agent",
-                text: "Open the log",
-                attachments: [],
-                createdAt: now,
-                updatedAt: now,
-              },
-            },
-            {
-              id: EventId.make("event:laptop-attachment"),
-              threadId,
-              type: "message.updated",
-              occurredAt: DateTime.add(now, { milliseconds: 1 }),
-              payload: {
-                id: MessageId.make("message:laptop-attachment"),
-                threadId,
-                runId: null,
-                nodeId: null,
-                role: "user",
-                text,
-                context: {
-                  version: 1,
-                  records: [
-                    {
+              runId: null,
+              nodeId: null,
+              role: "user",
+              text,
+              context: {
+                version: 1,
+                records: [
+                  {
+                    version: 1,
+                    contextId,
+                    label: image.name,
+                    kind: "image",
+                    attachmentId: id,
+                    name: image.name,
+                    mimeType: image.mimeType,
+                    sizeBytes: image.sizeBytes,
+                  },
+                  {
+                    version: 1,
+                    contextId: replyId,
+                    kind: "response",
+                    label: "Open the log",
+                    itemId: TurnItemId.make("item:laptop-answer"),
+                    citation: {
                       version: 1,
-                      contextId,
-                      label: image.name,
-                      kind: "image",
-                      attachmentId: id,
-                      name: image.name,
-                      mimeType: image.mimeType,
-                      sizeBytes: image.sizeBytes,
+                      threadId,
+                      environmentId: laptop.environmentId,
+                      messageId: answerId,
+                      text: "Open the log",
+                      start: 0,
+                      end: 12,
+                      prefix: "",
+                      suffix: "",
                     },
-                    {
-                      version: 1,
-                      contextId: replyId,
-                      kind: "response",
-                      label: "Open the log",
-                      itemId: TurnItemId.make("item:laptop-answer"),
-                      citation: {
-                        version: 1,
-                        threadId,
-                        environmentId: laptop.environmentId,
-                        messageId: answerId,
-                        text: "Open the log",
-                        start: 0,
-                        end: 12,
-                        prefix: "",
-                        suffix: "",
-                      },
-                    },
-                  ],
-                },
-                attachments: [image],
-                createdBy: "user",
-                creationSource: "web",
-                createdAt: DateTime.add(now, { milliseconds: 1 }),
-                updatedAt: DateTime.add(now, { milliseconds: 1 }),
-                streaming: false,
+                  },
+                  comment,
+                  annotation,
+                  withoutScreenshot,
+                ],
               },
-            },
-            {
-              id: EventId.make("event:laptop-file"),
-              threadId,
-              type: "message.updated",
-              occurredAt: DateTime.add(now, { milliseconds: 2 }),
-              payload: {
-                ...common,
-                id: MessageId.make("message:laptop-file"),
-                role: "user",
-                createdBy: "user",
-                text: "",
-                attachments: [file],
-                createdAt: DateTime.add(now, { milliseconds: 2 }),
-                updatedAt: DateTime.add(now, { milliseconds: 2 }),
-              },
-            },
+              attachments: [image],
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: DateTime.add(now, { milliseconds: 1 }),
+              updatedAt: DateTime.add(now, { milliseconds: 1 }),
+              streaming: false,
+            }),
+            ...shownMessage(3, {
+              ...common,
+              id: MessageId.make("message:laptop-file"),
+              role: "user",
+              createdBy: "user",
+              text: "",
+              attachments: [file],
+              createdAt: DateTime.add(now, { milliseconds: 2 }),
+              updatedAt: DateTime.add(now, { milliseconds: 2 }),
+            }),
+            ...shownMessage(4, {
+              ...common,
+              id: MessageId.make("message:laptop-oversized"),
+              role: "user",
+              createdBy: "user",
+              text: "Explain this output",
+              attachments: [],
+              context: { version: 1, records: oversized },
+              createdAt: DateTime.add(now, { milliseconds: 3 }),
+              updatedAt: DateTime.add(now, { milliseconds: 3 }),
+            }),
           ],
         });
 
@@ -864,7 +908,15 @@ it.live.each([
               messageId: answer.id,
             },
           },
+          comment,
+          annotation,
+          { contextId: withoutScreenshot.contextId, comment: withoutScreenshot.comment },
         ]);
+        expect(message?.context?.records.at(-1)).not.toHaveProperty("screenshotContextId");
+        // More context than a move carries stays behind; its message does not.
+        const explain = received.messages.find(({ text }) => text === "Explain this output");
+        expect(explain).toBeDefined();
+        expect(explain?.context).toBeUndefined();
         const fileMessage = received.messages.find(({ attachments }) =>
           attachments.some(({ name }) => name === file.name),
         )!;
@@ -908,6 +960,58 @@ const until = (
     Effect.orDie,
   );
 
+/** The records one message leaves: the message and its row in the timeline, which a move reads. */
+const shownMessage = (
+  ordinal: number,
+  message: OrchestrationV2ConversationMessage,
+): ReadonlyArray<OrchestrationV2DomainEvent> => {
+  const common = {
+    id: TurnItemId.make(`turn-item:${message.id}`),
+    threadId: message.threadId,
+    runId: message.runId,
+    nodeId: message.nodeId,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1_000 + ordinal,
+    status: "completed" as const,
+    title: null,
+    startedAt: message.createdAt,
+    completedAt: message.updatedAt,
+    updatedAt: message.updatedAt,
+    messageId: message.id,
+    text: message.text,
+    attachments: message.attachments,
+  };
+  return [
+    {
+      id: EventId.make(`event:${message.id}`),
+      threadId: message.threadId,
+      type: "message.updated",
+      occurredAt: message.createdAt,
+      payload: message,
+    },
+    {
+      id: EventId.make(`event:item:${message.id}`),
+      threadId: message.threadId,
+      type: "turn-item.updated",
+      occurredAt: message.createdAt,
+      payload:
+        message.role === "user"
+          ? {
+              ...common,
+              type: "user_message",
+              createdBy: message.createdBy,
+              creationSource: message.creationSource,
+              inputIntent: "turn_start",
+              ...(message.context === undefined ? {} : { context: message.context }),
+            }
+          : { ...common, type: "assistant_message", streaming: message.streaming },
+    },
+  ];
+};
+
 const idle = (orchestrator: Orchestrator.OrchestratorV2["Service"], id: ThreadId) =>
   until(
     orchestrator,
@@ -934,36 +1038,30 @@ it.live.each([{ client: "current" }, { client: "older" }])(
         const now = yield* DateTime.now;
         yield* a.sink.write({
           events: [
-            {
-              id: EventId.make("event:laptop-attachment"),
+            ...shownMessage(4, {
+              id: MessageId.make("message:laptop-attachment"),
               threadId,
-              type: "message.updated",
-              occurredAt: now,
-              payload: {
-                id: MessageId.make("message:laptop-attachment"),
-                threadId,
-                runId: null,
-                nodeId: null,
-                role: "user",
-                text: "See the screenshot",
-                attachments: [
-                  {
-                    type: "image",
-                    id: ChatAttachmentId.make(
-                      "thread-laptop-login-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-                    ),
-                    name: "screenshot.png",
-                    mimeType: "image/png",
-                    sizeBytes: 10,
-                  },
-                ],
-                createdBy: "user",
-                creationSource: "web",
-                createdAt: now,
-                updatedAt: now,
-                streaming: false,
-              },
-            },
+              runId: null,
+              nodeId: null,
+              role: "user",
+              text: "See the screenshot",
+              attachments: [
+                {
+                  type: "image",
+                  id: ChatAttachmentId.make(
+                    "thread-laptop-login-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                  ),
+                  name: "screenshot.png",
+                  mimeType: "image/png",
+                  sizeBytes: 10,
+                },
+              ],
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: now,
+              updatedAt: now,
+              streaming: false,
+            }),
           ],
         });
 
@@ -989,6 +1087,37 @@ it.live.each([{ client: "current" }, { client: "older" }])(
         ).toEqual([]);
       }),
     ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("picks the active clone of the fork over its upstream and an archived clone", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo, origin, forgeUrl } = yield* makeRepos;
+      const oldRepo = path.join(root, "old");
+      yield* git(root, ["clone", "--quiet", origin, oldRepo]);
+      yield* git(oldRepo, ["remote", "set-url", "origin", forgeUrl]);
+      const upstream = path.join(root, "upstream");
+      const upstreamUrl = "https://github.com/company/handoff-app.git";
+      yield* git(laptopRepo, ["remote", "add", "upstream", upstreamUrl]);
+      yield* git(root, ["clone", "--quiet", origin, upstream]);
+      yield* git(upstream, ["remote", "set-url", "origin", upstreamUrl]);
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const active = projectAt("project:box", boxRepo);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns, [
+        projectAt("project:upstream", upstream),
+        active,
+        { ...projectAt("project:old", oldRepo), title: "old", archivedAt: active.updatedAt },
+      ]);
+      const a = yield* makeLaptop(laptopRepo, turns);
+      yield* linkTo(a.links, b, "full-access");
+      yield* createThread(a, laptopRepo);
+
+      expect((yield* a.handoff.options(threadId)).options).toMatchObject([
+        { environmentId: box.environmentId, projectId: active.id, reason: null },
+      ]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
 );
 
 it.live("finishes the original thread move after disconnecting during packaging", () =>
@@ -1145,6 +1274,111 @@ it.live.each([
     ).pipe(Effect.provide(layerTestHost)),
 );
 
+it.live("a thread moves with the conversation it shows, across forks and rewinds", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const a = yield* makeLaptop(laptopRepo, turns);
+      yield* linkTo(a.links, b, "full-access");
+      const forkId = ThreadId.make("thread:laptop-login:fork");
+      const send = Effect.fnUntraced(function* (id: ThreadId, text: string) {
+        yield* a.orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`command:send:${text}`),
+          threadId: id,
+          messageId: MessageId.make(`message:${text}`),
+          text,
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        return (yield* idle(a.orchestrator, id)).runs.at(-1)!;
+      });
+      // What "Edit from here" records for each turn it takes back.
+      const rewind = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
+        const now = yield* DateTime.now;
+        yield* a.sink.write({
+          events: [
+            {
+              type: "run.updated",
+              id: EventId.make(`event:rewind:${run.id}`),
+              threadId: run.threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "rolled_back", completedAt: now },
+            },
+          ],
+        });
+      });
+      const moved = Effect.fnUntraced(function* (id: ThreadId) {
+        const handoff = yield* a.handoff.start({ threadId: id, environmentId: box.environmentId });
+        if (handoff.state !== "departed") return yield* Effect.die("the thread did not move");
+        const { messages } = yield* idle(b.orchestrator, handoff.threadId);
+        return messages.flatMap((message) =>
+          message.runId === null ? [`${message.role}: ${message.text}`] : [],
+        );
+      });
+
+      yield* createThread(a, laptopRepo);
+      yield* send(threadId, "BEFORE_FORK");
+      const later = yield* send(threadId, "REWOUND_AFTER_FORK");
+      yield* a.orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("command:fork:laptop-login"),
+        sourceThreadId: threadId,
+        targetThreadId: forkId,
+        sourcePoint: { type: "run", runId: later.id },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* rewind(later);
+      yield* send(forkId, "IN_FORK");
+      const planTime = yield* DateTime.now;
+      const projection = yield* a.orchestrator.getThreadProjection(forkId);
+      const replied = projection.turnItems.find((item) => item.type === "assistant_message")!;
+      const lastOrdinal = Math.max(...projection.turnItems.map((item) => item.ordinal));
+      yield* a.sink.write({
+        events: Array.from({ length: 1_995 }, (_, index) => ({
+          type: "turn-item.updated" as const,
+          id: EventId.make(`event:plan:${index}`),
+          threadId: forkId,
+          occurredAt: planTime,
+          payload: {
+            ...replied,
+            id: TurnItemId.make(`turn-item:plan:${index}`),
+            nativeItemRef: null,
+            ordinal: lastOrdinal + index + 1,
+            type: "proposed_plan" as const,
+            planId: PlanId.make(`plan:${index}`),
+            markdown: "A plan that is not part of the conversation.",
+            streaming: false,
+            startedAt: planTime,
+            completedAt: planTime,
+            updatedAt: planTime,
+          },
+        })),
+      });
+      yield* rewind(yield* send(forkId, "REWOUND_IN_FORK"));
+
+      const reply = "assistant: laptop replied.";
+      // A fork keeps showing a turn its source rewound later, so that turn moves too.
+      expect(yield* moved(forkId)).toEqual([
+        "user: BEFORE_FORK",
+        reply,
+        "user: REWOUND_AFTER_FORK",
+        reply,
+        "user: IN_FORK",
+        reply,
+      ]);
+      expect(yield* moved(threadId)).toEqual(["user: BEFORE_FORK", reply]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
 it.live("a thread whose subagents were stopped moves with their task and their work", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -1217,6 +1451,10 @@ it.live("a thread whose subagents were stopped moves with their task and their w
         parentThreadId: threadId,
         taskId: stopped!.id,
       });
+      const answer = "LAPTOP_ANSWER: retry race. " + "trace ".repeat(1000);
+      const replied = (yield* a.orchestrator.getThreadProjection(threadId)).turnItems.find(
+        (item) => item.type === "assistant_message",
+      )!;
       // The newest result alone exceeds one report chunk. Older reports exhaust both budgets.
       const newest = "結果".repeat(3900) + " NEWEST_RESULT";
       yield* a.sink.write({
@@ -1233,13 +1471,27 @@ it.live("a thread whose subagents were stopped moves with their task and their w
               runId: asked.id,
               nodeId: asked.rootNodeId,
               role: "assistant",
-              text: "LAPTOP_ANSWER: retry race. " + "trace ".repeat(1000),
+              text: answer,
               attachments: [],
               streaming: false,
               createdBy: "agent",
               creationSource: "provider",
               createdAt: stopped!.updatedAt,
               updatedAt: stopped!.updatedAt,
+            },
+          },
+          {
+            type: "turn-item.updated",
+            threadId,
+            runId: asked.id,
+            id: EventId.make("event:laptop:answer:item"),
+            occurredAt: stopped!.updatedAt,
+            payload: {
+              ...replied,
+              id: TurnItemId.make("turn-item:laptop:answer"),
+              messageId: MessageId.make("message:laptop:answer"),
+              text: answer,
+              ordinal: replied.ordinal + 1,
             },
           },
           {
@@ -3789,6 +4041,33 @@ it.live("a move accepted while startup recovery runs departs when its turn ends"
         threadId,
         (projection) => projection.thread.handoff?.state === "departed",
       );
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("moves a thread whose title is longer than the import accepts", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const a = yield* makeLaptop(laptopRepo, turns);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      yield* a.orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("command:rename:long-title"),
+        threadId,
+        // The flag straddles the limit.
+        title: `${"a".repeat(509)} 🇺🇸 tail`,
+      });
+
+      const moved = yield* a.handoff.start({ threadId, environmentId: box.environmentId });
+      expect(moved.state).toBe("departed");
+      if (moved.state !== "departed") return;
+      const there = yield* idle(b.orchestrator, moved.threadId);
+      expect(there.thread.title).toBe("a".repeat(509));
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );

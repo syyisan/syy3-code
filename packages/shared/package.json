@@ -244,6 +244,10 @@
       "types": "./src/backgroundActivitySettings.ts",
       "import": "./src/backgroundActivitySettings.ts"
     },
+    "./repositoryProjects": {
+      "types": "./src/repositoryProjects.ts",
+      "import": "./src/repositoryProjects.ts"
+    },
     "./String": {
       "types": "./src/String.ts",
       "import": "./src/String.ts"

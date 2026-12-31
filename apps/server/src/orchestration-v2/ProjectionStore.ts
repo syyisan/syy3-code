@@ -18,7 +18,6 @@ import { usageLimitRetryClaimExists } from "./usageLimitRetryOwnership.ts";
 import { workflowLetGoOfLimitedRun } from "./workflowStepLimitRelease.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import type {
-  ChatAttachmentId,
   OrchestrationV2ThreadLinkMetadata,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -727,13 +726,6 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
     options?: { readonly includeShownByLiveFork?: boolean },
   ) => Effect.Effect<ReadonlyArray<string>, ProjectionStoreV2Error>;
-  readonly getEarlierConversationAttachments: (
-    threadId: ThreadId,
-    recentMessageLimit: number,
-  ) => Effect.Effect<
-    ReadonlyArray<{ readonly id: ChatAttachmentId; readonly name: string }>,
-    ProjectionStoreV2Error
-  >;
   /** Deleted threads that came from importing an agent's own sessions. */
   readonly getDeletedImportedThreads: Effect.Effect<
     ReadonlyArray<{
@@ -2576,6 +2568,9 @@ export function threadShellFromProjection(
     ...(projection.thread.handoff === undefined
       ? {}
       : { handoff: projectThreadHandoffForWire(projection.thread).handoff }),
+    ...(projection.thread.movedFrom === undefined
+      ? {}
+      : { movedFrom: projection.thread.movedFrom }),
     latestRunId: latestRun?.id ?? null,
     latestRunRequestedAt: latestRun?.requestedAt ?? null,
     latestRunStartedAt: latestRun?.startedAt ?? null,
@@ -2891,6 +2886,9 @@ function shellFromState(input: {
     ...(input.state.thread.handoff === undefined
       ? {}
       : { handoff: projectThreadHandoffForWire(input.state.thread).handoff }),
+    ...(input.state.thread.movedFrom === undefined
+      ? {}
+      : { movedFrom: input.state.thread.movedFrom }),
     latestRunId: input.state.latestRunId,
     latestRunRequestedAt: input.state.latestRunRequestedAt,
     latestRunStartedAt: input.state.latestRunStartedAt,
@@ -13340,26 +13338,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       searchThread: readOnReader(searchThread),
       searchThreadStream,
       getThreadAttachmentIds: readOnReader(getThreadAttachmentIds),
-      getEarlierConversationAttachments: (threadId, recentMessageLimit) =>
-        sql<{ id: ChatAttachmentId; name: string }>`
-          SELECT json_extract(attachment.value, '$.id') AS id,
-                 json_extract(attachment.value, '$.name') AS name
-          FROM (
-            SELECT payload_json, created_at, message_id
-            FROM orchestration_v2_projection_messages
-            WHERE thread_id = ${threadId} AND role IN ('user', 'assistant')
-            ORDER BY created_at DESC, message_id DESC
-            LIMIT -1 OFFSET ${recentMessageLimit}
-          ) AS message
-          JOIN json_each(message.payload_json, '$.attachments') AS attachment
-          WHERE json_extract(message.payload_json, '$.streaming') IS NOT 1
-            AND json_type(message.payload_json, '$.notification') IS NULL
-            AND json_type(message.payload_json, '$.delegatedCompletion') IS NULL
-          ORDER BY message.created_at DESC, message.message_id DESC, attachment.key
-        `.pipe(
-          NodeSqliteClient.readOnly,
-          Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
-        ),
       getDeletedImportedThreads,
       isRunShownByLiveFork: readOnReader(isRunShownByLiveFork),
     } satisfies ProjectionStoreV2Shape;

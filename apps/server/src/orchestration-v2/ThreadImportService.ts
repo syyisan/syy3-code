@@ -21,6 +21,8 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
+import * as Fiber from "effect/Fiber";
+import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -121,6 +123,7 @@ export interface ImportedConversation {
  * Creates a thread here from another environment's conversation. Its history is run-less and
  * marked imported, so the first run gets it as context whatever the provider. Ids derive from
  * the source thread and the handoff, so a retried import returns the first one's thread.
+ * An import outlives its request, which a tunnel can cut; a retry waits for the same import.
  */
 export class ThreadImportService extends Context.Service<
   ThreadImportService,
@@ -157,6 +160,8 @@ export class ThreadImportService extends Context.Service<
   }
 >()("t3/orchestration-v2/ThreadImportService") {}
 
+type ImportInput = Parameters<ThreadImportService["Service"]["importThread"]>[0];
+
 const make = Effect.gen(function* () {
   const sink = yield* EventSink.EventSinkV2;
   const threads = yield* ThreadManagement.ThreadManagementService;
@@ -166,6 +171,11 @@ const make = Effect.gen(function* () {
   const outbox = yield* EffectOutbox.EffectOutboxV2;
   const random = yield* SecureRandom.SecureRandom;
   const imports = yield* KeyedLock.make<ThreadId>();
+  const running = yield* FiberMap.make<
+    ThreadId,
+    OrchestratorMcpThreadImportResult,
+    ThreadImportError
+  >();
 
   /** The thread an import of `source` creates here, the same on every retry. */
   const importedThreadId = (source: OrchestratorMcpThreadImportInput["source"]) =>
@@ -242,10 +252,10 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const importThread: ThreadImportService["Service"]["importThread"] = Effect.fn(
-    "ThreadImportService.importThread",
-  )(function* (input) {
-    const threadId = yield* importedThreadId(input.source);
+  const runImport = Effect.fn("ThreadImportService.runImport")(function* (
+    threadId: ThreadId,
+    input: ImportInput,
+  ) {
     const created = yield* imports.withLock(
       threadId,
       Effect.gen(function* () {
@@ -358,6 +368,10 @@ const make = Effect.gen(function* () {
             branchPullRequest: null,
             activeProviderThreadId: null,
             historyOrigin: "v1_import",
+            movedFrom: {
+              environmentId: input.source.environmentId,
+              threadId: input.source.threadId,
+            },
             ...(workspace && input.subagentBranches?.length
               ? { movedSubagentBranches: input.subagentBranches.map(({ branch }) => branch) }
               : {}),
@@ -475,6 +489,20 @@ const make = Effect.gen(function* () {
     return { threadId, projectId: input.projectId, created, runId };
   });
 
+  const importThread: ThreadImportService["Service"]["importThread"] = Effect.fn(
+    "ThreadImportService.importThread",
+  )(function* (input) {
+    const threadId = yield* importedThreadId(input.source);
+    const start = yield* FiberMap.runtime(running)<never>();
+    // Nothing yields from this lookup to `start`, so only one import runs per thread.
+    const current = FiberMap.getUnsafe(running, threadId);
+    if (Option.isSome(current)) {
+      yield* Fiber.await(current.value);
+      return yield* importThread(input);
+    }
+    return yield* Fiber.join(start(threadId, runImport(threadId, input)));
+  });
+
   /**
    * A thread moving back leaves the copy it once left here read-only. The pin came along with the
    * thread, so the copy gives up its own.
@@ -501,10 +529,7 @@ const make = Effect.gen(function* () {
   );
 
   /** Sends the continuation prompt once; a retry replays the same command. */
-  const startContinuation = (
-    threadId: ThreadId,
-    input: Parameters<ThreadImportService["Service"]["importThread"]>[0],
-  ): Effect.Effect<RunId | null> =>
+  const startContinuation = (threadId: ThreadId, input: ImportInput): Effect.Effect<RunId | null> =>
     input.continuationPrompt === undefined
       ? Effect.succeed(null)
       : threads

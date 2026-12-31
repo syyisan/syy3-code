@@ -622,7 +622,8 @@ A thread can move to a linked machine with its conversation and its code: commit
 
 You can also tell the agent to move it, for example "I need to wrap up, move this to my VPS". The agent can only ask: a card in the thread lets you pick the machine and confirm, or decline. Once you accept, the agent finishes its reply, then the thread moves and picks up where it said it would. Sending a message before then cancels the move.
 
-When both machines support attachment moves, images and files travel with their messages. A move
+When both machines support attachment moves, images and files travel with their messages, as do
+review comments, terminal excerpts and page annotations when both are up to date. A move
 carries up to 100 attachments and 50 MiB of attachment data. Each image can be up to 10 MiB.
 The move screen lists files that will stay behind when they are missing, exceed a limit, or the
 destination runs an older version. You can continue or cancel, and the source keeps its attachments.

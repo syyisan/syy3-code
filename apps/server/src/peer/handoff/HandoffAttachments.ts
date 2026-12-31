@@ -7,6 +7,7 @@ import {
   type OrchestratorMcpThreadImportInput,
   type ThreadId,
   type EnvironmentId,
+  PreviewAnnotationContextRecord,
   ResponseContextRecord,
   type ThreadHandoffAttachmentNotice,
   ThreadHandoffAttachmentOmission,
@@ -194,6 +195,7 @@ export const plan = Effect.fn("HandoffAttachments.plan")(function* (
 });
 
 const isResponse = Schema.is(ResponseContextRecord);
+const isPreviewAnnotation = Schema.is(PreviewAnnotationContextRecord);
 
 export const remapConversation = (
   input: OrchestratorMcpThreadImportInput,
@@ -226,6 +228,15 @@ export const remapConversation = (
         return attachment === undefined ? [] : [[id, attachment] as const];
       }),
     );
+    const boundImages = new Set<string>(
+      message.context?.records.flatMap((record) =>
+        record.kind === "image" &&
+        "attachmentId" in record &&
+        bound.get(record.attachmentId)?.type === "image"
+          ? [record.contextId]
+          : [],
+      ),
+    );
     const records = message.context?.records.flatMap<ComposerContextRecord>((record) => {
       if ((record.kind === "image" || record.kind === "file") && "attachmentId" in record) {
         const attachment = bound.get(record.attachmentId);
@@ -243,7 +254,12 @@ export const remapConversation = (
           record.kind === "image" ? { ...binding, kind: "image" } : { ...binding, kind: "file" },
         ];
       }
-      if (!isResponse(record)) return [];
+      if (isPreviewAnnotation(record) && record.screenshotContextId !== undefined) {
+        if (boundImages.has(record.screenshotContextId)) return [record];
+        const { screenshotContextId: _staysBehind, ...annotation } = record;
+        return [annotation];
+      }
+      if (!isResponse(record)) return [record];
       const target = replyTarget(record.citation);
       return [
         target === undefined
