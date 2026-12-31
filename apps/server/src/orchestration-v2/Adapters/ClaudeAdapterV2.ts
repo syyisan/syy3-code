@@ -481,6 +481,14 @@ const CLAUDE_ROOT_REFUSAL =
   "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons";
 // Claude Code's answer to a --resume whose session store is gone, as a result error and on stderr.
 const CLAUDE_CONVERSATION_NOT_FOUND = "No conversation found with session ID:";
+// A launch wrapper that rotates accounts refuses before Claude Code runs, so its stderr is the
+// only sign of the limit. Quota wording without a refusal can come from a hook or an MCP server.
+const CLAUDE_LAUNCH_QUOTA_REFUSAL =
+  /^(?=.*\brefus(?:ed|es|ing) to (?:launch|run|start)\b).*(?:\bno (?:other )?accounts? (?:has|have) room under\b.*\bthreshold\b|\b(?:quota|(?:usage|rate) limits?)\b.*\b(?:exhausted|exceeded|reached)\b)/im;
+const CLAUDE_LAUNCH_SIGN_IN_NEEDED =
+  /\bre-?login\b|\bno credentials\b|\bnot (?:logged|signed) in\b|\b(?:login|token) expired\b|\bunauthori[sz]ed\b/i;
+const CLAUDE_LAUNCH_QUOTA_RESET =
+  /\bresets (?:at )?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))/gi;
 // Startup failures Claude Code always reports as a result, so they keep being handled as one. It
 // reports the others only when CLAUDE_CODE_STARTUP_FAILURE_RESULTS asks, and those stay process exits.
 const CLAUDE_UNREQUESTED_STARTUP_RESULTS: ReadonlySet<string> = new Set([
@@ -1110,6 +1118,19 @@ export class ClaudeCodeStartupExitError extends Schema.TaggedError<ClaudeCodeSta
   }
 }
 
+/** `failure.ts` reads `resetAt` and reports this error as a usage limit. */
+export class ClaudeCodeLaunchQuotaError extends Schema.TaggedError<ClaudeCodeLaunchQuotaError>()(
+  "ClaudeCodeLaunchQuotaError",
+  {
+    resetAt: Schema.NullOr(Schema.String),
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return "Claude Code did not start because its launch command reported that no usage is left. Try again after the limit resets.";
+  }
+}
+
 class ClaudeMcpRegistrationTimeoutError extends Schema.TaggedError<ClaudeMcpRegistrationTimeoutError>()(
   "ClaudeMcpRegistrationTimeoutError",
   { phase: Schema.Literals(["initialize", "setMcpServers"]) },
@@ -1265,6 +1286,22 @@ function claudeProcessExit(
     typeof secondary === "string"
     ? { status: secondary, code: errorClass }
     : undefined;
+}
+
+/** The quota refusal in a launch command's stderr, with the soonest reset still ahead of `now`. */
+function claudeLaunchQuotaRefusal(
+  stderr: string,
+  now: DateTime.Utc,
+): { readonly resetAt: string | null } | undefined {
+  if (!CLAUDE_LAUNCH_QUOTA_REFUSAL.test(stderr)) return undefined;
+  const resets = Array.from(stderr.matchAll(CLAUDE_LAUNCH_QUOTA_RESET), ([, reset]) =>
+    Date.parse(reset!),
+  ).filter((reset) => reset > DateTime.toEpochMillis(now));
+  if (resets.length > 0) {
+    return { resetAt: DateTime.formatIso(DateTime.makeUnsafe(Math.min(...resets))) };
+  }
+  // Waiting does not fix a login, so an undated refusal that asks for one stays a process exit.
+  return CLAUDE_LAUNCH_SIGN_IN_NEEDED.test(stderr) ? undefined : { resetAt: null };
 }
 
 function claudeProcessExitFailure(
@@ -2110,7 +2147,7 @@ export const layerQueryRunner: Layer.Layer<
               // MCP commands get to handle EOF and SIGINT before the whole scope stops.
               void runFork(stopper.stop(sigkill, startedStdio ? "2 seconds" : undefined));
       // Only a CLI that fails before its first message explains itself on
-      // stderr. The known root refusal becomes a curated failure; any other
+      // stderr. The root and quota refusals become curated failures; any other
       // stderr can hold private text, so it stays out of turn failures.
       let stderrTail = "";
       let stderrClosed: Promise<void> = Promise.resolve();
@@ -2476,25 +2513,33 @@ export const layerQueryRunner: Layer.Layer<
                     ...(launchFailure === undefined ? {} : { launchFailure }),
                   });
                 }
+                const quotaRefusal =
+                  startupFailure === undefined &&
+                  !answered &&
+                  claudeProcessExit(cause)?.code === "process_exited_nonzero"
+                    ? claudeLaunchQuotaRefusal(stderrTail, yield* DateTime.now)
+                    : undefined;
                 return yield* queryRunnerError(
                   refusedRoot
                     ? new ClaudeCodeRootRefusalError({ cause })
                     : conversationMissing ||
                         (!answered && stderrTail.includes(CLAUDE_CONVERSATION_NOT_FOUND))
                       ? new ClaudeConversationNotFoundError({ cause })
-                      : startupExit !== undefined
-                        ? new ClaudeCodeStartupExitError({
-                            status:
-                              launchFailure === undefined
-                                ? startupExit.status
-                                : `${APP_NAME} stopped Claude Code`,
-                            guidance: providerProcessExitGuidance(
-                              `${stderrTail}\n${startupFailure ?? ""}\n${launchFailure ?? ""}`,
-                              startupFailure,
-                            ),
-                            cause,
-                          })
-                        : cause,
+                      : quotaRefusal !== undefined
+                        ? new ClaudeCodeLaunchQuotaError({ ...quotaRefusal, cause })
+                        : startupExit !== undefined
+                          ? new ClaudeCodeStartupExitError({
+                              status:
+                                launchFailure === undefined
+                                  ? startupExit.status
+                                  : `${APP_NAME} stopped Claude Code`,
+                              guidance: providerProcessExitGuidance(
+                                `${stderrTail}\n${startupFailure ?? ""}\n${launchFailure ?? ""}`,
+                                startupFailure,
+                              ),
+                              cause,
+                            })
+                          : cause,
                   "fromAsyncIterable",
                 );
               }),
