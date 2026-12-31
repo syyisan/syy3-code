@@ -1,3 +1,4 @@
+import { collectComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
 import {
   beginAttachmentAddition,
@@ -325,6 +326,50 @@ describe("composerDraftStore addImages", () => {
       "fast",
       "picked",
     ]);
+  });
+
+  it("puts the chip of an earlier file ahead of the chip of a file that was ready first", () => {
+    const store = useComposerDraftStore.getState();
+    const slow = beginAttachmentAddition();
+    const fast = beginAttachmentAddition();
+    const add = (id: string, addition: ReturnType<typeof beginAttachmentAddition>) => {
+      const file = new File([id], `${id}.txt`, { type: "text/plain" });
+      store.addFiles(
+        threadRef,
+        [{ type: "file", id, name: file.name, mimeType: file.type, sizeBytes: file.size, file }],
+        { addition, appendReference: true },
+      );
+      endAttachmentAddition(addition);
+    };
+    add("fast", fast);
+    add("slow", slow);
+
+    const draft = draftFor(threadId, TEST_ENVIRONMENT_ID);
+    expect(draft?.files.map((file) => file.id)).toEqual(["slow", "fast"]);
+    expect(collectComposerContextReferences(draft!.prompt).map(({ label }) => label)).toEqual([
+      "slow.txt",
+      "fast.txt",
+    ]);
+  });
+
+  it("saves images in draft order when an earlier one is saved last", async () => {
+    const store = useComposerDraftStore.getState();
+    const first = makeImage({ id: "first", previewUrl: "blob:first" });
+    const second = makeImage({ id: "second", previewUrl: "blob:second", sizeBytes: 6 });
+    store.addImages(threadRef, [first, second]);
+    for (const image of [second, first]) {
+      const { id, name, mimeType, sizeBytes } = image;
+      const dataUrl = `data:${mimeType};base64,AA==`;
+      await store.appendPersistedAttachments(
+        threadRef,
+        [image],
+        [{ id, name, mimeType, sizeBytes, dataUrl }],
+      );
+    }
+
+    expect(
+      draftFor(threadId, TEST_ENVIRONMENT_ID)?.persistedAttachments.map(({ id }) => id),
+    ).toEqual(["first", "second"]);
   });
 
   it("replaces an edited image in place and keeps its last save on disk when moved", () => {

@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import type {
   ChatAttachment,
   ChatFileAttachment,
@@ -43,6 +44,7 @@ import { cn } from "~/lib/utils";
 import { getRestingComposerImagePreviewCounts } from "../composerFooterLayout";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { AttachmentFilePreview } from "../files/AttachmentFilePreview";
+import { passFindToCode } from "../files/FilePreviewDialog";
 import { AnimatedImageBadge } from "../media/AnimatedImageBadge";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { Button } from "../ui/button";
@@ -67,6 +69,8 @@ import {
 } from "./SnapShotAttachmentDetails";
 import { prepareVideoFirstFrame } from "../../lib/videoFirstFrame";
 import { useAssetUrlState } from "../../assets/assetUrls";
+import { COMPOSER_FILE_PREVIEW_DIALOG_ID } from "../../lib/previewFocus";
+import { primaryServerKeybindingsAtom } from "~/state/server";
 
 function ComposerAttachmentUploadProgress({
   id,
@@ -389,7 +393,7 @@ export function ComposerAttachmentMediaRow({
               )}
               <span
                 className={cn(
-                  "absolute right-1 top-1 flex",
+                  "pointer-events-none absolute right-1 top-1 flex",
                   source?.kind === "snap-shot" &&
                     "opacity-0 transition-opacity pointer-coarse:opacity-100 group-hover/attachment:opacity-100 group-focus-within/attachment:opacity-100",
                 )}
@@ -397,6 +401,7 @@ export function ComposerAttachmentMediaRow({
                 <Button
                   variant="media-close"
                   size="icon-xs"
+                  className="pointer-events-auto pointer-coarse:after:hidden"
                   onClick={() => onRemoveImage(image.id)}
                   aria-label={gt("Remove {name}", { name: image.name })}
                 >
@@ -496,7 +501,7 @@ export function ComposerAttachmentMediaRow({
             <Button
               variant="media-close"
               size="icon-xs"
-              className="absolute right-1 top-1"
+              className="absolute right-1 top-1 pointer-coarse:after:hidden"
               onClick={() => onRemoveFile(file.id)}
               aria-label={gt("Remove {name}", { name: file.name })}
             >
@@ -626,6 +631,7 @@ export function ComposerFilePreviewDialog({
   readonly onPreviewFileIdChange: (fileId: string | null) => void;
 }) {
   const gt = useGT();
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const onClose = () => onPreviewFileIdChange(null);
   return (
     <Dialog
@@ -635,6 +641,8 @@ export function ComposerFilePreviewDialog({
       }}
     >
       <DialogPopup
+        id={COMPOSER_FILE_PREVIEW_DIALOG_ID}
+        onKeyDown={(event) => passFindToCode(event, keybindings)}
         {...composerFloatingLayerProps}
         className="h-[min(85vh,52rem)] max-w-4xl overflow-hidden"
         showCloseButton={false}
@@ -796,7 +804,7 @@ export function ComposerQueuedAttachmentRow({
           <Button
             variant="media-close"
             size="icon-xs"
-            className="absolute right-1 top-1"
+            className="absolute right-1 top-1 pointer-coarse:after:hidden"
             onClick={() => onRemove(attachment.id)}
             aria-label={gt("Remove {name}", { name: attachment.name })}
           >

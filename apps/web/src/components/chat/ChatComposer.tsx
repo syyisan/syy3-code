@@ -214,7 +214,11 @@ import {
 import { hasActiveVoiceInputMatching } from "../../speech/voiceInputSession";
 import { ComposerSpeechButton, ComposerSpeechRecordingPill } from "./ComposerSpeechButton";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
-import { shortcutLabelForCommand, type ShortcutMatchContext } from "../../keybindings";
+import {
+  resolveChatShortcutCommand,
+  shortcutLabelForCommand,
+  type ShortcutMatchContext,
+} from "../../keybindings";
 import {
   type TerminalContextDraft,
   type TerminalContextSelection,
@@ -610,6 +614,7 @@ export interface ChatComposerProps {
   resolvedTheme: "light" | "dark";
   settings: UnifiedSettings;
   keybindings: ResolvedKeybindingsConfig;
+  scriptKeybindings: ResolvedKeybindingsConfig;
   getShortcutContext: (eventTarget: EventTarget | null) => ShortcutMatchContext;
   terminalOpen: boolean;
   gitCwd: string | null;
@@ -830,6 +835,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     resolvedTheme,
     settings,
     keybindings,
+    scriptKeybindings,
     getShortcutContext,
     terminalOpen,
     gitCwd,
@@ -2259,7 +2265,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       removeComposerDraftFile(attachmentDraftTarget, fileId);
     }
     if (attachmentChanges.filesToRestore.length > 0) {
-      addComposerDraftFiles(attachmentDraftTarget, attachmentChanges.filesToRestore);
+      // Each returning chip names its own file, even when another file shares its name and size.
+      addComposerDraftFiles(attachmentDraftTarget, attachmentChanges.filesToRestore, {
+        allowDuplicates: true,
+      });
     }
     for (const attachmentId of attachmentChanges.queuedAttachmentIdsToRemove) {
       onRemoveEditingQueuedAttachment(attachmentId);
@@ -2960,6 +2969,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   ) => {
     if (voiceInputActive && !options?.afterDictation) {
       event?.preventDefault();
+      if (speechInput.freezesEditor) return false;
       const queuedOwnerKey = attachmentTargetKey;
       const capturedDraftTarget = composerDraftTarget;
       const resolvedDispatchMode =
@@ -3663,7 +3673,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const insertAttachmentReferences = (
     references: ReadonlyArray<ComposerContextReference>,
-    selection?: { start: number; end: number },
+    /** `keepsCaret` leaves the caret with its text instead of moving it behind the chips. */
+    selection?: { start: number; end: number; keepsCaret?: boolean },
     pendingInsertion?: ComposerAttachmentInsertion,
     focus = true,
   ): boolean => {
@@ -3679,8 +3690,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         if (pendingInsertion?.insert(references)) return true;
         if (selection) {
           const edit = inlineContextReferenceReplacement(promptRef.current, selection, references);
+          const caret = selection.keepsCaret ? readLiveComposerSelection().start : undefined;
           return applyPromptReplacementStable(edit.start, edit.end, edit.text, {
             focusEditorAfterReplace: focus,
+            ...(caret === undefined
+              ? {}
+              : {
+                  expandedCursorAfterReplace:
+                    caret < edit.end ? caret : caret + edit.text.length - (edit.end - edit.start),
+                }),
           });
         }
         const text = references.map(formatInlineContextReference).join(" ");
@@ -3848,8 +3866,28 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
   const insertLocalFileFallbackPathsStable = useStableCallback(insertLocalFileFallbackPaths);
 
+  const isPasteAsTextShortcutTaken = () => {
+    const mac = isMacPlatform(navigator.platform);
+    const command = resolveChatShortcutCommand(
+      { key: "v", code: "KeyV", shiftKey: true, altKey: false, metaKey: mac, ctrlKey: !mac },
+      keybindings,
+      scriptKeybindings,
+      {
+        readContext: () => ({
+          ...getShortcutContext(null),
+          composerFocus: true,
+          editableFocus: true,
+          terminalFocus: false,
+          previewFocus: false,
+        }),
+      },
+    );
+    return command !== null;
+  };
+
   const { addComposerAttachments, stageComposerAttachments, removeComposerImage, foldPastedText } =
     useComposerAttachmentIntake({
+      isPasteAsTextShortcutTaken,
       activeThreadId,
       activePendingProgress,
       activePendingIsResponding,
@@ -4477,7 +4515,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     },
   });
 
-  const attachDroppedThreadFile = useEffectEvent((file: File) => addComposerAttachments([file]));
+  const attachDroppedThreadFile = useEffectEvent((file: File, addition: AttachmentAddition) =>
+    addComposerAttachments([file], { addition }),
+  );
   const importDroppedThread = useEffectEvent(
     async (ref: ScopedThreadRef, isActive: () => boolean) => {
       const targetKey = attachmentTargetKey;
