@@ -1150,6 +1150,18 @@ export class ProviderAdapterV2 extends Context.Service<
       readonly text: string;
       readonly providerThreadId: ProviderThreadId;
     }) => Effect.Effect<boolean>;
+    /**
+     * The steers the provider's own record shows it read. A server that stopped before it stored
+     * the acknowledgement would otherwise send them again.
+     */
+    readonly readSteers?: (input: {
+      readonly cwd: string | null;
+      readonly providerThread: OrchestrationV2ProviderThread;
+      readonly steers: ReadonlyArray<{
+        readonly providerTurnId: ProviderTurnId;
+        readonly messageId: MessageId;
+      }>;
+    }) => Effect.Effect<ReadonlyArray<MessageId>>;
     readonly openSession: (
       input: ProviderAdapterV2OpenSessionInput,
     ) => Effect.Effect<ProviderAdapterV2SessionRuntime, ProviderAdapterV2Error, Scope.Scope>;

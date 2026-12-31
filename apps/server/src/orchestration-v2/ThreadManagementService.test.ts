@@ -1513,10 +1513,12 @@ it.effect.each(["run", "delegated work", "delegated work beside a send"] as cons
     }),
 );
 
-const layerPromotedWait = Layer.suspend(() => {
+const makeLayerPromotedWait = (
+  adapters: Parameters<typeof ProviderAdapterRegistry.layerFromAdapters>[0],
+) => {
   const layerCore = ProviderReplayHarness.layerWithRegistry(
     { name: "promoted-wait" },
-    ProviderAdapterRegistry.layerFromAdapters([]),
+    ProviderAdapterRegistry.layerFromAdapters(adapters),
     { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false },
   );
   return ThreadManagementService.layer.pipe(
@@ -1524,7 +1526,8 @@ const layerPromotedWait = Layer.suspend(() => {
     Layer.provide(ServerSettings.layerTest()),
     Layer.provide(layerReceiptsTest),
   );
-});
+};
+const layerPromotedWait = Layer.suspend(() => makeLayerPromotedWait([]));
 
 const layerRestartWait = Layer.suspend(() => {
   const layerDb = SqlitePersistence.layerMemory;
@@ -1762,6 +1765,85 @@ const promotedMessage = Effect.fnUntraced(function* (
     itemEvent,
   };
 });
+
+it.effect.each([{ read: true }, { read: false }])(
+  "a restart sends a steer again only when its provider has no record of it (read: $read)",
+  ({ read }) =>
+    Effect.gen(function* () {
+      const { sink, now, active, steer, runEvent, itemEvent } = yield* promotedMessage();
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const driver = ProviderDriverKind.make("codex");
+      const providerThreadId = ProviderThreadId.make("provider-thread:cut");
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("cut-provider-thread"),
+            type: "provider-thread.updated",
+            threadId: active.threadId,
+            occurredAt: now,
+            payload: {
+              id: providerThreadId,
+              appThreadId: active.threadId,
+              ownerNodeId: null,
+              driver,
+              providerInstanceId: active.providerInstanceId,
+              providerSessionId: null,
+              nativeThreadRef: { driver, nativeId: "native-thread", strength: "strong" },
+              nativeConversationHeadRef: null,
+              status: "idle",
+              firstRunOrdinal: 1,
+              lastRunOrdinal: 1,
+              handoffIds: [],
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+          itemEvent("cut-steer", {
+            ...steer,
+            providerThreadId,
+            providerTurnId: ProviderTurnId.make("turn:cut"),
+          }),
+          runEvent("cut", "run.updated", {
+            ...active,
+            providerThreadId,
+            status: "cancelled",
+            completedAt: now,
+          }),
+        ],
+      });
+
+      yield* orchestrator.recoverDelegatedTasks;
+
+      const { runs, turnItems } = yield* orchestrator.getThreadProjection(active.threadId);
+      expect(runs.filter((run) => run.steerFollowUpOfRunId === active.id)).toHaveLength(
+        read ? 0 : 1,
+      );
+      const item = turnItems.find((candidate) => candidate.id === steer.id);
+      if (read) expect(item).toMatchObject({ runId: active.id, status: "completed" });
+      else expect(item?.runId).not.toBe(active.id);
+    }).pipe(
+      Effect.provide(
+        makeLayerPromotedWait([
+          {
+            instanceId: ProviderInstanceId.make("codex"),
+            driver: ProviderDriverKind.make("codex"),
+            getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+            planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+            openSession: () => Effect.die("unused"),
+            readSteers: ({ steers }) =>
+              Effect.succeed(
+                read
+                  ? steers.flatMap((candidate) =>
+                      candidate.providerTurnId === "turn:cut" ? [candidate.messageId] : [],
+                    )
+                  : [],
+              ),
+          },
+        ]),
+      ),
+    ),
+);
 
 it.effect.each([
   { label: "", options: {} },
