@@ -391,6 +391,33 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ContentTranslati
         (yield* translate(auto({ text: `five\n\n${body}`, trigger: "manual" })))._tag,
         "Translated",
       );
+
+      // Many short passages stay below the character limit, yet would fan out into many model calls.
+      const manyPassages = Array.from({ length: 450 }, () => "Hello world").join("\n\n");
+      const callsBefore = calls.length;
+      assert.deepStrictEqual(
+        yield* translate(auto({ subject: `${SUBJECT}2`, text: manyPassages })),
+        {
+          _tag: "Skipped",
+          reason: "too-long",
+        },
+      );
+      assert.strictEqual(calls.length, callsBefore);
+      assert.strictEqual(
+        (yield* translate(auto({ subject: `${SUBJECT}2`, text: manyPassages, trigger: "manual" })))
+          ._tag,
+        "Translated",
+      );
+      const hugePassages = Array.from({ length: 1_300 }, () => "Hello world").join("\n\n");
+      const callsBeforeHuge = calls.length;
+      assert.deepStrictEqual(
+        yield* translate(auto({ subject: `${SUBJECT}2`, text: hugePassages, trigger: "manual" })),
+        {
+          _tag: "Skipped",
+          reason: "too-long",
+        },
+      );
+      assert.strictEqual(calls.length, callsBeforeHuge);
     }),
   );
 

@@ -40,6 +40,8 @@ const ENTRY_FILE_NAME = /^[0-9a-f]{64}$/;
 const CALL_MAX_LENGTH = 4_000;
 const CALL_MAX_PASSAGES = 40;
 const PASSAGE_MAX_LENGTH = 8_000;
+const AUTO_MAX_CALLS = 10;
+const MANUAL_MAX_CALLS = 30;
 const CONCURRENT_CALLS = 2;
 
 const AUTO_TEXT_MAX_LENGTH = 20_000;
@@ -177,7 +179,8 @@ export const make = Effect.gen(function* () {
     const plan = planTranslation(input.text, input.format, input.targetLanguage);
     if (plan.units.length === 0) return skipped("nothing-to-translate");
     const planned = planCalls(plan.units);
-    if (planned.length === 0) return skipped("too-long");
+    const maxCalls = input.trigger === "auto" ? AUTO_MAX_CALLS : MANUAL_MAX_CALLS;
+    if (planned.length === 0 || planned.length > maxCalls) return skipped("too-long");
 
     const lengthOf = (groups: ReadonlyArray<ReadonlyArray<number>>) =>
       groups.flat().reduce((sum, index) => sum + plan.units[index]!.length, 0);
