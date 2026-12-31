@@ -40,6 +40,8 @@ import * as ThreadImportService from "../../../orchestration-v2/ThreadImportServ
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerConfig from "../../../config.ts";
+import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
+import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
@@ -50,6 +52,7 @@ import * as SourceControlProviderRegistry from "../../../sourceControl/SourceCon
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../../../vcs/VcsProcess.ts";
+import * as LaunchNotices from "../../LaunchNotices.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ProjectHandlers from "./handlers.ts";
@@ -97,7 +100,7 @@ const clientLaunchHarness = (input: {
   const projectDefaults: { model: ModelSelection | null } = {
     model: input.overrideModel === undefined ? modelSelection : null,
   };
-  const layerDependencies = Layer.mergeAll(
+  const layerServices = Layer.mergeAll(
     Layer.mock(ProviderRegistry.ProviderRegistry)({
       getProviders: Effect.succeed(input.providers ?? []),
       refreshWorkspaceSnapshot: ({ cwd }) =>
@@ -259,6 +262,18 @@ const clientLaunchHarness = (input: {
       ),
     ),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+  // Build this once around a test that awaits a notice: its waits end with the layer.
+  const layerDependencies = LaunchNotices.layer.pipe(
+    Layer.provide(
+      Layer.merge(
+        SqlitePersistence.layerMemory,
+        Layer.mock(ServerEnvironment.ServerEnvironment)({
+          getEnvironmentId: Effect.succeed(EnvironmentId.make("environment")),
+        }),
+      ),
+    ),
+    Layer.provideMerge(layerServices),
   );
   return { projectId, modelSelection, projectDefaults, dependencies: layerDependencies };
 };
@@ -924,13 +939,18 @@ it.effect("a launch wakes its caller when the first run ends only if it asked fo
   Effect.gen(function* () {
     const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
     const woken = yield* Queue.unbounded<unknown>();
-    const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+    const {
+      projectId,
+      modelSelection,
+      dependencies: layer,
+    } = clientLaunchHarness({
       runtimeModeCeiling: "full-access",
       launched,
       firstRunEnds: "failed",
       onDispatch: (command) => Queue.offer(woken, command).pipe(Effect.asVoid),
       callerThread: notifiedCaller(),
     });
+    const dependencies = Layer.succeedContext(yield* Layer.build(layer));
     const toolkit = yield* ProjectToolkit.pipe(
       Effect.provide(
         McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
@@ -949,7 +969,8 @@ it.effect("a launch wakes its caller when the first run ends only if it asked fo
     yield* launch("Quiet");
     yield* launch("Reports back", true);
 
-    expect(yield* Queue.take(woken)).toMatchObject({
+    const notice = yield* Queue.take(woken);
+    expect(notice).toMatchObject({
       type: "message.dispatch",
       threadId: "thread:bot",
       text: expect.stringContaining(`t3_thread_read threadId ${launched[1]?.threadId}`),
@@ -960,7 +981,8 @@ it.effect("a launch wakes its caller when the first run ends only if it asked fo
       },
       dispatchMode: { type: "queue_after_active" },
     });
-    expect(yield* Queue.size(woken)).toBe(0);
+    // The service's first read of stored notices can follow this one too; its ids make that a replay.
+    for (const again of yield* Queue.clear(woken)) expect(again).toEqual(notice);
   }),
 );
 
@@ -971,7 +993,11 @@ it.effect.each(["archivedAt", "deletedAt"] as const)(
       const caller = notifiedCaller();
       const ended = yield* Deferred.make<void>();
       const woken: Array<unknown> = [];
-      const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+      const {
+        projectId,
+        modelSelection,
+        dependencies: layer,
+      } = clientLaunchHarness({
         runtimeModeCeiling: "full-access",
         launched: [],
         firstRunEnds: "completed",
@@ -982,6 +1008,7 @@ it.effect.each(["archivedAt", "deletedAt"] as const)(
         onDispatch: (command) => Effect.sync(() => void woken.push(command)),
         callerThread: caller,
       });
+      const dependencies = Layer.succeedContext(yield* Layer.build(layer));
       const toolkit = yield* ProjectToolkit.pipe(
         Effect.provide(
           McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
@@ -1008,13 +1035,18 @@ it.effect.each(["archivedAt", "deletedAt"] as const)(
 it.effect("a retried launch with notifyOnCompletion sends the notice with the same ids", () =>
   Effect.gen(function* () {
     const woken = yield* Queue.unbounded<unknown>();
-    const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+    const {
+      projectId,
+      modelSelection,
+      dependencies: layer,
+    } = clientLaunchHarness({
       runtimeModeCeiling: "full-access",
       launched: [],
       firstRunEnds: "completed",
       onDispatch: (command) => Queue.offer(woken, command).pipe(Effect.asVoid),
       callerThread: notifiedCaller(),
     });
+    const dependencies = Layer.succeedContext(yield* Layer.build(layer));
     const toolkit = yield* ProjectToolkit.pipe(
       Effect.provide(
         McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
@@ -1054,7 +1086,11 @@ it.effect.each(["stays", "archivedAt", "deletedAt"] as const)(
       const polls = yield* Queue.unbounded<void>();
       const woken = yield* Queue.unbounded<unknown>();
       let polled = 0;
-      const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+      const {
+        projectId,
+        modelSelection,
+        dependencies: layer,
+      } = clientLaunchHarness({
         runtimeModeCeiling: "full-access",
         launched: [],
         callerThread: caller,
@@ -1087,6 +1123,7 @@ it.effect.each(["stays", "archivedAt", "deletedAt"] as const)(
             }),
         },
       });
+      const dependencies = Layer.succeedContext(yield* Layer.build(layer));
       const toolkit = yield* ProjectToolkit.pipe(
         Effect.provide(
           McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
