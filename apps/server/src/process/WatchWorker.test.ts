@@ -27,7 +27,8 @@ it.live("reports a file's creation, update and removal in a folder that can then
     const file = path.join(folder, "settings.json");
     yield* fs.makeDirectory(folder);
     const mac = HostProcess.Platform.defaultValue() === "darwin";
-    const next = (tag: string, change: Effect.Effect<void, PlatformError.PlatformError>) =>
+    type Change = Effect.Effect<void, PlatformError.PlatformError>;
+    const next = (tag: string, undo: Change, change: Change) =>
       Effect.gen(function* () {
         const ready = yield* Deferred.make<void>();
         const seen = yield* fs
@@ -44,12 +45,17 @@ it.live("reports a file's creation, update and removal in a folder that can then
           );
         yield* Deferred.await(ready);
         yield* change;
-        return yield* Fiber.join(seen);
+        if (!mac) return yield* Fiber.join(seen);
+        // A macOS watch can miss a change made just after it registers.
+        const again = undo.pipe(Effect.andThen(change), Effect.uninterruptible);
+        return yield* Effect.raceFirst(Fiber.join(seen), Effect.forever(again));
       });
 
-    expect((yield* next("Create", fs.writeFileString(file, "{}")))._tag).toBe("Some");
-    expect((yield* next("Update", fs.writeFileString(file, '{"a":1}')))._tag).toBe("Some");
-    expect((yield* next("Remove", fs.remove(file)))._tag).toBe("Some");
+    const write = (text: string) => fs.writeFileString(file, text);
+    const remove = fs.remove(file);
+    expect((yield* next("Create", remove, write("{}")))._tag).toBe("Some");
+    expect((yield* next("Update", write("{}"), write('{"a":1}')))._tag).toBe("Some");
+    expect((yield* next("Remove", write("{}"), remove))._tag).toBe("Some");
     yield* fs.remove(folder);
     expect(yield* fs.exists(folder)).toBe(false);
   }).pipe(Effect.provide(layer)),
