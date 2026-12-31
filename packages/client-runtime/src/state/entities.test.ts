@@ -29,13 +29,19 @@ const environmentId = EnvironmentId.make("environment-v2");
 describe("V2 client presentation", () => {
   it("changes the shown working duration exactly when its label changes", () => {
     let changes = 0;
+    // One assertion per step is slow enough to time out on a busy Windows runner.
+    const wrong: number[] = [];
     for (let ms = -1_000; ms <= 2 * 60 * 60 * 1_000; ms += 250) {
       const shown = workingDurationShownMs(ms);
-      expect(formatWorkingDurationLabel(shown)).toBe(formatWorkingDurationLabel(ms));
-      const labelChanged = formatWorkingDurationLabel(ms) !== formatWorkingDurationLabel(ms - 250);
-      expect(shown !== workingDurationShownMs(ms - 250)).toBe(labelChanged);
+      const label = formatWorkingDurationLabel(ms);
+      const labelChanged = label !== formatWorkingDurationLabel(ms - 250);
+      const shownChanged = shown !== workingDurationShownMs(ms - 250);
+      if (formatWorkingDurationLabel(shown) !== label || shownChanged !== labelChanged) {
+        wrong.push(ms);
+      }
       if (labelChanged) changes++;
     }
+    expect(wrong).toEqual([]);
     // Each second up to 59s, then each minute up to 2h 0m.
     expect(changes).toBe(59 + 120);
   });
