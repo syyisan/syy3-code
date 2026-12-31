@@ -22,6 +22,7 @@ import {
   type SecretReference,
   withIdleCompaction,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -1244,6 +1245,7 @@ const make = Effect.gen(function* () {
       managedProviders.applyLimits(managed.applyLocks(settings)),
       managedProviders.isDriverAllowed,
     );
+  const platform = yield* HostProcess.Platform;
   const writeSemaphore = yield* Semaphore.make(1);
   const cacheKey = "settings" as const;
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
@@ -1977,7 +1979,7 @@ const make = Effect.gen(function* () {
     const fileName = pathService.basename(filePath);
     const resolvedFilePath = pathService.resolve(filePath);
     const markReady = () => Deferred.doneUnsafe(ready, Exit.void);
-    return fs.watch(directory, { onReady: markReady }).pipe(
+    const changes = fs.watch(directory, { onReady: markReady }).pipe(
       Stream.filter(
         (event) =>
           event.path === fileName ||
@@ -1986,6 +1988,12 @@ const make = Effect.gen(function* () {
       ),
       Stream.as(undefined),
       Stream.ensuring(Effect.sync(markReady)),
+    );
+    if (platform !== "darwin") return changes;
+    // macOS reports a watch as registered shortly before it delivers events, so look once more.
+    return Stream.merge(
+      changes,
+      Stream.fromEffect(Deferred.await(ready).pipe(Effect.andThen(Effect.sleep("1 second")))),
     );
   };
 

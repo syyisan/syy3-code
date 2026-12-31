@@ -526,7 +526,11 @@ describe("source file focus", () => {
 
     await vi.waitFor(() => expect(editor()?.getAttribute("contenteditable")).toBe("true"));
     await userEvent.click(editor()!);
-    await userEvent.keyboard("{Control>}{Home}{/Control}x");
+    await userEvent.keyboard(
+      isMacPlatform(navigator.platform)
+        ? "{Meta>}{ArrowUp}{/Meta}x"
+        : "{Control>}{Home}{/Control}x",
+    );
     await vi.waitFor(() => expect(editor()?.textContent).toContain("xconst server"));
     expect(state.optimistic?.contents).toContain("xconst server");
     await userEvent.keyboard(
@@ -2970,7 +2974,7 @@ describe("source file highlight quoting", () => {
     });
     await userEvent.click(root.querySelector<HTMLElement>('[data-line="1"]')!);
     await vi.waitFor(() => expect(root.querySelector("[data-caret]")).not.toBeNull());
-    await userEvent.keyboard("{Control>}a{/Control}");
+    await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}");
     const quoteButton = await vi.waitFor(() => {
       const button = document.querySelector<HTMLButtonElement>(
         '[data-file-selection-toolbar] button[aria-label="Quote selection in composer"]',

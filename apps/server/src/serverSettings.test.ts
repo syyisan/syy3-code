@@ -5288,6 +5288,42 @@ it.live("reloads a symlinked settings file after its target directory is replace
   ),
 );
 
+it.effect("reloads an edit that a new macOS watch misses", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    // Registered, but it never delivers the edit.
+    const silent = FileSystem.FileSystem.of({
+      ...fs,
+      watch: (_, options) =>
+        Stream.fromEffect(Effect.sync(() => options?.onReady?.())).pipe(
+          Stream.drain,
+          Stream.concat(Stream.never),
+        ),
+    });
+    yield* Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      yield* service.start;
+      const changes = yield* service.subscribeChanges;
+      yield* fs.writeFileString(config.settingsPath, `{ "defaultAutoPull": true }`);
+      yield* TestClock.adjust("2 seconds");
+      const reloaded = yield* changes.pipe(
+        Stream.filter((settings) => settings.defaultAutoPull),
+        Stream.runHead,
+      );
+      assert.isTrue(Option.isSome(reloaded));
+    }).pipe(
+      Effect.provide(
+        layerServerSettings().pipe(Layer.provide(Layer.succeed(FileSystem.FileSystem, silent))),
+      ),
+    );
+  }).pipe(
+    Effect.scoped,
+    Effect.provideService(HostProcess.Platform, "darwin"),
+    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  ),
+);
+
 it.effect("starts with symlinked settings when the settings directory watch fails", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
