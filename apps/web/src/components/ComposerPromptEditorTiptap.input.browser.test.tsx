@@ -432,7 +432,6 @@ function RecordingComposer({
     },
     disabled: false,
     terminalOpen: false,
-    modelPickerOpen: false,
   });
   return (
     <Composer

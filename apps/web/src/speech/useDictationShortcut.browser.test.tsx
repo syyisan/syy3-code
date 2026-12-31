@@ -28,7 +28,6 @@ function Probe({
     speech,
     disabled: false,
     terminalOpen: false,
-    modelPickerOpen: false,
     menuOpen,
     ...(targetRef ? { targetRef } : {}),
     ...(subscribeKeys ? { subscribeKeys, ownsFocus: () => true } : {}),
