@@ -525,3 +525,30 @@ it.each([
     await expect.element(draft).not.toBeInTheDocument();
   },
 );
+
+it.each([
+  { mode: "Comment", field: "Comment on this pull request", submit: "Comment" },
+  { mode: "Review", field: "Review summary", submit: "Submit review" },
+])(
+  "does not submit a pull request $mode twice on rapid double clicks",
+  async ({ mode, field, submit }) => {
+    setup();
+    const posting = Promise.withResolvers<unknown>();
+    state.send.mockReturnValue(posting.promise);
+    await using screen = await render(composerPage());
+    await screen.getByRole("button", { name: "Comment on pull request" }).click();
+    await screen.getByRole("button", { name: mode, exact: true }).first().click();
+    await screen.getByRole("textbox", { name: field }).fill(ANSWER_JA);
+    const button = screen
+      .getByRole("button", { name: submit, exact: true })
+      .last()
+      .element() as HTMLElement;
+    await act(async () => {
+      button.click();
+      button.click();
+    });
+    await vi.waitFor(() => expect(state.send).toHaveBeenCalled());
+    expect(state.send).toHaveBeenCalledTimes(1);
+    await act(async () => posting.resolve(success(undefined)));
+  },
+);

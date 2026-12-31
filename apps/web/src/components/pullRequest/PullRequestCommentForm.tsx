@@ -1,10 +1,11 @@
+import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { canPerformPullRequestAction } from "@t3tools/client-runtime/pull-request-actions";
 import { useAtomCommand } from "~/state/use-atom-command";
 import type { EnvironmentId, PullRequestDetailView, PullRequestRef } from "@t3tools/contracts";
 import { SendIcon } from "lucide-react";
 import { msg, T, useGT } from "gt-react";
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 
 import { m } from "~/i18n/messages";
 
@@ -59,6 +60,8 @@ export function PullRequestCommentForm({
   const clearCommentBody = usePullRequestReviewStore((store) => store.clearCommentBody);
   const setBody = (next: string) => setCommentBody(reviewKey, next);
   const [submitting, setSubmitting] = useState<"comment" | "close" | "reopen" | null>(null);
+  const submittingRef = useRef(false);
+  const isActionPending = useStableCallback(() => actionPending);
   const locked = submitting !== null || actionPending;
   const speech = useTextFieldSpeech({
     environmentId,
@@ -87,24 +90,30 @@ export function PullRequestCommentForm({
 
   const submit = async (action: "comment" | "close" | "reopen", text: string) => {
     const trimmed = trimCommentBody(text);
-    if (trimmed.length === 0 || submitting !== null || actionPending) return;
+    if (trimmed.length === 0 || submitting !== null || submittingRef.current || actionPending)
+      return;
     // Dictated text can arrive before the field reports it.
     setBody(text);
     const confirmed = await confirmSend({
       texts: [{ label: gt("Comment", { $context: "noun, one comment" }), text: trimmed }],
       field: textareaRef,
-      isCurrent: () => usePullRequestReviewStore.getState().commentBodies[reviewKey] === text,
+      isCurrent: () =>
+        usePullRequestReviewStore.getState().commentBodies[reviewKey] === text &&
+        !isActionPending(),
     });
-    if (confirmed === null) return;
+    if (confirmed === null || submittingRef.current || isActionPending()) return;
     const outgoing = confirmed[0]!;
+    submittingRef.current = true;
     setSubmitting(action);
     if (action !== "comment") {
-      const result = await onCommentAction(outgoing, action);
-      if (result.commentPosted) {
+      const settled = await settlePromise(() => onCommentAction(outgoing, action));
+      submittingRef.current = false;
+      setSubmitting(null);
+      if (settled._tag === "Failure") throw squashAtomCommandFailure(settled);
+      if (settled.value.commentPosted) {
         clearCommentBody(reviewKey, text);
         onClose();
       }
-      setSubmitting(null);
       return;
     }
     const result = await postComment({
@@ -114,6 +123,7 @@ export function PullRequestCommentForm({
         body: outgoing,
       },
     });
+    submittingRef.current = false;
     if (result._tag === "Failure") {
       setSubmitting(null);
       toastManager.add({ type: "error", title: m(msg("Could not post the comment")) });

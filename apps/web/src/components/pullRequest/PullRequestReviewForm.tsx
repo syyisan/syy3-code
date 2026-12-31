@@ -2,7 +2,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import type { EnvironmentId, PullRequestRef, PullRequestReviewVerdict } from "@t3tools/contracts";
 import { CheckIcon, MessageSquareIcon, XCircleIcon, XIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { useEffect, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { m } from "~/i18n/messages";
 
@@ -137,6 +137,7 @@ export function PullRequestReviewForm({
 
   const confirmSend = useConfirmSend();
   const shownHead = useStableCallback(() => headSha);
+  const submittingRef = useRef(false);
 
   const offered = VERDICTS.filter((verdict) => verdicts.includes(verdict.value));
   const selectedVerdict =
@@ -145,7 +146,12 @@ export function PullRequestReviewForm({
   const submit = async (verdict: (typeof VERDICTS)[number], text: string) => {
     const draft = usePullRequestReviewStore.getState().drafts[reviewKey];
     const submittedComments = draft ?? [];
-    if (pending || !canSubmit(verdict.value, text, submittedComments.length)) return;
+    if (
+      pending ||
+      submittingRef.current ||
+      !canSubmit(verdict.value, text, submittedComments.length)
+    )
+      return;
     // Dictation can finish after the draft or the head changed.
     if (commentsFromOtherHeads(submittedComments, headSha).length > 0) return;
     const submittedBody = text;
@@ -170,8 +176,9 @@ export function PullRequestReviewForm({
         );
       },
     });
-    if (confirmed === null) return;
+    if (confirmed === null || submittingRef.current) return;
     const outgoingComments = hasSummary ? confirmed.slice(1) : confirmed;
+    submittingRef.current = true;
     onPendingChange(true);
     const result = await submitReview({
       environmentId,
@@ -186,6 +193,7 @@ export function PullRequestReviewForm({
         })),
       },
     });
+    submittingRef.current = false;
     onPendingChange(false);
     if (result._tag === "Failure") {
       const failure = squashAtomCommandFailure(result);
