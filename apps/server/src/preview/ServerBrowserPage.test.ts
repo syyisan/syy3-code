@@ -1140,6 +1140,7 @@ describe("server browser snapshot screenshot", () => {
       page,
       cdp: await context.newCDPSession(page),
       renderScale: 2,
+      zoomFactor: 1,
       consoleEntries: [],
       networkEntries: [],
       actionTimeline: [],
