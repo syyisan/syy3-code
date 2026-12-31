@@ -39,6 +39,7 @@ import {
 } from "./claudeWorkflowProgress.ts";
 import {
   claudeAutoMemoryRestores,
+  createClaudeAutoMemoryRestoreCollector,
   isUnchangedSinceRemovedWrite,
 } from "./claudeAutoMemoryRollback.ts";
 import { claudeMcpError } from "./claudeMcpError.ts";
@@ -49,6 +50,7 @@ import {
   claudeCopyOf,
   claudeCursorInTranscript,
   claudeTranscriptLines,
+  claudeTranscriptLinesHold,
   claudeTranscriptReader,
   type ClaudeTranscriptReadOptions,
   claudePreparedCompactionTail,
@@ -16966,21 +16968,38 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const transcriptPath = yield* locateClaudeTranscript(input.nativeThreadId);
             if (transcriptPath === undefined) return;
             const projectsDir = yield* claudeProjectsDir;
-            const restores = claudeAutoMemoryRestores({
-              transcriptLines: (yield* fileSystem.readFileString(transcriptPath)).split("\n"),
+            const isMemoryPath = (filePath: string) => {
+              const relative = path.relative(projectsDir, path.resolve(filePath));
+              const [project, folder, ...rest] = relative.split(path.sep);
+              return (
+                !path.isAbsolute(relative) &&
+                project !== ".." &&
+                folder === "memory" &&
+                rest.length > 0
+              );
+            };
+            const range = {
               headUuid: yield* getNativeConversationHeadId(input.providerThread),
               cursorUuid: input.cursorUuid,
-              isMemoryPath: (filePath) => {
-                const relative = path.relative(projectsDir, path.resolve(filePath));
-                const [project, folder, ...rest] = relative.split(path.sep);
-                return (
-                  !path.isAbsolute(relative) &&
-                  project !== ".." &&
-                  folder === "memory" &&
-                  rest.length > 0
-                );
-              },
-            });
+            };
+            // A walk that reaches the cursor within the newest lines is the walk of the whole file.
+            let restores =
+              range.cursorUuid === null
+                ? undefined
+                : claudeAutoMemoryRestores({
+                    ...range,
+                    transcriptLines: yield* newestTranscriptLines(transcriptPath),
+                    isMemoryPath,
+                  });
+            if (restores === undefined) {
+              const collector = createClaudeAutoMemoryRestoreCollector(isMemoryPath);
+              yield* fileSystem.stream(transcriptPath).pipe(
+                Stream.decodeText(),
+                Stream.splitLines,
+                Stream.runForEach((line) => Effect.sync(() => collector.push(line))),
+              );
+              restores = collector.resolve(range) ?? [];
+            }
             for (const restore of restores) {
               const current = yield* fileSystem
                 .readFileString(restore.filePath)
@@ -17025,6 +17044,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               if (cut) lines.shift();
               return { lines, wholeFile: !cut, isIncomplete: isShort || endsMidLine };
             }),
+          );
+
+        // The newest lines of a transcript, for a lookup that reads the whole file when they do not
+        // settle it. Empty when they cannot be trusted to be the file's last lines.
+        const newestTranscriptLines = (transcriptPath: string) =>
+          readTail(transcriptPath, CLAUDE_TRANSCRIPT_TAIL_BYTES).pipe(
+            Effect.map((tail) => (tail.isIncomplete ? [] : tail.lines)),
+            Effect.orElseSucceed((): Array<string> => []),
           );
 
         const recordedSteersAtStop = Effect.fnUntraced(
@@ -19046,9 +19073,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         // Long sessions reach hundreds of MB, so a transcript is streamed and never held whole.
         const readTranscript = Effect.fn("ClaudeAdapterV2.readTranscript")(function* (
           nativeThreadId: string,
-          options?: ClaudeTranscriptReadOptions & { readonly maxBytes?: number },
+          options?: ClaudeTranscriptReadOptions & {
+            readonly maxBytes?: number;
+            readonly path?: string;
+          },
         ) {
-          const transcriptPath = yield* locateClaudeTranscript(nativeThreadId);
+          const transcriptPath = options?.path ?? (yield* locateClaudeTranscript(nativeThreadId));
           if (transcriptPath === undefined) return undefined;
           if (
             options?.maxBytes !== undefined &&
@@ -19125,7 +19155,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           function* (nativeThreadId: string, cursor: string, visited = new Set<string>()) {
             if (visited.has(nativeThreadId)) return undefined;
             const seen = new Set(visited).add(nativeThreadId);
-            const transcript = yield* readTranscript(nativeThreadId);
+            const sourcePath = yield* locateClaudeTranscript(nativeThreadId);
+            if (sourcePath === undefined) return undefined;
+            const newest = yield* newestTranscriptLines(sourcePath);
+            if (claudeTranscriptLinesHold(newest, cursor)) return cursor;
+            const transcript = yield* readTranscript(nativeThreadId, { path: sourcePath });
             if (transcript === undefined) return undefined;
             const found = claudeCursorInTranscript(transcript.entries, cursor);
             if (found.uuid !== undefined) return found.uuid;
