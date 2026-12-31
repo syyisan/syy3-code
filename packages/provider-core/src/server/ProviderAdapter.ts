@@ -735,6 +735,8 @@ export interface ProviderAdapterV2RollbackThreadInput {
   readonly providerThreadTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
   /** For an adapter that has to load the thread again before it can rewind it. */
   readonly runtimePolicy?: ProviderAdapterV2RuntimePolicy;
+  /** Whether files are restored next, which background work left running could overwrite. */
+  readonly restoreFiles?: boolean;
 }
 
 export interface ProviderAdapterV2ForkThreadInput {

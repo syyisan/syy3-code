@@ -257,6 +257,23 @@ describe("derivePendingBackgroundWork", () => {
     expect(tasks).toEqual([]);
   });
 
+  it("lists work the active provider kept running through a rollback", () => {
+    expect(
+      derivePendingBackgroundWork({
+        latestRun: { id: "run-2" as never, ordinal: 2, status: "rolled_back" },
+        activeProviderThreadId: "pt-1",
+        providerThreads: [
+          {
+            id: "pt-1" as never,
+            rollbackKeptBackgroundWork: true,
+            pendingBackgroundTasks: [{ taskId: "kept-bg", kind: "subagent" }],
+          },
+        ],
+        turnItems: [],
+      }),
+    ).toMatchObject([{ taskId: "kept-bg" }]);
+  });
+
   it("does not reclassify an older active run as background work", () => {
     const tasks = derivePendingBackgroundWork({
       latestRun: { id: "run-2" as never, ordinal: 2, status: "cancelled" },

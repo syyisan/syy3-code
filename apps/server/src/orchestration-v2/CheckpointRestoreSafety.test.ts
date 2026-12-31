@@ -49,6 +49,8 @@ it.effect.each([
   "sibling",
   "shared-provider",
   "conversation",
+  "kept-work",
+  "nothing-to-discard",
 ] as const)("preserves overlapping workspace files, owner=%s", (owner) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -75,6 +77,7 @@ it.effect.each([
       providerSessionId,
       providerInstanceId: instanceId,
       nativeThreadRef: { nativeId: "restore-native-thread" },
+      ...(owner === "kept-work" ? { rollbackKeptBackgroundWork: true } : {}),
     };
     const otherThread = {
       id: otherId,
@@ -113,7 +116,10 @@ it.effect.each([
         appRunOrdinal: null,
       },
       scope: { id: scopeId, cwd },
-      runsToRollback: [{ id: "later-run", ordinal: 1, status: "completed", rootNodeId: null }],
+      runsToRollback:
+        owner === "kept-work" || owner === "nothing-to-discard"
+          ? []
+          : [{ id: "later-run", ordinal: 1, status: "completed", rootNodeId: null }],
     } as unknown as ProjectionStore.ProjectionCheckpointRollbackContext;
     const layerTest = CheckpointRollbackService.layer.pipe(
       Layer.provide(
@@ -164,7 +170,7 @@ it.effect.each([
       Effect.provide(layerTest),
     );
     const restoreFiles = owner !== "conversation";
-    const rejected = !["sibling", "shared-provider", "conversation"].includes(owner);
+    const rejected = ["nested", "ancestor", "provider"].includes(owner);
     if (rejected) {
       const error = yield* service
         .execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles })
@@ -175,7 +181,14 @@ it.effect.each([
       assert.equal(yield* fs.readFileString(otherFile), "other thread's uncommitted work");
     } else {
       yield* service.execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles });
-      assert.deepEqual(calls, restoreFiles ? ["provider", "files"] : ["provider"]);
+      assert.deepEqual(
+        calls,
+        owner === "nothing-to-discard"
+          ? ["files"]
+          : restoreFiles
+            ? ["provider", "files"]
+            : ["provider"],
+      );
       assert.equal(yield* fs.exists(otherFile), !restoreFiles);
     }
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
