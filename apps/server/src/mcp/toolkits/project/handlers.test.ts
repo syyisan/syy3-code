@@ -72,6 +72,7 @@ const clientLaunchHarness = (input: {
   /** Where Settings saves a project's model; the legacy project field stays null. */
   readonly overrideModel?: ModelSelection;
   readonly overrideScripts?: readonly ProjectScript[];
+  readonly overrideThreadEnvMode?: "local" | "worktree";
   /** The environment's default model, for a project without its own, turned off in the model list. */
   readonly hiddenEnvironmentModel?: ModelSelection;
   readonly defaultAutoPull?: boolean;
@@ -137,13 +138,18 @@ const clientLaunchHarness = (input: {
       ...(input.defaultThreadEnvMode === undefined
         ? {}
         : { defaultThreadEnvMode: input.defaultThreadEnvMode }),
-      ...(input.overrideModel === undefined
+      ...(input.overrideModel === undefined && input.overrideThreadEnvMode === undefined
         ? {}
         : {
             projectSettingsFolded: true,
             projectSettingsOverrides: {
               [projectId]: {
-                defaultModelSelection: input.overrideModel,
+                ...(input.overrideModel === undefined
+                  ? {}
+                  : { defaultModelSelection: input.overrideModel }),
+                ...(input.overrideThreadEnvMode === undefined
+                  ? {}
+                  : { defaultThreadEnvMode: input.overrideThreadEnvMode }),
                 ...(input.overrideScripts === undefined
                   ? {}
                   : { defaultProjectScripts: input.overrideScripts }),
@@ -2784,7 +2790,7 @@ it.effect("an agent cannot delete the built-in scratch project, even with force"
 );
 
 it.effect(
-  "reading a project shows the default model, actions and automatic pull that Settings applies",
+  "reading a project shows the default model, workspace, actions and automatic pull that Settings applies",
   () =>
     Effect.gen(function* () {
       const overrideModel = {
@@ -2804,6 +2810,8 @@ it.effect(
         runtimeModeCeiling: "full-access",
         overrideModel,
         overrideScripts,
+        defaultThreadEnvMode: "local",
+        overrideThreadEnvMode: "worktree",
         defaultAutoPull: true,
         launched: [],
       });
@@ -2847,6 +2855,7 @@ it.effect(
 
       expect(read.at(-1)?.result).toMatchObject({
         defaultModelSelection: overrideModel,
+        defaultThreadEnvMode: "worktree",
         scripts: overrideScripts,
         autoPull: true,
       });
