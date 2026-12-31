@@ -241,7 +241,12 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   // The engine would replay a paused run for the wake and run its failed step again unasked. The
   // claim keeps the value, and the resume sends it.
   const wake = Effect.fnUntraced(function* (wait: WorkflowStore.WaitRow, value: typeof Woke.Type) {
-    if (resuming.has(wait.run_id) || (yield* store.run(wait.run_id))?.status === "paused") return;
+    if (resuming.has(wait.run_id)) return;
+    const run = yield* store.run(wait.run_id);
+    if (run?.status === "paused") return;
+    // A retired run has no engine to wake, and trying would fail the whole sweep. The claim keeps
+    // the value, and the sweep sends it once the run's version is restored.
+    if (run !== undefined && !byTag.has(run.engine_tag)) return;
     // Resumed, but held back until it has its places again: the resume sends the wake.
     if (yield* store.placesPending(wait.run_id)) return;
     yield* send(wait, value);
@@ -350,9 +355,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         });
       }
       const [definition, engine] = found;
-      // A key is one run of the workflow: the engine's own id also counts the version, so a
-      // start after a new version would otherwise begin the same work again.
-      const other = Effect.fnUntraced(function* (earlier: WorkflowStore.RunRow) {
+      // A retry may be the first to reach the engine. Only the saved run says what to execute.
+      const reuse = Effect.fnUntraced(function* (earlier: WorkflowStore.RunRow) {
         if (
           options.parent !== undefined &&
           (earlier.parent_run_id !== options.parent.runId ||
@@ -362,24 +366,18 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             problem: `Run ${earlier.run_id} of ${name} was started by something else under this key, so it cannot be invoked. Give the invoke a key of its own.`,
           });
         }
+        // An ended run's journal may be pruned, so executing it again would start the work over.
         if (earlier.ended_at === null) yield* handOver(earlier.run_id, dispatch(earlier));
         return { runId: earlier.run_id };
       });
       const earlier = yield* store.runByKey(name, options.idempotencyKey);
-      // An ended run's journal may be pruned, so executing it again would start the work over.
-      if (
-        earlier !== undefined &&
-        (earlier.engine_tag !== engineTag(definition) || earlier.ended_at !== null)
-      ) {
-        return yield* other(earlier);
-      }
-      // A pruned run has no row to answer with, and its work must not start again. A live row
-      // another start just wrote is not a receipt: it goes on to the holder check below.
-      if (earlier === undefined && (yield* store.runPruned(name, options.idempotencyKey))) {
-        return yield* new WorkflowInputError({
+      if (earlier !== undefined) return yield* reuse(earlier);
+      // A pruned run has no row to answer with, and its work must not start again.
+      const pruned = () =>
+        new WorkflowInputError({
           problem: `The run of ${name} under this key was skipped and has since been deleted, so it is not started again. Give the start a key of its own.`,
         });
-      }
+      if (yield* store.runPruned(name, options.idempotencyKey)) return yield* pruned();
       const payloadCodec = Schema.toCodecJson(definition.payload);
       const encode = Schema.encodeUnknownEffect(payloadCodec);
       const encoded = yield* encode(input).pipe(
@@ -394,7 +392,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // The row is written first, with who waits for it: the run's own first step writes the same
       // row without that, and whichever write lands first is the one that stays.
       const runId = yield* engine.executionId(payload);
-      yield* store.runStarted({
+      const inserted = yield* store.runStarted({
         runId,
         workflow: definition.name,
         version: definition.version,
@@ -404,22 +402,13 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         parent: options.parent,
         subject: options.subject,
       });
-      // The key is unique, so the row holding it is the run, even one another version started.
-      const holder = yield* store.runByKey(name, options.idempotencyKey);
-      if (holder !== undefined && holder.run_id !== runId) return yield* other(holder);
-      yield* handOver(runId, withEngine(engine.execute(payload, { discard: true })));
-      if (options.parent !== undefined) {
-        // The key named a run that someone else started: it would never tell this parent.
-        const row = yield* store.run(runId);
-        if (
-          row?.parent_run_id !== options.parent.runId ||
-          row.parent_wait !== options.parent.wait
-        ) {
-          return yield* new WorkflowInputError({
-            problem: `Run ${runId} of ${name} was started by something else under this key, so it cannot be invoked. Give the invoke a key of its own.`,
-          });
-        }
+      if (!inserted) {
+        // Two starts of the same version and key have the same run id, even with different inputs.
+        const holder = yield* store.runByKey(name, options.idempotencyKey);
+        if (holder === undefined) return yield* pruned();
+        return yield* reuse(holder);
       }
+      yield* handOver(runId, withEngine(engine.execute(payload, { discard: true })));
       return { runId };
     },
   );
@@ -1222,81 +1211,106 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       problem: `${name} waits for a place in a pool, and only the pool lets it in.`,
     });
 
-  /** `questionToken` names the one asking an answer is for. */
+  /**
+   * `questionToken` names the one asking an answer is for. Any `source` but `signal` is the
+   * engine's own signal, under an id it made.
+   */
   const signalWait = Effect.fn("WorkflowEngine.signalWait")(function* (
     address: Parameters<Workflows["Service"]["signal"]>[0],
     value: Parameters<Workflows["Service"]["signal"]>[1],
     options: Parameters<Workflows["Service"]["signal"]>[2],
-    questionToken?: string,
+    source: "signal" | "ended" | { readonly questionToken: string } = "signal",
   ): Effect.fn.Return<"delivered" | "buffered" | "already_delivered", WorkflowInputError> {
     // A sender's retry of a signal that already woke a wait is not a second signal.
     if (yield* store.signalSeen(options.id)) return "already_delivered" as const;
     const valueJson = WorkflowStore.jsonText(value);
-    const arrived = {
+    const sender = {
       answeredAt: DateTime.formatIso(yield* DateTime.now),
       answeredBy: options.answeredBy,
     };
-    let sender = (yield* store.mailSender(options.id)) ?? arrived;
-    // One signal per wait: a wait another signal took first sends this one to the next.
+    // A retry of a signal that is still kept is that signal: it goes where its first arrival
+    // said, with the value and the sender that came then. An id the engine makes names its own
+    // signal, though, whatever a sender kept under the same id.
+    const keptCopy = source === "signal" ? store.mailKept(options.id) : Effect.undefined;
+    let kept = yield* keptCopy;
+    let own = false;
     while (true) {
-      const wait = yield* store.waitAt(address);
-      // An answer belongs to one asking. If it closed, never keep the answer for another.
-      if (questionToken !== undefined && wait?.token !== questionToken) {
-        return "delivered" as const;
+      // One signal per wait: a wait another signal took first sends this one to the next.
+      while (kept === undefined) {
+        const wait = yield* store.waitAt(address);
+        // An answer belongs to one asking. If it closed, never keep the answer for another.
+        if (typeof source === "object" && wait?.token !== source.questionToken) {
+          return "delivered" as const;
+        }
+        if (wait === undefined) break;
+        if (yield* store.queuesForPlace(wait.run_id, wait.name)) {
+          return yield* notForQueue(wait.name);
+        }
+        const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
+        if (wait.request_json !== null) {
+          const problem = answerProblem(WorkflowStore.jsonValue(wait.request_json), value);
+          if (problem !== undefined) return yield* new WorkflowInputError({ problem });
+        }
+        const woke = { expired: false, value: answerStamped(wait, value, sender) };
+        const checked = yield* checkOutput(schema, WorkflowStore.jsonText(woke.value));
+        if (Result.isFailure(checked)) {
+          return yield* new WorkflowInputError({
+            problem: `The value does not fit what ${wait.name} waits for. ${rejectionText(checked.failure)}`,
+          });
+        }
+        const claim = { id: options.id, unlessKept: source === "signal" };
+        if (yield* store.waitSignalled(wait.run_id, wait.name, wait.token, woke, claim)) {
+          yield* wake(wait, woke);
+          return "delivered" as const;
+        }
+        // Refused for its id: the same signal, sent again at once, woke a wait.
+        if (yield* store.signalSeen(options.id)) return "already_delivered" as const;
+        // Or kept a copy, which is then the one to deliver.
+        kept = yield* keptCopy;
       }
-      if (wait === undefined) break;
-      if (yield* store.queuesForPlace(wait.run_id, wait.name)) return yield* notForQueue(wait.name);
-      const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
-      if (wait.request_json !== null) {
-        const problem = answerProblem(WorkflowStore.jsonValue(wait.request_json), value);
-        if (problem !== undefined) return yield* new WorkflowInputError({ problem });
+      if (kept === undefined) {
+        const ttl = Duration.fromInputUnsafe(options.ttl ?? DEFAULT_SIGNAL_TTL);
+        const now = yield* DateTime.now;
+        // Expiries compare as ISO text; an infinite ttl keeps the signal until the end of year 9999.
+        const expiresAt = Duration.isFinite(ttl)
+          ? DateTime.formatIso(DateTime.addDuration(now, ttl))
+          : Duration.isNegative(ttl)
+            ? DateTime.formatIso(now)
+            : "9999-12-31T23:59:59.999Z";
+        if (yield* store.signalSeen(options.id)) return "already_delivered" as const;
+        const mine = { signalId: options.id, address, valueJson, expiresAt, sender };
+        // A copy the same signal kept first, while this one looked for a wait, is the one that stays.
+        own = yield* store.mailPut(mine);
+        kept = own ? mine : yield* keptCopy;
       }
-      const woke = { expired: false, value: answerStamped(wait, value, sender) };
-      const checked = yield* checkOutput(schema, WorkflowStore.jsonText(woke.value));
-      if (Result.isFailure(checked)) {
-        return yield* new WorkflowInputError({
-          problem: `The value does not fit what ${wait.name} waits for. ${rejectionText(checked.failure)}`,
-        });
+      if (kept !== undefined) break;
+      // The id is held by a copy that is not this signal, or that went in the meantime. Sent
+      // again from the start, unless that would only find the id held again.
+      if (source !== "signal" && (yield* store.waitAt(address)) === undefined) {
+        return "buffered" as const;
       }
-      if (yield* store.waitSignalled(wait.run_id, wait.name, wait.token, woke, options.id)) {
-        yield* wake(wait, woke);
-        return "delivered" as const;
-      }
-      // Refused for its id: the same signal, sent again at once, woke a wait.
       if (yield* store.signalSeen(options.id)) return "already_delivered" as const;
     }
-    const ttl = Duration.fromInputUnsafe(options.ttl ?? DEFAULT_SIGNAL_TTL);
-    const now = yield* DateTime.now;
-    // Expiries compare as ISO text; an infinite ttl keeps the signal until the end of year 9999.
-    const expiresAt = Duration.isFinite(ttl)
-      ? DateTime.formatIso(DateTime.addDuration(now, ttl))
-      : Duration.isNegative(ttl)
-        ? DateTime.formatIso(now)
-        : "9999-12-31T23:59:59.999Z";
-    if (yield* store.signalSeen(options.id)) return "already_delivered" as const;
-    yield* store.mailPut({ signalId: options.id, address, valueJson, expiresAt, sender });
-    sender = (yield* store.mailSender(options.id)) ?? sender;
-    // The wait may have opened and looked for mail between the look above and this write.
+    // Only a copy an earlier send kept is read back: this call's own says what it was given.
+    const keptValue = own ? value : WorkflowStore.jsonValue(kept.valueJson);
+    // The wait may have opened and looked for mail between the look above and the write.
     while (true) {
-      const late = yield* store.waitAt(address);
+      const late = yield* store.waitAt(kept.address);
       if (late === undefined) break;
       if (yield* store.queuesForPlace(late.run_id, late.name)) {
-        yield* store.mailDelete(options.id);
+        yield* store.mailDelete(kept);
         return yield* notForQueue(late.name);
       }
       const schema = WorkflowStore.jsonValue(late.schema_json) as Record<string, Schema.Json>;
       // Kept for a wait it fits; this one, the oldest on the channel, is not it.
-      const woke = { expired: false, value: answerStamped(late, value, sender) };
+      const woke = {
+        expired: false,
+        value: answerStamped(late, keptValue, kept.sender ?? sender),
+      };
       if (Result.isFailure(yield* checkOutput(schema, WorkflowStore.jsonText(woke.value)))) {
         break;
       }
-      const outcome = yield* store.mailDeliver(
-        options.id,
-        late.run_id,
-        late.name,
-        late.token,
-        woke,
-      );
+      const outcome = yield* store.mailDeliver(kept, late.run_id, late.name, late.token, woke);
       if (outcome === "delivered") {
         yield* wake(late, woke);
         return "delivered" as const;
@@ -1327,7 +1341,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         { runId, wait: name },
         value,
         { id: `answer:${wait.token}`, ...(answeredBy === undefined ? {} : { answeredBy }) },
-        wait.token,
+        { questionToken: wait.token },
       );
     },
   );
@@ -1353,7 +1367,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     const row = yield* store.run(runId);
     if (row === undefined || row.parent_run_id === null || row.parent_wait === null) return;
     if (row.ended_at === null) return;
-    yield* signal(
+    yield* signalWait(
       { runId: row.parent_run_id, wait: row.parent_wait },
       {
         outcome: row.status,
@@ -1361,6 +1375,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         ...(row.detail === null ? {} : { reason: row.detail }),
       },
       { id: `${runId}/ended` },
+      "ended",
     ).pipe(Effect.ignore);
   });
 

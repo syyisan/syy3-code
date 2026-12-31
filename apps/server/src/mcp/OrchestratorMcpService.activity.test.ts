@@ -130,6 +130,7 @@ function makeRun(input: {
 }
 
 it("readThread preserves caller access errors and prefers activity-run status over a newer cancelled queued run", async () => {
+  let lastErrorCode: string | null = null;
   let callerUnavailable = false;
   let pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"] = [
     {
@@ -219,6 +220,7 @@ it("readThread preserves caller access errors and prefers activity-run status ov
                         pinnedAt: now,
                         blockedOnThreadWait: true,
                         pendingBackgroundTasks,
+                        lastErrorCode,
                       } as unknown as OrchestrationV2ThreadShell)
                     : null,
                 ),
@@ -291,6 +293,16 @@ it("readThread preserves caller access errors and prefers activity-run status ov
     });
     const failed = yield* service.readThread(makeScope(), { threadId: parentThreadId });
     expect(failed.thread.status).toBe("failed");
+    // A linked environment's workflow step decides by the code whether to try again.
+    lastErrorCode = "refusal";
+    const own = yield* service.readThread(makeScope(), { threadId: parentThreadId });
+    expect(own.thread.lastErrorCode).toBeUndefined();
+    const linked = yield* service.readThread(
+      { ...makeScope(), thread: undefined },
+      { threadId: parentThreadId },
+    );
+    expect(linked.thread.lastErrorCode).toBe("refusal");
+    lastErrorCode = null;
 
     Object.assign(projection, {
       runs: [makeRun({ id: activeRunId, ordinal: 1, status: "completed" })],

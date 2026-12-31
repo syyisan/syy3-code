@@ -1094,13 +1094,7 @@ function fetchFailureDetail(stderr: string): string | undefined {
   ) {
     return "Git could not authenticate with the remote. Check Git credentials or SSH access on the server, then retry.";
   }
-  if (
-    lines.some((line) =>
-      /^(?:(?:fatal: |ssh: )?Could not resolve host(?:name)?\b|fatal: unable to access .+: (?:Could not resolve host|Failed to connect)\b|ssh: connect to host \S+ port \d+: (?:Connection timed out|Connection refused|Network is unreachable)\b)/i.test(
-        line,
-      ),
-    )
-  ) {
+  if (isRemoteUnreachable(lines)) {
     return "Git could not reach the remote. Check the server's network connection and remote host, then retry.";
   }
   if (
@@ -1153,6 +1147,24 @@ function pullFailureDetail(stderr: string): string {
   );
 }
 
+function isRemoteUnreachable(lines: ReadonlyArray<string>): boolean {
+  return lines.some((line) =>
+    /^(?:(?:fatal: |ssh: )?Could not resolve host(?:name)?\b|fatal: unable to access .+: (?:Could not resolve host|Failed to connect)\b|ssh: connect to host \S+ port \d+: (?:Connection timed out|Connection refused|Network is unreachable)\b)/i.test(
+      line,
+    ),
+  );
+}
+
+// A later fetch can succeed with nothing changed on the server: the network or the remote
+// was down. Credentials, a missing repository and local ref trouble need someone to act.
+function isTemporaryFetchFailure(stderr: string): boolean {
+  return (
+    isRemoteUnreachable(stderr.split(/\r?\n/).map((line) => line.trim())) ||
+    isHttpTransferFailure(stderr) ||
+    isSshConnectionDrop(stderr)
+  );
+}
+
 // Git 2.53+ reports ref races as fetching-ref failures; older versions say cannot lock ref.
 function isRefLockFailure(stderr: string): boolean {
   return stderr
@@ -1170,6 +1182,17 @@ function isHttpTransferFailure(stderr: string): boolean {
     .split(/\r?\n/)
     .some((line) =>
       /^(?:error: RPC failed; curl \d+ |fatal: unable to access .+: Operation too slow\b)/i.test(
+        line.trim(),
+      ),
+    );
+}
+
+// Covers an SSH connection the other side dropped, not a refused connection, key or host key.
+function isSshConnectionDrop(stderr: string): boolean {
+  return stderr
+    .split(/\r?\n/)
+    .some((line) =>
+      /^(?:(?:kex|ssh)_exchange_identification: .*\bConnection (?:closed|reset) by\b|Connection (?:closed|reset) by \S+ port \d+|Connection to \S+ closed by remote host\b|Read from remote host \S+: Connection reset by peer\b|client_loop: (?:send disconnect|ssh_packet_write_poll): )/i.test(
         line.trim(),
       ),
     );
@@ -11494,6 +11517,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                   args,
                 }),
                 detail: fetchFailureDetail(result.stderr) ?? options.fallbackErrorDetail,
+                ...(isTemporaryFetchFailure(result.stderr) ? { retryable: true } : {}),
                 ...(result.exitCode === null ? {} : { exitCode: result.exitCode }),
                 stdoutLength: result.stdout.length,
                 stderrLength: result.stderr.length,
@@ -11533,6 +11557,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         args: scopedArgs,
       }),
       detail: fetchFailureDetail(result.stderr) ?? options.fallbackErrorDetail,
+      ...(isTemporaryFetchFailure(result.stderr) ? { retryable: true } : {}),
       ...(result.exitCode === null ? {} : { exitCode: result.exitCode }),
       stdoutLength: result.stdout.length,
       stderrLength: result.stderr.length,

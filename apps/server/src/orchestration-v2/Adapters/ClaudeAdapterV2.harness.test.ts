@@ -664,6 +664,31 @@ describe("ClaudeAdapterV2 with the fake query runner", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("tells a safeguard refusal apart from a passing API error", () =>
+    Effect.gen(function* () {
+      const failureOf = (result: string, stopReason: "refusal" | "stop_sequence") =>
+        Effect.gen(function* () {
+          const h = yield* makeClaudeHarness();
+          yield* h.startTurn("Continue.");
+          yield* h.claude.emit({
+            ...F.result({ result, isError: true, terminalReason: "api_error" }),
+            stop_reason: stopReason,
+          } as ClaudeSdk.SDKMessage);
+          const terminal = yield* h.awaitTerminal(1);
+          if (terminal.status !== "failed") return assert.fail(`turn ended ${terminal.status}`);
+          const { message: _, ...failure } = terminal.failure;
+          return failure;
+        });
+      const refused = yield* failureOf(
+        "API Error: Opus 5.6's safeguards flagged this message (https://www.anthropic.com/legal/aup).",
+        "refusal",
+      );
+      const passing = yield* failureOf("API Error: Connection error.", "stop_sequence");
+      assert.notDeepEqual(refused, passing);
+      assert.equal(refused.code, "refusal");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect.each([true, false])(
     "only confirms interrupted steers with a complete receipt (tail starts on a line boundary: %s)",
     (atBoundary) =>

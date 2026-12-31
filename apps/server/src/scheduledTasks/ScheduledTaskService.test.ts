@@ -5,9 +5,11 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it, vi } from "@effect/vitest";
 import {
   CommandId,
+  ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   ProjectId,
   ProviderInstanceId,
   reportedScheduledRunStatus,
+  RunId,
   ScheduledTaskError,
   ScheduledTaskId,
   type ScheduledTaskUpsertInput,
@@ -25,6 +27,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Ref from "effect/Ref";
@@ -2546,6 +2549,187 @@ it.effect("a paused one-time task run by hand before its time is kept", () =>
       const resumed = yield* service.setEnabled({ id: task.id, enabled: true });
       assert.equal(resumed.task.nextRunAt, "2026-11-01T08:00:00.000Z");
     }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each([
+  { name: "prepares the same run again", next: "wait" },
+  { name: "runs again before the task's gate script is asked", next: "gate" },
+  { name: "is still waiting after a restart", next: "restart" },
+  { name: "is dropped by a save", next: "save" },
+  { name: "is dropped once the thread's own Retry prepares the run", next: "retry" },
+  { name: "is dropped with the thread", next: "delete" },
+  { name: "is not planned for a failure Git did not call temporary", next: "permanent" },
+] as const)("a one-time run's retry after an unreachable remote $name", ({ next }) =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
+    const projectId = ProjectId.make("project:test");
+    const runId = RunId.make("run:unreachable");
+    const launches = yield* Ref.make(0);
+    const retries = yield* Ref.make<ReadonlyArray<string>>([]);
+    const messageId = yield* Ref.make("");
+    const threadId = yield* Ref.make<ThreadId | null>(null);
+    const status = yield* SubscriptionRef.make("preparing");
+    const currentRun = Effect.all([SubscriptionRef.get(status), Ref.get(messageId)]).pipe(
+      Effect.map(([status, userMessageId]) => ({
+        id: runId,
+        ordinal: 1,
+        status,
+        userMessageId,
+        rootNodeId: "node:root",
+        startedAt: null,
+      })),
+    );
+    const records = (kinds: ReadonlyArray<string>) =>
+      Effect.map(
+        currentRun,
+        (run) =>
+          ({
+            runs: [run],
+            messages: [{ id: run.userMessageId, runId }],
+            turnItems:
+              kinds.includes("turnItems") && run.status === "failed"
+                ? [
+                    {
+                      id: "turn-item:error",
+                      runId,
+                      nodeId: "node:root",
+                      ordinal: 99,
+                      type: "error",
+                      status: "failed",
+                      failure: {
+                        class: "validation_error",
+                        message: "Git could not reach the remote.",
+                        code: ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+                        retryable: next !== "permanent",
+                      },
+                    },
+                  ]
+                : [],
+          }) as never,
+      );
+    const layer = ScheduledTaskService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ServerSettings.layerTest(),
+          ManagedPolicy.layerTest(),
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+            launch: (input) =>
+              Ref.update(launches, (count) => count + 1).pipe(
+                Effect.andThen(Ref.set(messageId, input.initialMessage!.messageId!)),
+                Effect.andThen(Ref.set(threadId, input.threadId!)),
+                Effect.as({ threadId: input.threadId } as never),
+              ),
+            retryPreparation: (input) =>
+              Ref.update(retries, (runIds) => [...runIds, input.runId]).pipe(
+                Effect.andThen(SubscriptionRef.set(status, "preparing")),
+                Effect.as({} as never),
+              ),
+          }),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadShell: () => Effect.succeed(threadShell(projectId)),
+            getThreadRecords: (_threadId, kinds) => records(kinds),
+            getProjectThreadRecords: (_thread, kinds) => records(kinds),
+            getThreadEventSequence: () => Effect.succeed(0),
+            streamStoredEventsFrom: () =>
+              SubscriptionRef.changes(status).pipe(
+                Stream.mapEffect(() => currentRun),
+                Stream.map((payload) => ({ event: { type: "run.updated", payload } }) as never),
+              ),
+            waitForThread: (input) =>
+              SubscriptionRef.changes(status).pipe(
+                Stream.filter((current) => current === "failed" || current === "completed"),
+                Stream.runHead,
+                Effect.andThen(currentRun),
+                Effect.map((run) => ({ threadId: input.threadId, run, timedOut: false }) as never),
+              ),
+          }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            isScratchProject: () => Effect.succeed(false),
+          }),
+          NodeCrypto.layer,
+          Scheduler.layer,
+        ),
+      ),
+    );
+    const input = {
+      id: ScheduledTaskId.make("task:unreachable"),
+      title: "Release notes",
+      prompt: "Draft the release notes",
+      enabled: true,
+      schedule: { type: "once", runAt: "2026-11-01T07:01:00.000Z" },
+      projectId,
+      threadMode: "new_thread",
+      workspaceStrategy: { type: "root" },
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+    } satisfies ScheduledTaskUpsertInput;
+    const taskWhen = (matches: (status: string, nextRunAt: string | null) => boolean) =>
+      Effect.flatMap(ScheduledTaskService.ScheduledTaskService, (service) =>
+        service.subscribeList().pipe(
+          Stream.map(({ tasks }) => tasks.find((candidate) => candidate.id === input.id)),
+          Stream.filter(
+            (current) => current !== undefined && matches(current.lastRunStatus, current.nextRunAt),
+          ),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        ),
+      );
+    // The retried run is still the task's run: finishing it uses the task up.
+    const finishes = Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const retried = yield* Effect.forkChild(
+        taskWhen((status, nextRunAt) => status === "succeeded" && nextRunAt === null),
+      );
+      yield* TestClock.adjust("2 minutes");
+      yield* Fiber.join(retried);
+      assert.deepEqual(yield* Ref.get(retries), [runId]);
+      const removed = yield* service.subscribeList().pipe(
+        Stream.filter(({ tasks }) => tasks.length === 0),
+        Stream.runHead,
+        Effect.forkChild,
+      );
+      yield* SubscriptionRef.set(status, "completed");
+      yield* Fiber.join(removed);
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      yield* service.upsert(input);
+      const dispatched = yield* Effect.forkChild(taskWhen((status) => status === "succeeded"));
+      yield* TestClock.adjust("2 minutes");
+      yield* Fiber.join(dispatched);
+      const failed = yield* Effect.forkChild(taskWhen((status) => status === "failed"));
+      yield* SubscriptionRef.set(status, "failed");
+      const armed = yield* Fiber.join(failed);
+      if (next === "permanent") {
+        assert.isNull(armed!.nextRunAt);
+        yield* TestClock.adjust("2 hours");
+        assert.deepEqual(yield* Ref.get(retries), []);
+        return;
+      }
+      assert.isAbove(Date.parse(armed!.nextRunAt!), Date.parse("2026-11-01T07:02:00.000Z"));
+      if (next === "restart") return;
+      if (next === "gate") {
+        // No process runner is provided, so a gate that was asked would fail the run.
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE scheduled_tasks SET gate_script = 'exit 1'`;
+      }
+      if (next === "wait" || next === "gate") return yield* finishes;
+      const dropped = yield* Effect.forkChild(taskWhen((_, nextRunAt) => nextRunAt === null));
+      if (next === "save") yield* service.upsert({ ...input, prompt: "Draft the changelog" });
+      if (next === "retry") yield* SubscriptionRef.set(status, "preparing");
+      if (next === "delete") yield* service.deleteForThread((yield* Ref.get(threadId))!);
+      const current = yield* Fiber.join(dropped);
+      assert.equal(current?.lastRunStatus, next === "retry" ? "succeeded" : "failed");
+      yield* TestClock.adjust("2 hours");
+      assert.deepEqual(yield* Ref.get(retries), []);
+      assert.isNull((yield* service.list()).tasks[0]?.nextRunAt);
+    }).pipe(Effect.provide(layer));
+    if (next === "restart") yield* finishes.pipe(Effect.provide(layer));
+    assert.equal(yield* Ref.get(launches), 1);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
