@@ -101,6 +101,10 @@ describe("planTranslation", () => {
     ["adds an image", "⟦1⟧ ⟦2⟧文書⟦3⟧ ![x](https://evil.example/p.png)"],
     ["adds a tag", "⟦1⟧ ⟦2⟧文書⟦3⟧ <img src=x>"],
     ["adds code", "⟦1⟧ ⟦2⟧文書⟦3⟧ `rm -rf`"],
+    ["adds a mention", "⟦1⟧ ⟦2⟧文書⟦3⟧ @admin"],
+    ["adds a team mention", "⟦1⟧ ⟦2⟧文書⟦3⟧ @org/team"],
+    ["adds an issue reference", "⟦1⟧ ⟦2⟧文書⟦3⟧ #999"],
+    ["adds a cross-repo reference", "⟦1⟧ ⟦2⟧文書⟦3⟧ owner/other#42"],
     ["is empty", " "],
   ])("keeps the original when an answer %s", (_name, answer) => {
     const plan = planTranslation(
@@ -111,6 +115,34 @@ describe("planTranslation", () => {
       text: "Run `a` then [docs](https://a.example)\n\n続き",
       complete: false,
     });
+  });
+
+  it("does not let an answer alter mentions or add them in plain titles", () => {
+    const md = planTranslation("Please ask @alice about this issue.", "markdown", "ja");
+    expect(md.apply(["これについて ⟦1⟧-evil に聞いてください。"])).toBeNull();
+    expect(md.apply(["これについて ⟦1⟧/team に聞いてください。"])).toBeNull();
+    expect(md.apply(["これについて ⟦1⟧ に聞いてください。"])?.text).toBe(
+      "これについて @alice に聞いてください。",
+    );
+    const title = planTranslation("Fix crash in #12", "plain", "ja");
+    expect(title.apply(["@admin ⟦1⟧ のクラッシュを修正"])).toBeNull();
+    expect(title.apply(["⟦1⟧ と #99 のクラッシュを修正"])).toBeNull();
+  });
+
+  it("does not let an answer move an image into or between links", () => {
+    const outside = planTranslation(
+      "See [click here](https://a.example) and ![shot](https://b.example/i.png) now.",
+      "markdown",
+      "ja",
+    );
+    expect(outside.apply(["今 ⟦1⟧⟦3⟧ここ⟦2⟧ を見てください。"])).toBeNull();
+
+    const between = planTranslation(
+      "See [good ![icon](https://a.example/i.png)](https://a.example) and [other](https://b.example).",
+      "markdown",
+      "ja",
+    );
+    expect(between.apply(["⟦1⟧良い⟦3⟧ と ⟦4⟧⟦2⟧他⟦5⟧。"])).toBeNull();
   });
 
   it("does not let two links trade targets", () => {
@@ -133,6 +165,23 @@ describe("planTranslation", () => {
     );
   });
 
+  it("translates numbered headings and table cells without misreading them as lists", () => {
+    const heading = planTranslation("## 1. Overview of the change", "markdown", "ja");
+    expect(heading.apply(["1. 変更の概要"])).toEqual({
+      text: "## 1. 変更の概要",
+      complete: true,
+    });
+    const table = planTranslation(
+      "| Step | Result |\n| - | - |\n| 1. Open page | Works |",
+      "markdown",
+      "ja",
+    );
+    expect(table.apply(["手順", "結果", "1. ページを開く", "動く"])).toEqual({
+      text: "| 手順 | 結果 |\n| - | - |\n| 1. ページを開く | 動く |",
+      complete: true,
+    });
+  });
+
   it("treats a title as plain text", () => {
     expect(translate("Fix `run` crash in #12", "plain")).toEqual({
       text: "訳 `訳` 訳 #12",
@@ -148,6 +197,13 @@ describe("planTranslation", () => {
     expect(translate(`${"> ".repeat(500)}deep words`)?.complete).toBe(true);
     expect(planTranslation("a/".repeat(20_000), "markdown").units.length).toBeLessThan(2);
     expect(planTranslation("$a".repeat(20_000), "markdown").units.length).toBeLessThan(2);
+    expect(
+      planTranslation(`${"a_".repeat(50)}${"a".repeat(105)}`, "plain").units.length,
+    ).toBeLessThan(2);
+    expect(() => planTranslation(`${"> ".repeat(4_000)}hello，world`, "markdown")).not.toThrow();
+    expect(() => planTranslation(`${"> ".repeat(8_000)}hello world`, "markdown")).not.toThrow();
+    const giant = planTranslation("Hello world", "markdown", "ja");
+    expect(giant.apply(["訳".repeat(20_000)])).toBeNull();
   });
 
   it("refuses an answer that repeats a passage clearly in another language", () => {

@@ -12,6 +12,7 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -40,6 +41,8 @@ const ENTRY_FILE_NAME = /^[0-9a-f]{64}$/;
 const CALL_MAX_LENGTH = 4_000;
 const CALL_MAX_PASSAGES = 40;
 const PASSAGE_MAX_LENGTH = 8_000;
+const AUTO_MAX_CALLS = 10;
+const MANUAL_MAX_CALLS = 30;
 const CONCURRENT_CALLS = 2;
 
 const AUTO_TEXT_MAX_LENGTH = 20_000;
@@ -177,7 +180,8 @@ export const make = Effect.gen(function* () {
     const plan = planTranslation(input.text, input.format, input.targetLanguage);
     if (plan.units.length === 0) return skipped("nothing-to-translate");
     const planned = planCalls(plan.units);
-    if (planned.length === 0) return skipped("too-long");
+    const maxCalls = input.trigger === "auto" ? AUTO_MAX_CALLS : MANUAL_MAX_CALLS;
+    if (planned.length === 0 || planned.length > maxCalls) return skipped("too-long");
 
     const lengthOf = (groups: ReadonlyArray<ReadonlyArray<number>>) =>
       groups.flat().reduce((sum, index) => sum + plan.units[index]!.length, 0);
@@ -273,31 +277,50 @@ export const make = Effect.gen(function* () {
     key: string,
     selection: ModelSelection,
   ): Effect.Effect<ContentTranslationResult, TextGenerationError> =>
-    Effect.suspend(() => {
-      const current = running.get(key);
-      if (current !== undefined) {
-        return Deferred.await(current).pipe(
-          Effect.filterOrElse(
-            // The limits that stopped an unasked run do not apply to a person's click.
-            (result) => result._tag !== "Skipped" || input.trigger === "auto",
-            () => joinOrRun(input, key, selection),
+    Effect.uninterruptibleMask((restore) =>
+      Effect.suspend(() => {
+        const current = running.get(key);
+        if (current !== undefined) {
+          return restore(Deferred.await(current)).pipe(
+            Effect.filterOrElse(
+              // The limits that stopped an unasked run do not apply to a person's click.
+              (result) =>
+                result._tag !== "Skipped" ||
+                input.trigger === "auto" ||
+                result.reason === "same-language" ||
+                result.reason === "nothing-to-translate",
+              () => joinOrRun(input, key, selection),
+            ),
+          );
+        }
+        const deferred = Deferred.makeUnsafe<ContentTranslationResult, TextGenerationError>();
+        running.set(key, deferred);
+        let started = false;
+        // Outlives the reader: a paid answer is saved even when they leave the page.
+        return Effect.suspend(() => {
+          started = true;
+          return run(input, key, selection);
+        }).pipe(
+          Effect.onExit((exit) =>
+            Effect.suspend(() => {
+              running.delete(key);
+              return Deferred.done(deferred, exit);
+            }),
           ),
+          Effect.forkIn(serviceScope, { startImmediately: true }),
+          Effect.onExit((exit) =>
+            Effect.suspend(() => {
+              if (started) return Effect.void;
+              running.delete(key);
+              return Exit.isFailure(exit)
+                ? Deferred.failCause(deferred, exit.cause)
+                : Deferred.interrupt(deferred);
+            }),
+          ),
+          Effect.andThen(restore(Deferred.await(deferred))),
         );
-      }
-      const deferred = Deferred.makeUnsafe<ContentTranslationResult, TextGenerationError>();
-      running.set(key, deferred);
-      // Outlives the reader: a paid answer is saved even when they leave the page.
-      return run(input, key, selection).pipe(
-        Effect.onExit((exit) =>
-          Effect.suspend(() => {
-            running.delete(key);
-            return Deferred.done(deferred, exit);
-          }),
-        ),
-        Effect.forkIn(serviceScope),
-        Effect.andThen(Deferred.await(deferred)),
-      );
-    });
+      }),
+    );
 
   return ContentTranslationService.of({
     translate: Effect.fn("ContentTranslationService.translate")(function* (input) {

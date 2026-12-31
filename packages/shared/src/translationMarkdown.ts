@@ -44,6 +44,8 @@ interface Unit {
   /** What continues a line inside a quote or list item, such as `> `. Null keeps to one line. */
   readonly continuation: string | null;
   readonly tableCell: boolean;
+  /** True inside an ATX heading or table cell, where leading list/quote markers cannot start a block. */
+  readonly inlineOnly: boolean;
 }
 
 const parser = unified()
@@ -53,7 +55,24 @@ const parser = unified()
   .use(remarkCjkFriendlyGfmStrikethrough)
   .use(remarkEndAutolinksAtScriptPunctuation);
 
-const parse = (markdown: string): Root => parser.runSync(parser.parse(markdown), markdown) as Root;
+const parse = (markdown: string): Root | null => {
+  try {
+    return parser.runSync(parser.parse(markdown), markdown) as Root;
+  } catch {
+    return null;
+  }
+};
+
+const MAX_INLINE_DEPTH = 64;
+const maxAnswerLength = (unitText: string) => Math.max(unitText.length * 8, 16_000);
+
+const MENTION_AND_REF_PATTERNS = [
+  String.raw`(?<![\w@./-])@[A-Za-z0-9][\w-]*(?:/[\w.-]*\w)?`,
+  String.raw`(?<![\w/.-])[\w.-]{1,100}/[\w.-]{1,100}[#!]\d+\b`,
+  String.raw`(?<![\w#!&])[#!&]\d+\b`,
+] as const;
+
+const MENTION_OR_REFERENCE = new RegExp(MENTION_AND_REF_PATTERNS.join("|"), "gu");
 
 // In running text: references, mentions, commits, issue keys, emoji codes, math, and identifiers.
 const REFERENCE = new RegExp(
@@ -61,16 +80,14 @@ const REFERENCE = new RegExp(
     String.raw`[⟦⟧]`,
     String.raw`\$\$[^$]+\$\$`,
     String.raw`\$[^\s$](?:[^$\n]{0,200}[^\s$])?\$(?![\d$])`,
-    String.raw`(?<![\w@./-])@[A-Za-z0-9][\w-]*(?:/[\w.-]*\w)?`,
-    String.raw`(?<![\w/.-])[\w.-]{1,100}/[\w.-]{1,100}[#!]\d+\b`,
-    String.raw`(?<![\w#!&])[#!&]\d+\b`,
+    ...MENTION_AND_REF_PATTERNS,
     String.raw`\b[A-Z][A-Z0-9]{1,20}-\d+\b`,
     String.raw`\b(?=[a-f]*\d)[0-9a-f]{7,40}\b`,
     String.raw`(?<![\w:]):[a-z0-9_+-]{1,50}:(?!\w)`,
     String.raw`(?<![\w-])--[a-z][\w-]*`,
     // Paths and file names, `snake_case`, `call()`, and `camelCase`.
     String.raw`(?<![\w./~-])(?:[\w.~-]{0,100}/)+[\w.-]{0,100}\w(?=[^\w]|$)`,
-    String.raw`\b\w{1,100}(?:_\w{1,100})+\b`,
+    String.raw`\b_*[A-Za-z0-9]{1,100}(?:_+[A-Za-z0-9]{1,100})+_*\b`,
     String.raw`\b\w[\w.]{0,100}\(\)`,
     String.raw`\b[a-z]{2,50}[A-Z]\w{0,100}\b`,
   ].join("|"),
@@ -105,7 +122,9 @@ function inlinePieces(
   children: ReadonlyArray<Nodes>,
   from: number,
   to: number,
+  depth = 0,
 ): Piece[] | null {
+  if (depth > MAX_INLINE_DEPTH) return null;
   const pieces: Piece[] = [];
   let cursor = from;
   for (const child of children) {
@@ -124,7 +143,7 @@ function inlinePieces(
     const last = inner.length > 0 ? offsets(inner[inner.length - 1]!) : null;
     if (child.type === "emphasis" || child.type === "strong" || child.type === "delete") {
       if (!first || !last) return null;
-      const nested = inlinePieces(source, inner, first[0], last[1]);
+      const nested = inlinePieces(source, inner, first[0], last[1], depth + 1);
       if (nested === null) return null;
       pieces.push(source.slice(span[0], first[0]), ...nested, source.slice(last[1], span[1]));
       continue;
@@ -135,7 +154,7 @@ function inlinePieces(
         pieces.push(opaque(raw, true));
         continue;
       }
-      const label = inlinePieces(source, inner, first[0], last[1]);
+      const label = inlinePieces(source, inner, first[0], last[1], depth + 1);
       if (label === null) return null;
       if (!label.some((piece) => typeof piece === "string" && /\p{L}/u.test(piece))) {
         pieces.push(opaque(raw));
@@ -195,7 +214,7 @@ function makeUnit(
   start: number,
   end: number,
   pieces: ReadonlyArray<Piece>,
-  options: { readonly oneLine: boolean; readonly tableCell: boolean },
+  options: { readonly oneLine: boolean; readonly tableCell: boolean; readonly inlineOnly: boolean },
 ): Unit | null {
   const joined = joinPlaceholders(pieces);
   if (!joined.some((piece) => typeof piece === "string" && /\p{L}{2}/u.test(piece))) {
@@ -219,6 +238,7 @@ function makeUnit(
     placeholders,
     continuation: options.oneLine ? null : (wrap?.[1] ?? null),
     tableCell: options.tableCell,
+    inlineOnly: options.inlineOnly,
   };
 }
 
@@ -242,9 +262,13 @@ function markdownUnits(source: string, tree: Root): Unit[] {
         marker = ALERT_MARKER.exec(pieces[0])?.[0].length ?? 0;
         pieces[0] = pieces[0].slice(marker);
       }
+      const nodeStart = node.position?.start.offset;
+      const atxHeading =
+        node.type === "heading" && nodeStart !== undefined && source[nodeStart] === "#";
       const unit = makeUnit(source, start + marker, end, pieces, {
         oneLine: node.type !== "paragraph",
         tableCell: node.type === "tableCell",
+        inlineOnly: node.type === "tableCell" || atxHeading,
       });
       if (unit !== null) units.push(unit);
       continue;
@@ -252,6 +276,48 @@ function markdownUnits(source: string, tree: Root): Unit[] {
     if ("children" in node) pending.push(...([...node.children].reverse() as Nodes[]));
   }
   return units.sort((left, right) => left.start - right.start);
+}
+
+const textReferences = (value: string): string[] => {
+  const found: string[] = [];
+  for (const match of value.matchAll(MENTION_OR_REFERENCE)) found.push(match[0]);
+  return found;
+};
+
+function inlineHeld(children: ReadonlyArray<Nodes>): string[] {
+  const held: string[] = [];
+  const pending: Nodes[] = [...children];
+  for (let child = pending.pop(); child !== undefined; child = pending.pop()) {
+    if (child.type === "text") {
+      for (const ref of textReferences(child.value)) held.push(JSON.stringify(["ref", ref]));
+      continue;
+    }
+    if (child.type === "emphasis" || child.type === "strong" || child.type === "delete") {
+      pending.push(...(child.children as Nodes[]));
+      continue;
+    }
+    if (child.type === "link" || child.type === "linkReference") {
+      held.push(
+        JSON.stringify([
+          child.type,
+          "url" in child ? child.url : null,
+          null,
+          "identifier" in child ? child.identifier : null,
+          inlineHeld(child.children as Nodes[]),
+        ]),
+      );
+      continue;
+    }
+    held.push(
+      JSON.stringify([
+        child.type,
+        "url" in child ? child.url : null,
+        "value" in child ? child.value : null,
+        "identifier" in child ? child.identifier : null,
+      ]),
+    );
+  }
+  return held.sort();
 }
 
 /** What must survive, in order: blocks as they nest, and per block what its placeholders held. */
@@ -264,22 +330,7 @@ function structure(root: Nodes): string {
       continue;
     }
     if (node.type === "paragraph" || node.type === "heading" || node.type === "tableCell") {
-      const held: string[] = [];
-      const inline: Nodes[] = [...node.children];
-      for (let child = inline.pop(); child !== undefined; child = inline.pop()) {
-        if ("children" in child) inline.push(...(child.children as Nodes[]));
-        if (child.type === "text" || child.type === "emphasis" || child.type === "strong") continue;
-        if (child.type === "delete") continue;
-        held.push(
-          JSON.stringify([
-            child.type,
-            "url" in child ? child.url : null,
-            "value" in child ? child.value : null,
-            "identifier" in child ? child.identifier : null,
-          ]),
-        );
-      }
-      parts.push(node.type, ...held.sort());
+      parts.push(node.type, ...inlineHeld(node.children));
       continue;
     }
     parts.push(
@@ -298,6 +349,7 @@ const BLOCK_START = /^(?:(\d+)([.)])(?=\s|$)|([#>+*|=~`-]))/;
 
 /** The answer with its placeholders filled in, as lines, or null when it cannot be trusted. */
 function fillPlaceholders(unit: Unit, answer: string): string[] | null {
+  if (answer.length > maxAnswerLength(unit.text)) return null;
   const parts = answer
     .replace(/\r\n?/g, "\n")
     .trim()
@@ -345,18 +397,23 @@ function restoreMarkdown(source: string, unit: Unit, answer: string): string | n
   if (lines === null || lines.every((line) => line.trim() === "")) return null;
   const original = source.slice(unit.start, unit.end);
   const startsOpaque = /^⟦/.test(answer.trim());
-  const safe = lines.map((line, index) =>
-    // The source already opens this way (`**bold**`), or a placeholder put it there.
-    (index === 0 && startsOpaque) || /^(?:\*\*|\*(?=\S)|~~|`)/.test(line)
-      ? line
-      : line.replace(BLOCK_START, (_all, digits, dot, mark) =>
-          digits === undefined ? `\\${mark}` : `${digits}\\${dot}`,
-        ),
-  );
+  const safe = unit.inlineOnly
+    ? lines
+    : lines.map((line, index) =>
+        // The source already opens this way (`**bold**`), or a placeholder put it there.
+        (index === 0 && startsOpaque) || /^(?:\*\*|\*(?=\S)|~~|`)/.test(line)
+          ? line
+          : line.replace(BLOCK_START, (_all, digits, dot, mark) =>
+              digits === undefined ? `\\${mark}` : `${digits}\\${dot}`,
+            ),
+      );
   const restored = safe.join(`\n${unit.continuation ?? ""}`);
   // Read alone, both must be one paragraph that holds the same code, links, images, and tags.
-  const alone = structure(parse(safe.join("\n")));
-  return alone === structure(parse(original.replace(LINE_BREAK, "\n"))) ? restored : null;
+  const prefix = unit.inlineOnly ? "x " : "";
+  const parsedSafe = parse(`${prefix}${safe.join("\n")}`);
+  const parsedOriginal = parse(`${prefix}${original.replace(LINE_BREAK, "\n")}`);
+  if (parsedSafe === null || parsedOriginal === null) return null;
+  return structure(parsedSafe) === structure(parsedOriginal) ? restored : null;
 }
 
 const withoutSpace = (text: string) => text.replace(/\s/g, "");
@@ -411,22 +468,35 @@ export function planTranslation(
     const unit = makeUnit(source, 0, source.length, splitReferences(source), {
       oneLine: true,
       tableCell: false,
+      inlineOnly: false,
     });
+    const expectedRefs = JSON.stringify(textReferences(source).sort());
     return planUnits(
       source,
       unit === null ? [] : [unit],
-      (target, answer) => fillPlaceholders(target, answer)?.join(" ").trim() || null,
+      (target, answer) => {
+        const restored = fillPlaceholders(target, answer)?.join(" ").trim() || null;
+        return restored !== null && JSON.stringify(textReferences(restored).sort()) === expectedRefs
+          ? restored
+          : null;
+      },
       () => true,
       targetLanguage,
     );
   }
   const tree = parse(source);
+  if (tree === null) {
+    return { units: [], accepts: () => false, apply: () => null };
+  }
   const before = structure(tree);
   return planUnits(
     source,
     markdownUnits(source, tree),
     (unit, answer) => restoreMarkdown(source, unit, answer),
-    (text) => structure(parse(text)) === before,
+    (text) => {
+      const after = parse(text);
+      return after !== null && structure(after) === before;
+    },
     targetLanguage,
   );
 }
