@@ -17,10 +17,12 @@ import type {
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 
@@ -281,6 +283,19 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ContentTranslati
       yield* Deferred.succeed(release, undefined);
       assert.strictEqual((yield* Fiber.join(reader))._tag, "Translated");
       assert.strictEqual(calls.length, 1);
+    }),
+  );
+
+  it.effect("does not hang if a run starts after the service scope has closed", () =>
+    Effect.gen(function* () {
+      const childScope = yield* Scope.make();
+      const { translate } = yield* setup().pipe(Scope.provide(childScope));
+      yield* Scope.close(childScope, Exit.void);
+      const fiber = yield* translate(auto()).pipe(Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust(Duration.seconds(1));
+      const exit = fiber.pollUnsafe();
+      assert.isDefined(exit);
+      assert.isTrue(Exit.isFailure(exit));
     }),
   );
 
