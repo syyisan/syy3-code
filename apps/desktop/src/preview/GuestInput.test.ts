@@ -211,7 +211,7 @@ describe("preview guest input", () => {
         },
       };
       document.activeElement = composer;
-      const context = NodeVM.createContext({ document });
+      const context = NodeVM.createContext({ document, window: new EventTarget() });
       const host = {
         isDestroyed: () => false,
         executeJavaScript: async (script: string) => NodeVM.runInContext(script, context),
