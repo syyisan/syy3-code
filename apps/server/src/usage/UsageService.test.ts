@@ -4233,7 +4233,6 @@ describe("UsageService", () => {
     }),
   );
 
-  // Windows cannot replace a file that a scan still holds open.
   it.effect(
     "keeps an absent directory missing when its cached files only contain diagnostics",
     () =>
