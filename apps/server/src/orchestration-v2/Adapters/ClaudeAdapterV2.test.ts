@@ -16021,6 +16021,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             isSidechain: true,
           }) +
           entry("user", "meta-1", secondReply, "Caveat", { isMeta: true }) +
+          entry("user", "notice-1", secondReply, "<task-notification>", {
+            origin: { kind: "task-notification" },
+          }) +
           entry("user", "stop-1", secondReply, "[Request interrupted by user]") +
           JSON.stringify({ type: "user", uuid: "half-written", parentUuid: secondReply }).slice(
             0,
