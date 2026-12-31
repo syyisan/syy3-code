@@ -899,4 +899,149 @@ describe("ClaudeAdapterV2 with the fake query runner", () => {
       );
     }).pipe(Effect.provide(layerAdapterTest)),
   );
+
+  it.effect.each([
+    {
+      name: "default unset",
+      autoCompactWindow: "",
+      model: "claude-sonnet-4-6",
+      maxTokens: 200_000,
+      threshold: undefined,
+    },
+    {
+      name: "explicit window",
+      autoCompactWindow: "150000",
+      model: "claude-sonnet-4-6",
+      maxTokens: 150_000,
+      threshold: 117_000,
+    },
+    {
+      name: "project settings override",
+      autoCompactWindow: "",
+      model: "claude-opus-5-5",
+      userSettings: '{"autoCompactWindow":500000}',
+      projectSettings: '{"autoCompactWindow":400000}',
+      maxTokens: 400_000,
+      threshold: 367_000,
+    },
+    {
+      name: "disabled via env",
+      autoCompactWindow: "400000",
+      model: "claude-opus-5-5",
+      environment: { DISABLE_AUTO_COMPACT: "1" },
+      maxTokens: 1_000_000,
+      threshold: undefined,
+    },
+  ])("ignores stale snapshots after compaction and reports autoCompactThreshold ($name)", (row) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-compact-" });
+      const project = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-compact-" });
+      if ("userSettings" in row && row.userSettings !== undefined) {
+        yield* fileSystem.writeFileString(path.join(home, "settings.json"), row.userSettings);
+      }
+      if ("projectSettings" in row && row.projectSettings !== undefined) {
+        yield* fileSystem.makeDirectory(path.join(project, ".claude"));
+        yield* fileSystem.writeFileString(
+          path.join(project, ".claude", "settings.json"),
+          row.projectSettings,
+        );
+      }
+      const h = yield* makeClaudeHarness({
+        settings: {
+          ...DEFAULT_CLAUDE_SETTINGS,
+          autoCompactWindow: row.autoCompactWindow,
+          homePath: home,
+        },
+        ...("environment" in row ? { environment: row.environment } : {}),
+        runtimePolicy: { cwd: project },
+        modelSelection: { ...CLAUDE_TEST_MODEL_SELECTION, model: row.model },
+      });
+      yield* h.startTurn("Continue.");
+      const usage = {
+        input_tokens: 1_000,
+        output_tokens: 75,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 0,
+      };
+      yield* h.claude.emitAll([
+        F.assistantText("Working.", { messageId: "msg_fallback", usage }),
+        F.compactBoundary({ trigger: "auto", pre_tokens: 1_075, post_tokens: 400 }),
+        F.assistantText("Working.", { messageId: "msg_fallback", usage }),
+        F.assistantText("After.", {
+          messageId: "msg_after",
+          usage: {
+            input_tokens: 450,
+            output_tokens: 10,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 0,
+          },
+        }),
+        F.result({ result: "Done." }),
+      ]);
+      yield* h.awaitTerminal(1);
+      const tokenUsages = h.harness
+        .eventsOf("provider_turn.updated")
+        .flatMap((e) => (e.providerTurn.tokenUsage ? [e.providerTurn.tokenUsage] : []));
+      assert.deepEqual(
+        tokenUsages.map((u) => u.usedTokens),
+        [1_075, 400, 460],
+      );
+      assert.deepEqual(
+        tokenUsages.map((u) => u.maxTokens),
+        [row.maxTokens, row.maxTokens, row.maxTokens],
+      );
+      assert.deepEqual(
+        tokenUsages.map((u) => u.autoCompactThreshold),
+        [row.threshold, row.threshold, row.threshold],
+      );
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("measures a subagent's context against its own model's auto-compact window", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-compact-" });
+      yield* fileSystem.writeFileString(
+        path.join(home, "settings.json"),
+        encodeJsonString({
+          autoCompactWindow: 400_000,
+          modelSettings: { "claude-haiku-5-5": { autoCompactWindow: 150_000 } },
+        }),
+      );
+      const model = "claude-opus-5-5";
+      const h = yield* makeClaudeHarness({
+        settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath: home },
+        modelSelection: { ...CLAUDE_TEST_MODEL_SELECTION, model },
+      });
+      yield* h.startTurn("Use two subagents.");
+      yield* h.claude.emitAll(
+        [model, "claude-haiku-5-5"].flatMap((subagentModel) => [
+          F.taskStarted({
+            taskId: subagentModel,
+            toolUseId: `toolu_${subagentModel}`,
+            subagentType: "general-purpose",
+            taskType: "local_agent",
+          }),
+          F.assistantText("Working.", {
+            model: subagentModel,
+            parentToolUseId: `toolu_${subagentModel}`,
+          }),
+        ]),
+      );
+      yield* h.finishTurn();
+      assert.deepEqual(
+        h.harness
+          .eventsOf("provider_thread.updated")
+          .flatMap((e) =>
+            e.providerThread.ownerNodeId !== null && e.providerThread.contextUsage != null
+              ? [e.providerThread.contextUsage.maxTokens]
+              : [],
+          ),
+        [400_000, 150_000],
+      );
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
 });
