@@ -74,12 +74,35 @@ shot("pairing-form");
 const form = snap();
 console.log("form:", labels(form).slice(0, 40).join(" | "));
 // 下の方の説明ではなく、右上の「追加」を押す。
-const add = (form?.nodes ?? [])
+// 上流の配布版は、リンクからの記入をわざと無視する。その時は、アドレスの欄に自分で入れる。
+let current = form;
+if (!labels(form).some((l) => l.includes("127.0.0.1"))) {
+  const field = (form?.nodes ?? []).filter((n) => /text-?field/i.test(`${n.type ?? ""} ${n.kind ?? ""}`) && n.rect).toSorted((a, b) => a.rect.y - b.rect.y)[0] ?? find(form, /^Address$/);
+  console.log("address field:", JSON.stringify(field));
+  if (field) {
+    agent("press", String(Math.round(field.rect.x + field.rect.width * 0.6)), String(Math.round(field.rect.y + field.rect.height / 2)));
+    await delay(2500);
+    agent("type", created.pairUrl);
+    await delay(2500);
+    shot("typed-address");
+    current = snap();
+  }
+}
+const add = (current?.nodes ?? [])
   .filter((n) => /^(Add environment|Connect|checkmark|Done)$/i.test(n.label ?? "") && n.rect)
   .toSorted((a, b) => b.rect.x - a.rect.x || a.rect.y - b.rect.y);
 console.log("candidates:", JSON.stringify(add.map((n) => [n.label, n.type ?? n.kind, n.rect])));
 if (add[0]) tap(add[0]);
-const list = await waitFor(THREAD, 60);
+await delay(12_000);
+shot("after-pairing");
+let list = await waitFor(THREAD, 30);
+if (!list.n) {
+  // Nitro は、ペアリングの後に設定の画面へ戻る。起動し直して一覧を出す。
+  simctl("terminate", udid, appId);
+  simctl("launch", udid, appId);
+  await delay(12_000);
+  list = await waitFor(THREAD, 60);
+}
 results.threadList = Boolean(list.n);
 await delay(2000);
 shot("thread-list");
@@ -91,6 +114,22 @@ if (list.n) {
   await delay(2000);
   shot("conversation");
   console.log("thread:", labels(thread.s).slice(0, 80).join(" | "));
+  // 書き込みも見る。この機械にはエージェントがないので、返事は来ない。
+  const composer = (thread.s?.nodes ?? []).filter((n) => /text-?(view|field)/i.test(`${n.type ?? ""} ${n.kind ?? ""}`) && n.rect).toSorted((a, b) => b.rect.y - a.rect.y)[0];
+  if (composer) {
+    tap(composer);
+    await delay(2500);
+    agent("type", "Hello from the trial build");
+    await delay(2000);
+    shot("typed-message");
+    const send = find(snap(), /^Send/i);
+    if (send) tap(send);
+    await delay(10_000);
+    shot("sent-message");
+    const after = labels(snap());
+    results.messageShown = after.some((l) => l.includes("Hello from the trial build"));
+    console.log("after send:", Boolean(send), after.slice(0, 60).join(" | "));
+  } else console.log("no composer:", JSON.stringify([...new Set((thread.s?.nodes ?? []).map((n) => n.type ?? n.kind))]));
 }
 simctl("terminate", udid, appId);
 simctl("launch", udid, appId);

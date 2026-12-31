@@ -1,0 +1,50 @@
+# iOS アプリの自前ビルドのお試し（#4 の段階 1）。この枝でだけ使い、main には入れない。
+name: tmp ios pairing
+
+on:
+  push:
+    branches: [trial/issue4-ios]
+    # ほかの変更の push で、動いているビルドを止めないようにする。
+    paths: [trial/ios/journey-run.txt]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: tmp-ios-pairing
+  cancel-in-progress: true
+
+env:
+  UPSTREAM_SHA: ccb36da29a00c5a8ae1b4bf7355655cd8b016ee3
+  NODE_OPTIONS: --max-old-space-size=6144
+  CI: "1"
+
+jobs:
+  journey:
+    name: Pair with the fork (${{ matrix.app }}, ${{ matrix.packages }})
+    runs-on: xcode-27
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { app: mobile, packages: upstream, id: com.t3tools.t3code, scheme: t3code }
+          - { app: mobile-nitro, packages: upstream, id: com.t3tools.nitrotrial, scheme: t3nitro }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: fork }
+      - name: Fetch upstream
+        run: bash fork/trial/ios/fetch-upstream.sh
+      - uses: actions/download-artifact@v7
+        with: { name: "app-${{ matrix.app }}-${{ matrix.packages }}", path: out, run-id: 52907198462, github-token: "${{ github.token }}" }
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with: { node-version-file: fork/package.json, cache: false, run-install: false }
+      - name: Install the fork's server
+        working-directory: fork
+        run: vp install --filter=t3... && npm install --global agent-device@0.22.0
+      - name: Pair and capture
+        run: bash fork/trial/ios/run-journey.sh ${{ matrix.id }} ${{ matrix.scheme }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: "journey-${{ matrix.app }}-${{ matrix.packages }}", path: shots, retention-days: 14 }
