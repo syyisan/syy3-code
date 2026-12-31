@@ -77,7 +77,7 @@ it("does not send a command typed while the terminal's code loads to the agent",
   // The shortcut works once this device's terminal permission has loaded.
   await expect.element(page.getByRole("button", { name: "Toggle terminal drawer" })).toBeEnabled();
   await userEvent.click(composer);
-  await userEvent.keyboard("{Control>}j{/Control}");
+  await userEvent.keyboard("{ControlOrMeta>}j{/ControlOrMeta}");
   await vi.waitFor(() =>
     expect(
       Object.values(useTerminalUiStateStore.getState().terminalUiStateByThreadKey)[0]?.terminalOpen,

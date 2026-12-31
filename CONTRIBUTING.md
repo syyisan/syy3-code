@@ -106,6 +106,7 @@ issue、PR のタイトルと本文、レビューコメント、コミットメ
 | PR の作成・push・再オープン                                                     | [軽いチェック](.github/workflows/pr-light.yml)（i18n カタログ、変更ファイルの format と lint）                                            | `ubuntu-24.04`                                             |
 | 公開リポジトリでのコード変更 PR、非公開リポジトリでの `ci:run` ラベル、手動実行 | [CI](.github/workflows/ci.yml)（型チェック・knip・ビルド・テスト）                                                                        | `ubuntu-24.04`                                             |
 | `v*` タグ・Desktop release の手動実行                                           | CI 成功を確認して Windows 版と Linux 版（AppImage）をビルドし、GitHub Release に公開（正式版と rc はマニフェストを update-feed にも公開） | インストーラーは `windows-latest`、その他は `ubuntu-24.04` |
+| macOS build の手動実行                                                          | [Mac 版の試しビルド](docs/operations/syy3code-release.md#macos-builds)（公開しない）                                                      | `macos-26`                                                 |
 | Deprecate release の手動実行                                                    | リリースを非推奨にする・取り消す（更新フィードのリスト、GitHub Release）                                                                  | `ubuntu-24.04`                                             |
 | 週 1 回・手動実行                                                               | [Upstream watch](.github/workflows/upstream-watch.yml)（上流の変更を報告）                                                                | `ubuntu-24.04`                                             |
 

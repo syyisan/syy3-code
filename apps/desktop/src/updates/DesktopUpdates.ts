@@ -56,7 +56,7 @@ import {
 } from "./releaseNotes.ts";
 import { isUpdateFeedNotPublishedError, signedUpdateFeed } from "./signedUpdateProvider.ts";
 import { APP_UPDATE_FEED_URL, APP_UPDATE_PUBLIC_KEYS, APP_NAME } from "@t3tools/shared/appIdentity";
-import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
+import { CLI_RELEASES_PAGE_URL, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import {
   compareSemverVersions,
   isFinalReleaseVersion,
@@ -427,6 +427,10 @@ function getAutoUpdateDisabledReason(args: {
     return args.policy.message ?? "Updates are turned off on this machine.";
   }
   if (!args.hasUpdateFeedConfig) {
+    // Fork: Mac builds ship without a feed, because macOS only updates a signed app in place.
+    if (args.platform === "darwin" && args.isPackaged && !args.isDevelopment) {
+      return `This Mac build cannot update itself. Download the new version from ${CLI_RELEASES_PAGE_URL} and replace ${APP_NAME} in Applications.`;
+    }
     return "Automatic updates are not available because no update feed is configured.";
   }
   if (args.isDevelopment || !args.isPackaged) {

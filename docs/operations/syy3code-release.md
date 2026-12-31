@@ -55,6 +55,53 @@ publishing, and feed checks run on `ubuntu-24.04`, which sets the oldest glibc t
 on ([linux-glibc.ts](../../scripts/linux-glibc.ts) fails a build above 2.39). The Windows build needs
 roughly 10–15 GB of free disk space.
 
+### macOS builds
+
+[macos-build.yml](../../.github/workflows/macos-build.yml) builds the Apple silicon DMG and CLI
+archive on GitHub's `macos-26` runner and checks that both start. It publishes nothing, so use it to
+try any branch:
+
+```bash
+gh workflow run macos-build.yml -R syyisan/syy3-code --ref <BRANCH> -f version=1.2.0-test.1
+gh run download <RUN_ID> -R syyisan/syy3-code -n macos-files  # kept for a day
+```
+
+Two repository variables under **Settings → Secrets and variables → Actions → Variables** change what
+a release does. Both are off until they are set to `true`:
+
+| Variable        | Effect                                                                                |
+| --------------- | ------------------------------------------------------------------------------------- |
+| `MACOS_RELEASE` | The Desktop release workflow also builds the macOS files and adds them to the Release |
+| `MACOS_SIGNING` | macOS builds are [signed and notarized](#macos-signing); without it they are ad hoc   |
+
+Before the first release with `MACOS_RELEASE`, update what the user docs say about supported systems.
+
+### macOS signing
+
+An ad hoc build works, but macOS blocks its first launch until the user allows it, may ask for
+privacy permissions again after each update, and cannot update inside the app. To sign:
+
+1. Join the Apple Developer Program, create a **Developer ID Application** certificate, and export it
+   with its private key as a password-protected `.p12`.
+2. In App Store Connect, create a team API key that may notarize, and download its `.p8` file.
+3. Create the `macos-signing` environment under **Settings → Environments**, limited to `main` and
+   `v*` tags, with these secrets:
+
+   | Name               | Value                                       |
+   | ------------------ | ------------------------------------------- |
+   | `CSC_LINK`         | The `.p12` file, base64-encoded             |
+   | `CSC_KEY_PASSWORD` | The password of the `.p12`                  |
+   | `APPLE_API_KEY`    | The contents of the `.p8` file              |
+   | `APPLE_API_KEY_ID` | The key's ID                                |
+   | `APPLE_API_ISSUER` | The issuer ID of the App Store Connect team |
+
+4. Set `MACOS_SIGNING` to `true` and make a test build from `main`. It fails if a secret is missing,
+   if Apple refuses the notarization, or if Gatekeeper would refuse the app.
+
+The environment has no required reviewer: a build waiting for approval would leave the macOS files
+out of the release. Signing alone does not turn on in-app updates, which also need a macOS manifest
+in the [update feed](#update-feed-github-releases).
+
 ## Every release
 
 Run the commands in Git Bash or PowerShell, inside your checkout.
@@ -138,7 +185,7 @@ gh release view v1.2.0-rc.2 -R syyisan/syy3-code
 
   ```bash
   gh release download v1.2.0-rc.2 -R syyisan/syy3-code -p SHA256SUMS -p 't3-*-linux-x64.tar.gz'
-  sha256sum --check --strict SHA256SUMS  # t3-1.2.0-rc.2-linux-x64.tar.gz: OK
+  sha256sum --check --strict --ignore-missing SHA256SUMS  # t3-1.2.0-rc.2-linux-x64.tar.gz: OK
   ```
 
 - For an rc, `nightly.yml` and `nightly-linux.yml` in the `update-feed` Release name the new
@@ -254,6 +301,13 @@ release if the archive does not match `SHA256SUMS`. Fix a passing problem and cl
 jobs**. The other jobs' files are kept for a day; after that, use **Re-run all jobs**. If the code is
 at fault, fix it on `main` and release a new version.
 
+### The macOS files are missing
+
+No other job waits for the **macOS** and **Add the macOS files** jobs, so the release and the update
+feed are complete without them. Click **Re-run failed jobs** within a day; after that the JS bundle is
+gone, and re-running everything publishes the other files again. If the code is at fault, leave the
+release as it is and fix the next one.
+
 ### Install exits with code 9
 
 `vp` keeps only the low byte of a child's exit code, so `9` with no error text is usually pnpm
@@ -359,19 +413,21 @@ Install steps and what syy3code shares with T3 Code / M3 Code are in the
 
 ### What a release holds
 
-| File                                               | For                                          |
-| -------------------------------------------------- | -------------------------------------------- |
-| Windows installer (`.exe`) and its `.blockmap`     | Windows installs and app updates             |
-| `syy3code-x86_64.AppImage`                         | Linux desktop installs and app updates       |
-| `t3-<version>-linux-x64.tar.gz`                    | The standalone server and `syy3code` command |
-| `SHA256SUMS`                                       | The checksum of the CLI archive              |
-| `rc.yml` or `latest.yml`, and their `-linux` files | What the update feed job signs               |
-| `source-*.tar.gz` and `source-SHA256SUMS.txt`      | LGPL and GPL sources                         |
+| File                                                                  | For                                                               |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| Windows installer (`.exe`) and its `.blockmap`                        | Windows installs and app updates                                  |
+| `syy3code-x86_64.AppImage`                                            | Linux desktop installs and app updates                            |
+| `t3-<version>-linux-x64.tar.gz`                                       | The standalone server and `syy3code` command                      |
+| `syy3code-<version>-arm64.dmg` and `t3-<version>-darwin-arm64.tar.gz` | The same for Apple silicon, with [`MACOS_RELEASE`](#macos-builds) |
+| `SHA256SUMS`                                                          | The checksums of the CLI archives                                 |
+| `rc.yml` or `latest.yml`, and their `-linux` files                    | What the update feed job signs                                    |
+| `source-*.tar.gz` and `source-SHA256SUMS.txt`                         | LGPL and GPL sources                                              |
 
 `syy3code update`, `syy3code service install`, **Update server** and SSH hosts download the archive
 and `SHA256SUMS` from `releases/download/v<version>/`
-([cliRelease.ts](../../packages/shared/src/cliRelease.ts)), so keep both names. Linux x64 is the only
-CLI archive: on Windows, macOS and arm64 those commands still fail at the download step.
+([cliRelease.ts](../../packages/shared/src/cliRelease.ts)), so keep both names. A release without
+an archive for a system, such as Windows or arm64 Linux, makes those commands fail there at the download
+step.
 
 ### What the update feed holds
 

@@ -72,6 +72,26 @@ after changing them.
 The desktop app remembers the values in `~/.syy3code/userdata/shell-environment-cache.json`, which
 only your account can read, including any password in a proxy address.
 
+### On a Mac
+
+There is no Mac release yet. If you have a test build for Apple silicon (M1 or later), this is how to
+open it:
+
+1. Open the `.dmg` and drag syy3code into **Applications**.
+2. Open syy3code. The build is not signed by an identified developer, so macOS says it could not verify
+   the app. Choose **Done**, not **Move to Trash**.
+3. Open **System Settings → Privacy & Security**, scroll down to **Security**, and choose
+   **Open Anyway** next to syy3code. Confirm with your password or Touch ID, then choose
+   **Open Anyway** once more.
+
+macOS asks this once for each version you install. Only allow a file you got from this repository. If
+macOS says instead that the app is damaged, the download is incomplete: delete it and download it again.
+
+These builds do not update themselves. To move to a newer one, quit syy3code and replace it in
+**Applications**; your threads and settings stay. macOS may then ask again for permissions you had
+already given, such as the microphone or screen recording. If a permission looks on but does not work,
+remove syy3code from its list in **System Settings → Privacy & Security** and allow it again.
+
 ### The `syy3code` command
 
 The desktop app includes the `syy3code` command-line tool. A new install sets it

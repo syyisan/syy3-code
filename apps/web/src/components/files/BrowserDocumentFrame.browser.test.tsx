@@ -184,7 +184,7 @@ describe("HtmlRenderDocument", () => {
     using _activation = {
       [Symbol.dispose]: () => void Reflect.deleteProperty(navigator, "userActivation"),
     };
-    await userEvent.keyboard("{Control>}a{/Control}");
+    await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}");
     await screen.getByRole("button", { name: "Cite selection in composer" }).click();
     expect(onCite).toHaveBeenCalledWith("Revenue grew");
   });

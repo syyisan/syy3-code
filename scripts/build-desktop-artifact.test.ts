@@ -42,6 +42,7 @@ import {
   packWindowsServerAsar,
   pruneCursorSdkBuilds,
   preflightWindowsDesktopBuild,
+  renderMacEntitlements,
   renderMacPasskeyEntitlements,
   resolveDesktopProductName,
   resolveMacFileExclusions,
@@ -1854,6 +1855,24 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     assert.notInclude(entitlements, "keychain-access-groups");
     assert.notInclude(entitlements, "com.apple.developer.web-browser.public-key-credential");
   });
+
+  it.effect("signs a macOS build without a provisioning profile", () =>
+    Effect.gen(function* () {
+      const config = yield* createBuildConfig("mac", "dmg", "1.2.3", true, false, undefined, {
+        entitlementsPath: "/tmp/entitlements.mac.plist",
+      });
+      const mac = config.mac as Record<string, unknown>;
+      assert.equal(mac.entitlements, "/tmp/entitlements.mac.plist");
+      assert.notProperty(mac, "provisioningProfile");
+
+      const entitlements = renderMacEntitlements();
+      assert.include(entitlements, "com.apple.security.cs.allow-jit");
+      assert.include(entitlements, "com.apple.security.device.audio-input");
+      // macOS refuses to start an app that claims these without a profile.
+      assert.notInclude(entitlements, "com.apple.developer.");
+      assert.notInclude(entitlements, "com.apple.application-identifier");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 
   it("grants in-app browser passkey entitlements only when the provisioning profile does", () => {
     const configuration = { appId: "com.t3tools.t3code", teamId: "ABC1234567" };

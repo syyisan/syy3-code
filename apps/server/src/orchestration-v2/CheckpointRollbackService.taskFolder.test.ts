@@ -36,6 +36,7 @@ import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { copyEmptyRepository, fixtureGit } from "../vcs/testing/gitFixtures.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -267,7 +268,7 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
     yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-rewind-" }),
   );
   const run = (cwd: string, ...args: ReadonlyArray<string>) =>
-    git.execute({ operation: "rewind-test", cwd, args }).pipe(
+    fixtureGit(git, "rewind-test")(cwd, args).pipe(
       Effect.map((result) => result.stdout.trim()),
       Effect.orDie,
     );
@@ -279,9 +280,7 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
     fileSystem.readFileString(file).pipe(Effect.orElseSucceed(() => null));
   const repository = Effect.fnUntraced(function* (folder: string) {
     yield* write(path.join(folder, "README.md"), "start\n");
-    yield* run(folder, "init", "-b", "main");
-    yield* run(folder, "config", "user.email", "rewind@example.test");
-    yield* run(folder, "config", "user.name", "Rewind");
+    copyEmptyRepository(folder);
     yield* run(folder, "add", ".");
     yield* run(folder, "commit", "-m", "initial");
   });

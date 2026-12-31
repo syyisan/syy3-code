@@ -4266,7 +4266,8 @@ it.effect.each(["plain", "special"] as const)(
   "commits exactly the selected force-added ignored files of a long selection (%s names)",
   (names) =>
     Effect.gen(function* () {
-      if (names === "special" && (yield* HostProcess.Platform) === "win32") return;
+      const platform = yield* HostProcess.Platform;
+      if (names === "special" && platform === "win32") return;
       const { driver, spawned } = yield* makeRecordingDriver();
       const cwd = yield* makeTmpDir();
       yield* initRepoWithCommit(cwd);
@@ -4291,7 +4292,8 @@ it.effect.each(["plain", "special"] as const)(
         "two/kept-not.log",
         "two/folder-not/kept.log",
         "three/kept.log",
-        ...(names === "special" ? ["two/kept.log"] : []),
+        // The default macOS file system would make this one the selected "two/Kept.log".
+        ...(names === "special" && platform !== "darwin" ? ["two/kept.log"] : []),
       ];
       for (const file of [...selected, ...unselected]) yield* writeTextFile(cwd, file, "text\n");
       yield* git(cwd, ["--literal-pathspecs", "add", "-f", "--", ...unselected]);
