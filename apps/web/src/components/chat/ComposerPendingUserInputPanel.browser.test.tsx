@@ -5,7 +5,7 @@ import { userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
-import { render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import type { PendingUserInput } from "../../session-logic";
 import { Select, SelectTrigger } from "../ui/select";
 import type { ChatComposerHandle } from "./ChatComposer";
@@ -386,4 +386,51 @@ it("wraps a long question header instead of cutting it off", async () => {
   expect(element.getBoundingClientRect().height).toBeGreaterThan(
     1.5 * Number.parseFloat(getComputedStyle(element).lineHeight),
   );
+});
+
+it("does not send a picked answer once the question is being dismissed", async () => {
+  using _timers = fakeTimers();
+  const onAdvance = vi.fn();
+  const singleSelect = { ...prompt, questions: [{ ...prompt.questions[0]!, multiSelect: false }] };
+  const view = (responding: boolean) => (
+    <ComposerPendingUserInputPanel
+      pendingUserInputs={[singleSelect]}
+      cwd={undefined}
+      threadRef={threadRef}
+      respondingRequestIds={responding ? [prompt.requestId] : []}
+      answers={{}}
+      questionIndex={0}
+      onToggleOption={() => true}
+      onAdvance={onAdvance}
+      onDismiss={vi.fn()}
+    />
+  );
+  await using screen = await render(view(false));
+  const option = screen.getByRole("button", { name: /Incremental/ });
+  await act(async () => option.element().click());
+
+  await screen.rerender(view(true));
+  await act(async () => vi.advanceTimersByTime(1000));
+
+  expect(onAdvance).not.toHaveBeenCalled();
+});
+
+it("shows no shortcut digits in a side chat, where they do not work", async () => {
+  await using screen = await render(
+    <ComposerPendingUserInputPanel
+      embedded
+      pendingUserInputs={[prompt]}
+      cwd={undefined}
+      threadRef={threadRef}
+      respondingRequestIds={[]}
+      answers={{}}
+      questionIndex={0}
+      onToggleOption={() => true}
+      onAdvance={vi.fn()}
+      onDismiss={vi.fn()}
+    />,
+  );
+  const option = screen.getByRole("button", { name: /Incremental/ });
+  await expect.element(option).toBeVisible();
+  expect(option.element().querySelector("kbd")).toBeNull();
 });

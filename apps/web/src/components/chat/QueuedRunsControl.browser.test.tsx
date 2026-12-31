@@ -703,3 +703,38 @@ it("lays out mixed Hebrew and English queued text from right to left", async () 
   range.setEnd(textNode, text.length);
   expect(range.getBoundingClientRect().right).toBeLessThan(openingWord.left);
 });
+
+it("keeps another thread's queue usable while a message is sending", async () => {
+  setup();
+  let finishSending = () => {};
+  state.commandResult = new Promise<void>((resolve) => {
+    finishSending = resolve;
+  });
+  state.workflow = {
+    activeRun: { id: "run:active" },
+    canPromoteToSteer: true,
+    queuedRuns: [
+      {
+        run: { id: "run:queued", userMessageId: "message:queued" },
+        text: "Later",
+        attachments: [],
+      },
+    ],
+  };
+  await using screen = await renderQueue();
+  const remove = page.getByRole("button", { name: "Remove queued message", exact: true });
+  await expect.element(remove).toBeEnabled();
+
+  await page.getByRole("button", { name: /^(?:Send now|Steer)/ }).click();
+  await expect.element(remove).toBeDisabled();
+
+  await screen.rerender(
+    <QueuedRunsControl {...baseProps} threadId={ThreadId.make("thread:other")} />,
+  );
+  await expect.element(remove).toBeEnabled();
+
+  await screen.rerender(<QueuedRunsControl {...baseProps} />);
+  await expect.element(remove).toBeDisabled();
+  await act(async () => finishSending());
+  await expect.element(remove).toBeEnabled();
+});
