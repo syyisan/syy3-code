@@ -38,6 +38,40 @@ const holdsFiles = (fs: typeof NodeFS, folder: string): boolean =>
     .readdirSync(folder, { withFileTypes: true })
     .some((entry) => !entry.isDirectory() || holdsFiles(fs, NodePath.join(folder, entry.name)));
 
+// A mount can arrive after staging. Pin each opened directory before checking its mount ID:
+// Btrfs subvolumes share that ID with their parent, while bind mounts get a different one.
+function deleteAsideOnSameMount(fs: typeof NodeFS, target: string) {
+  const openDirectory = (path: string) =>
+    fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+  const mountId = (fd: number) => {
+    const info = fs.readFileSync(`/proc/self/fdinfo/${fd}`, "utf8");
+    const id = /^mnt_id:\s*(\d+)$/m.exec(info)?.[1];
+    if (id === undefined) throw new Error(`could not identify the mount for '${target}'`);
+    return id;
+  };
+  const remove = (entry: string, path: string, expectedMount: string) => {
+    const fd = openDirectory(entry);
+    try {
+      if (mountId(fd) !== expectedMount) throw new Error(`'${path}' is a mount point`);
+      const directory = `/proc/self/fd/${fd}`;
+      for (const child of fs.readdirSync(directory, { withFileTypes: true })) {
+        const name = NodePath.join(directory, child.name);
+        if (child.isDirectory()) remove(name, NodePath.join(path, child.name), expectedMount);
+        else fs.unlinkSync(name);
+      }
+      fs.rmdirSync(entry);
+    } finally {
+      fs.closeSync(fd);
+    }
+  };
+  const parent = openDirectory(NodePath.dirname(target));
+  try {
+    remove(`/proc/self/fd/${parent}/${NodePath.basename(target)}`, target, mountId(parent));
+  } finally {
+    fs.closeSync(parent);
+  }
+}
+
 // Electron on Windows can refuse recursive removal of a read-only file or a hard link to a
 // loaded DLL. Unlinking preserves the permissions and contents of its other hard links.
 function deleteAside(fs: typeof NodeFS, target: string) {
@@ -114,6 +148,7 @@ export function removeWorktreeContents(
   // What stays aside while putting back, because another process has since taken its path.
   const blocked: string[] = [];
   let restoring = false;
+  let movedWhole = false;
   // Where the files went; a full disk can add a second folder.
   const asides: string[] = [];
   const isTaken = (entry: NodeFS.Dirent, target: string) => {
@@ -243,6 +278,7 @@ export function removeWorktreeContents(
       throw problem;
     }
     movedLinks.push(...links);
+    movedWhole = true;
   };
   // Beside the worktree, so the moves stay on its filesystem.
   const prefix = `${worktreePath}.removing-`;
@@ -293,6 +329,12 @@ export function removeWorktreeContents(
     if (!isInUse(cause)) throw cause;
     process.stderr.write(`${String(cause)}\n`);
     process.exitCode = WORKTREE_IN_USE_EXIT_CODE;
+    return;
+  }
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- This standalone worker runs before any Effect services are loaded.
+  if (movedWhole && process.platform === "linux") {
+    for (const aside of asides) refuseMountPoints(fs, aside);
+    for (const aside of asides) deleteAsideOnSameMount(fs, aside);
     return;
   }
   // A link into the worktree, such as a junction Next.js keeps in `.next`, now points nowhere.

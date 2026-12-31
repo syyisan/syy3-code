@@ -792,6 +792,7 @@ const makeSubvolume = Effect.fn("makeSubvolume")(function* (input: {
   readonly isFull?: (folder: string) => boolean;
   /** What is mounted, given where the subvolume is now. */
   readonly mounts?: (subvolume: string) => ReadonlyArray<string>;
+  readonly mountAtOpen?: (folder: string) => boolean;
   readonly onRename?: (from: string, worktreePath: string) => void;
 }) {
   const made = yield* makeFullDisk(input.isFull ?? (() => false));
@@ -826,6 +827,9 @@ const makeSubvolume = Effect.fn("makeSubvolume")(function* (input: {
     return undefined;
   });
   yield* spyOnFs("readFileSync", (target) => {
+    const fd = /^\/proc\/self\/fdinfo\/(\d+)$/.exec(target)?.[1];
+    if (fd && input.mountAtOpen?.(NodeFS.readlinkSync(`/proc/self/fd/${fd}`)))
+      return "mnt_id:\t999999\n";
     if (target !== "/proc/self/mountinfo") return undefined;
     const folder = NodeFS.readdirSync(root)
       .map((name) => NodePath.join(root, name, SUBVOLUME))
@@ -898,6 +902,26 @@ onLinux("keeps what is mounted inside a Btrfs subvolume just before it moves", (
     assert.throws(() => removeWorktreeContents(worktreePath), /pkg' is a mount point/);
 
     assertUntouched();
+  }).pipe(Effect.scoped),
+);
+
+onLinux("stops deletion at a mount added after moving a Btrfs subvolume", () =>
+  Effect.gen(function* () {
+    let mounted = false;
+    const { root, worktreePath } = yield* makeSubvolume({
+      onRename: (from, tree) => {
+        if (from === NodePath.join(tree, ".git")) mounted = true;
+      },
+      mountAtOpen: (folder) => mounted && folder.endsWith(`/${SUBVOLUME}/pkg`),
+    });
+
+    assert.throws(() => removeWorktreeContents(worktreePath), /pkg' is a mount point/);
+
+    const aside = NodeFS.readdirSync(root).find((entry) => entry.includes(".removing-"))!;
+    assert.equal(
+      NodeFS.readFileSync(NodePath.join(root, aside, SUBVOLUME, "pkg", "index.js"), "utf8"),
+      "content",
+    );
   }).pipe(Effect.scoped),
 );
 
