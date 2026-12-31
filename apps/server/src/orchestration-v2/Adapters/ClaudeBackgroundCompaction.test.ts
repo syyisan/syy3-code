@@ -25,7 +25,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
-import type * as Cause from "effect/Cause";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -35,8 +35,10 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
@@ -764,6 +766,8 @@ describe("ClaudeAdapterV2 background compaction", () => {
         yield* fileSystem.writeFileString(sourcePath, `${beforeCut[0]}\n`);
         yield* h.startTurn("Continue the steps");
         const pending = yield* prepare.pipe(Effect.forkScoped({ startImmediately: true }));
+        // Waiting for a long turn to end must not fail the attempt.
+        yield* TestClock.adjust("1 hour");
         yield* h.claude.emitTo(
           0,
           F.result({ uuid: uuid(199), sessionId: sourceSessionId, result: "step one done" }),
@@ -904,9 +908,11 @@ describe("ClaudeAdapterV2 background compaction", () => {
         // Moving to the copy would end the agent's dev server with process 0.
         serverListening = true;
         const closesBefore = h.claude.closeCount();
+        assert.isTrue(yield* h.runtime.preparedCompactionBlocked!(h.providerThread));
         assert.isNull(yield* h.runtime.applyPreparedCompaction!(applyInput));
         assert.equal(h.claude.closeCount(), closesBefore);
         serverListening = false;
+        assert.isFalse(yield* h.runtime.preparedCompactionBlocked!(h.providerThread));
         const applied = yield* h.runtime.applyPreparedCompaction!(applyInput);
         assert.equal(applied?.nativeThreadRef?.nativeId, prepared.nativeThreadId);
         const retained = applied?.nativeMetadata?.claudeAttachmentBudget;
@@ -990,7 +996,7 @@ describe("ClaudeAdapterV2 background compaction", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("compacts a copy whose cut still records a background task", () =>
+  it.effect("compacts a copy whose cut still records background tasks", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const configDir = yield* fileSystem.makeTempDirectoryScoped({
@@ -1017,16 +1023,34 @@ describe("ClaudeAdapterV2 background compaction", () => {
         });
       const transcript = [
         entry(1, "user", [{ type: "text", text: "Start the build in the background" }]),
-        entry(2, "assistant", [{ type: "tool_use", id: "tool-1", name: "Bash", input: {} }]),
+        // Recorded from Claude Code 2.1.358: each of these makes a resumed copy answer for the task.
+        ...[
+          { status: "async_launched", agentId: "agent-1" },
+          { status: "async_launched", taskId: "workflow-1", runId: "wf_1" },
+          { success: true, resumedAgentId: "agent-1" },
+          { taskId: "monitor-1", timeoutMs: 0, persistent: true },
+        ].flatMap((toolUseResult, launch) => [
+          entry(2 * launch + 2, "assistant", [
+            { type: "tool_use", id: `tool-${launch}`, name: "Launch", input: {} },
+          ]),
+          encodeJsonString({
+            ...JSON.parse(
+              entry(2 * launch + 3, "user", [
+                { type: "tool_result", tool_use_id: `tool-${launch}`, content: "Running" },
+              ]),
+            ),
+            toolUseResult,
+          }),
+        ]),
         encodeJsonString({
-          ...JSON.parse(
-            entry(3, "user", [
-              { type: "tool_result", tool_use_id: "tool-1", content: "Running in background" },
-            ]),
-          ),
-          toolUseResult: { backgroundTaskId: "bg-build" },
+          ...JSON.parse(entry(10, "user", undefined)),
+          type: "attachment",
+          message: undefined,
+          attachment: { type: "task_status", taskId: "bg-build", status: "running" },
         }),
-        entry(4, "assistant", [{ type: "tool_use", id: "tool-2", name: "Bash", input: {} }]),
+        entry(11, "assistant", [{ type: "tool_use", id: "tool-done", name: "Bash", input: {} }]),
+        entry(12, "user", [{ type: "tool_result", tool_use_id: "tool-done", content: "ok" }]),
+        entry(13, "assistant", [{ type: "tool_use", id: "tool-open", name: "Bash", input: {} }]),
       ];
       yield* fileSystem.writeFileString(sourcePath, `${transcript[0]}\n`);
 
@@ -1043,6 +1067,7 @@ describe("ClaudeAdapterV2 background compaction", () => {
           ),
         ),
       );
+      const sessionScope = yield* Scope.fork(yield* Effect.scope);
       const h = yield* makeClaudeHarness({
         environment: { CLAUDE_CONFIG_DIR: configDir },
         backgroundCompaction: true,
@@ -1050,11 +1075,32 @@ describe("ClaudeAdapterV2 background compaction", () => {
         runtimePolicy: { cwd: configDir },
         query: {
           sessionId: sourceSessionId,
-          onForkSession: realRunner.forkSession,
+          // A large session takes longer to copy than the worker's usual limit.
+          onForkSession: (input) => {
+            assert.equal(input.timeout, "20 minutes");
+            return realRunner.forkSession(input);
+          },
           onOpen: (input, ctrl, processIndex) =>
             Effect.gen(function* () {
               const copyId = input.options.resume;
               if (copyId === undefined) return;
+              const copied = yield* fileSystem.readFileString(
+                NodePath.join(projectDir, `${copyId}.jsonl`),
+              );
+              assert.deepEqual(
+                copied
+                  .trim()
+                  .split("\n")
+                  .map((line) => JSON.parse(line))
+                  .flatMap((row) => row.toolUseResult ?? row.attachment ?? []),
+                [
+                  { agentId: "agent-1" },
+                  { taskId: "workflow-1", runId: "wf_1" },
+                  { success: true },
+                  { timeoutMs: 0, persistent: true },
+                  { type: "task_status", status: "running" },
+                ],
+              );
               // Recorded from Claude Code 2.1.321: the copy first reports the inherited job,
               // settles that with its own result, and only then runs the queued /compact.
               yield* ctrl.emitAll(
@@ -1075,9 +1121,9 @@ describe("ClaudeAdapterV2 background compaction", () => {
                 processIndex,
               );
               yield* ctrl.endProcess(processIndex);
-            }),
+            }).pipe(Effect.orDie),
         },
-      });
+      }).pipe(Scope.provide(sessionScope));
       yield* h.startTurn("Start the build in the background");
       yield* h.claude.emitTo(
         0,
@@ -1111,6 +1157,109 @@ describe("ClaudeAdapterV2 background compaction", () => {
       assert.isNotNull(prepared);
       assert.equal(prepared.afterTokenCount, 8_000);
       assert.equal(prepared.tokensAtCut, 50_000);
+
+      // A session that closes during a turn never reports its end.
+      yield* h.startTurn("Keep building");
+      const waiting = yield* prepare.pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* Scope.close(sessionScope, Exit.void);
+      assert.isNull(yield* Fiber.join(waiting));
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("does not fail a background compaction once the session file reaches 2 GiB", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const configDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-claude-bg-cmp-2gib-",
+      });
+      const sourceSessionId = "55555555-5555-4555-8555-555555555555";
+      const projectDir = NodePath.join(configDir, "projects", "-workspace");
+      yield* fileSystem.makeDirectory(projectDir, { recursive: true });
+      const sourcePath = NodePath.join(projectDir, `${sourceSessionId}.jsonl`);
+      const uuid = (index: number) => `eeeeeeee-0000-4000-8000-${String(index).padStart(12, "0")}`;
+      const entry = (index: number, type: "user" | "assistant", content: unknown) =>
+        encodeJsonString({
+          type,
+          uuid: uuid(index),
+          parentUuid: index === 1 ? null : uuid(index - 1),
+          sessionId: sourceSessionId,
+          cwd: "/workspace",
+          isSidechain: false,
+          timestamp: "2026-12-10T00:00:00.000Z",
+          message:
+            type === "user"
+              ? { role: "user", content }
+              : { role: "assistant", content, stop_reason: "tool_use" },
+        });
+      const transcript = `${[
+        entry(1, "user", [{ type: "text", text: "Run the step" }]),
+        entry(2, "assistant", [{ type: "tool_use", id: "tool-1", name: "Bash", input: {} }]),
+        entry(3, "user", [{ type: "tool_result", tool_use_id: "tool-1", content: "ok" }]),
+      ].join("\n")}\n`;
+      yield* fileSystem.writeFileString(sourcePath, transcript);
+
+      const realRunner = yield* ClaudeAdapterV2.ClaudeAgentSdkQueryRunner.pipe(
+        Effect.provide(
+          ClaudeAdapterV2.layerQueryRunner.pipe(
+            Layer.provide(PortScanner.layerTest),
+            Layer.provide(
+              Layer.succeed(
+                ProviderEventLoggers.ProviderEventLoggers,
+                ProviderEventLoggers.NoOpProviderEventLoggers,
+              ),
+            ),
+          ),
+        ),
+      );
+      const h = yield* makeClaudeHarness({
+        environment: { CLAUDE_CONFIG_DIR: configDir },
+        backgroundCompaction: true,
+        query: {
+          sessionId: sourceSessionId,
+          onForkSession: realRunner.forkSession,
+          onOpen: (input, ctrl, processIndex) =>
+            Effect.gen(function* () {
+              const copyId = input.options.resume;
+              if (copyId === undefined) return;
+              yield* ctrl.emitAll(
+                [
+                  F.compactBoundary(
+                    { trigger: "manual", pre_tokens: 50_000, post_tokens: 8_000 },
+                    { uuid: uuid(100), sessionId: copyId },
+                  ),
+                  F.result({ uuid: uuid(101), sessionId: copyId, result: "" }),
+                ],
+                processIndex,
+              );
+              yield* ctrl.endProcess(processIndex);
+            }),
+        },
+      }).pipe(
+        // The padding is a sparse hole; streaming it would only cost time.
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fileSystem,
+          stream: (path, options) =>
+            fileSystem.stream(
+              path,
+              path === sourcePath ? { bytesToRead: Buffer.byteLength(transcript) } : options,
+            ),
+        }),
+      );
+      yield* h.startTurn("Run the step");
+      yield* h.claude.emitTo(
+        0,
+        F.result({ uuid: uuid(99), sessionId: sourceSessionId, result: "done" }),
+      );
+      yield* h.awaitTerminal(1);
+
+      const prepare = h.runtime.prepareCompaction!({
+        providerThread: h.providerThread,
+        modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      });
+      assert.isNotNull(yield* prepare);
+      yield* fileSystem.truncate(sourcePath, 2 ** 31);
+      const exit = yield* Effect.exit(prepare);
+      assert.isTrue(Exit.isSuccess(exit), Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "");
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
@@ -1158,6 +1307,7 @@ describe("ClaudeAdapterV2 background compaction", () => {
         ),
       );
       let copyPath: string | undefined;
+      let stopWorker = true;
       const notification =
         "<task-notification>\n<task-id>bg-build</task-id>\n<status>stopped</status>\n" +
         "<summary>Background shell command didn't finish before the previous session ended</summary>\n" +
@@ -1169,7 +1319,14 @@ describe("ClaudeAdapterV2 background compaction", () => {
         runtimePolicy: { cwd: configDir },
         query: {
           sessionId: sourceSessionId,
-          onForkSession: realRunner.forkSession,
+          // A worker stopped after writing the copy never reports its id.
+          onForkSession: (input) =>
+            realRunner.forkSession(input).pipe(
+              Effect.filterOrElse(
+                () => !stopWorker,
+                () => Effect.interrupt,
+              ),
+            ),
           onOpen: (input, ctrl, processIndex) =>
             Effect.gen(function* () {
               const copyId = input.options.resume;
@@ -1236,7 +1393,7 @@ describe("ClaudeAdapterV2 background compaction", () => {
       yield* h.awaitTerminal(1);
       yield* fileSystem.writeFileString(sourcePath, `${transcript.join("\n")}\n`);
 
-      const exit = yield* Effect.exit(
+      const prepare = Effect.exit(
         Effect.scoped(
           h.runtime.prepareCompaction!({
             providerThread: h.providerThread,
@@ -1244,6 +1401,10 @@ describe("ClaudeAdapterV2 background compaction", () => {
           }),
         ),
       );
+      assert.isTrue(Exit.isFailure(yield* prepare));
+      assert.deepEqual(yield* fileSystem.readDirectory(projectDir), [`${sourceSessionId}.jsonl`]);
+      stopWorker = false;
+      const exit = yield* prepare;
       assert.isTrue(Exit.isFailure(exit));
       assert.include(String(exit), "did not report the copy's size");
       assert.isDefined(copyPath);

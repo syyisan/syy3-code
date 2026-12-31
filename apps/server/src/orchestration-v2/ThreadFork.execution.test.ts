@@ -1,3 +1,4 @@
+import * as NodeOS from "node:os";
 import { assert, it } from "@effect/vitest";
 import {
   CheckpointId,
@@ -25,10 +26,12 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Statement from "effect/sql/Statement";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
+import { withTurnStartLease } from "../workspace/workspaceLease.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import { ClaudeProviderCapabilitiesV2 } from "./Adapters/ClaudeAdapterV2.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -3190,6 +3193,7 @@ it.effect(
 // What the forked agent knows is the native session's head plus whatever the first turn hands over.
 it.effect.each([
   { name: "the newest run", later: [], native: true },
+  { name: "the newest run, copied slowly", later: [], slowCopy: true, native: true },
   { name: "a run before a later one", later: [{ status: "completed" }], native: false },
   {
     name: "a run whose thread moved on after the send",
@@ -3239,6 +3243,7 @@ it.effect.each([
   canRollback?: boolean;
   turnless?: boolean;
   forksFromTurn?: boolean;
+  slowCopy?: boolean;
   native: boolean;
 }>)("a fork of $name carries the source history once, without gaps or later turns", (scenario) => {
   const driver = ProviderDriverKind.make("antigravity");
@@ -3265,6 +3270,9 @@ it.effect.each([
   const started = Deferred.makeUnsafe<ProviderAdapter.ProviderAdapterV2TurnInput>();
   let sessionHead: ReadonlyArray<string> = [];
   let forkedHead: ReadonlyArray<string> = [];
+  let copies = 0;
+  let checkoutFree = false;
+  const worktreePath = "slowCopy" in scenario ? NodeOS.tmpdir() : null;
   const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
     instanceId,
     driver,
@@ -3325,12 +3333,27 @@ it.effect.each([
                 }),
               );
             forkedHead = sessionHead;
-            return Effect.succeed({
+            const forked = {
               ...sourceProviderThread,
               appThreadId: forkThreadId,
-              nativeThreadRef: { driver, nativeId: "native-forked", strength: "strong" },
+              nativeThreadRef: { driver, nativeId: "native-forked", strength: "strong" as const },
               updatedAt: now,
-            });
+            };
+            if (worktreePath === null) return Effect.succeed(forked);
+            // A slow copy must not keep other turns on the checkout from starting.
+            return Effect.sync(() => (copies += 1)).pipe(
+              Effect.andThen(TestClock.adjust("5 minutes")),
+              Effect.andThen(
+                withTurnStartLease(worktreePath, Effect.void).pipe(
+                  Effect.timeoutOption("3 seconds"),
+                  TestClock.withLive,
+                ),
+              ),
+              Effect.map((lease) => {
+                checkoutFree = Option.isSome(lease);
+                return forked;
+              }),
+            );
           },
         } satisfies ProviderAdapter.ProviderAdapterV2SessionRuntime;
       }),
@@ -3465,7 +3488,7 @@ it.effect.each([
       runtimeMode: "full-access",
       interactionMode: "default",
       branch: null,
-      worktreePath: null,
+      worktreePath,
       createdBy: "user",
       creationSource: "web",
     });
@@ -3555,6 +3578,10 @@ it.effect.each([
       [1, 1, 0, 1],
     );
     assert.equal(forkedHead.length > 0, scenario.native);
+    if (worktreePath !== null) {
+      assert.isTrue(checkoutFree);
+      assert.equal(copies, 1);
+    }
   }).pipe(
     Effect.provide(
       ProviderReplayHarness.layerWithRegistry(

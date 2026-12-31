@@ -735,6 +735,8 @@ export interface ProviderAdapterV2RollbackThreadInput {
   readonly providerThreadTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
   /** For an adapter that has to load the thread again before it can rewind it. */
   readonly runtimePolicy?: ProviderAdapterV2RuntimePolicy;
+  /** Whether files are restored next, which background work left running could overwrite. */
+  readonly restoreFiles?: boolean;
 }
 
 export interface ProviderAdapterV2ForkThreadInput {
@@ -869,6 +871,11 @@ export interface ProviderAdapterV2SessionRuntime {
     accept?: (event: ProviderAdapterV2Event) => boolean,
   ) => Effect.Effect<ProviderAdapterV2EventSubscription>;
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
+  /**
+   * Whether the process holds hooks of a skill, which a resume does not restore. Only the idle
+   * release waits for them: they are not work, so a thread can still settle or detach.
+   */
+  readonly holdsSkillHooks?: Effect.Effect<boolean>;
   /** A command can still report its exit after its wait expires. Do not pin idle sessions for it. */
   readonly hasRunningDetachedCommand?: Effect.Effect<boolean>;
   /** Root-subscription probe; replacement checks opt in to subagents owned by the live process. */
@@ -981,6 +988,10 @@ export interface ProviderAdapterV2SessionRuntime {
     ProviderAdapterV2Error,
     Scope.Scope
   >;
+  /** The source still owns work that switching to a copy would end. The caller keeps the copy. */
+  readonly preparedCompactionBlocked?: (
+    providerThread: OrchestrationV2ProviderThread,
+  ) => Effect.Effect<boolean>;
   /**
    * Called only while no turn runs on the provider thread. Adds what the source session gained
    * after the cut to the copy and returns the same provider thread on the copy, or null when the
@@ -1140,6 +1151,18 @@ export class ProviderAdapterV2 extends Context.Service<
       readonly text: string;
       readonly providerThreadId: ProviderThreadId;
     }) => Effect.Effect<boolean>;
+    /**
+     * The steers the provider's own record shows it read. A server that stopped before it stored
+     * the acknowledgement would otherwise send them again.
+     */
+    readonly readSteers?: (input: {
+      readonly cwd: string | null;
+      readonly providerThread: OrchestrationV2ProviderThread;
+      readonly steers: ReadonlyArray<{
+        readonly providerTurnId: ProviderTurnId;
+        readonly messageId: MessageId;
+      }>;
+    }) => Effect.Effect<ReadonlyArray<MessageId>>;
     readonly openSession: (
       input: ProviderAdapterV2OpenSessionInput,
     ) => Effect.Effect<ProviderAdapterV2SessionRuntime, ProviderAdapterV2Error, Scope.Scope>;

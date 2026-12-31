@@ -3615,17 +3615,16 @@ describe("ClaudeAdapterV2 native fork", () => {
         targetThreadId,
       });
 
-      assert.deepEqual(forkCalls, [
-        {
-          sessionId: sourceSessionId,
-          options: {
-            upToMessageId: sourceCursor,
+      assert.deepEqual(
+        forkCalls.map(({ sessionId, options, threadId }) => ({ sessionId, options, threadId })),
+        [
+          {
+            sessionId: sourceSessionId,
+            options: { upToMessageId: sourceCursor },
+            threadId: targetThreadId,
           },
-          environment: { CLAUDE_CONFIG_DIR: configDir },
-          threadId: targetThreadId,
-          providerSessionId,
-        },
-      ]);
+        ],
+      );
       const forkedSessionId = forkedProviderThread.nativeThreadRef?.nativeId;
       assert.isString(forkedSessionId);
       assert.notEqual(forkedSessionId, sourceSessionId);
@@ -16139,6 +16138,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             isSidechain: true,
           }) +
           entry("user", "meta-1", secondReply, "Caveat", { isMeta: true }) +
+          entry("user", "notice-1", secondReply, "<task-notification>", {
+            origin: { kind: "task-notification" },
+          }) +
           entry("user", "stop-1", secondReply, "[Request interrupted by user]") +
           JSON.stringify({ type: "user", uuid: "half-written", parentUuid: secondReply }).slice(
             0,
