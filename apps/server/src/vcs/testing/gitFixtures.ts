@@ -3,7 +3,11 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { GitCommandError } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
 import { afterAll } from "vite-plus/test";
+
+import type * as GitVcsDriver from "../GitVcsDriver.ts";
 
 const templates = new Map<string, string>();
 afterAll(() => {
@@ -33,6 +37,46 @@ const copyInto = (source: string, target: string) => {
     throw new Error(`A fixture repository needs an empty folder: ${target}`);
   }
   NodeFS.cpSync(source, target, { recursive: true });
+};
+
+/**
+ * Runs setup Git through the driver and puts what Git printed in the error: the driver's own
+ * GitCommandError keeps only its length, which leaves a CI failure unexplained.
+ */
+export const fixtureGit =
+  (driver: Pick<GitVcsDriver.GitVcsDriver["Service"], "execute">, operation: string) =>
+  (cwd: string, args: ReadonlyArray<string>) =>
+    driver.execute({ operation, cwd, args, allowNonZeroExit: true }).pipe(
+      Effect.filterOrFail(
+        (result) => result.exitCode === 0,
+        (result) =>
+          new GitCommandError({
+            operation,
+            command: "git",
+            cwd,
+            exitCode: result.exitCode,
+            detail: `git ${args.join(" ")} exited with ${result.exitCode}: ${result.stderr.trim()}`,
+          }),
+      ),
+    );
+
+/**
+ * Adds a commit identity in one write in place. Each `git config` renames a new file over
+ * .git/config, which Windows refuses while another process, such as a virus scanner, reads it.
+ */
+export const writeGitIdentity = (repository: string) =>
+  NodeFS.appendFileSync(
+    NodePath.join(repository, ".git", "config"),
+    "[user]\n\tname = Test\n\temail = test@test.com\n",
+  );
+
+/** `git init -b main` with a commit identity in `directory`, which may hold files already. */
+export const copyEmptyRepository = (directory: string) => {
+  const template = gitTemplate("empty", (root) => {
+    runGit(root, ["init", "-b", "main"]);
+    writeGitIdentity(root);
+  });
+  copyInto(NodePath.join(template, ".git"), NodePath.join(directory, ".git"));
 };
 
 /** `git init --bare` in the empty `directory`. */
@@ -79,8 +123,7 @@ export const copyRepositoryWithRemote = (input: {
       copyInto(pushed, root);
       const updater = NodePath.join(root, "updater");
       runGit(root, ["clone", "-q", NodePath.join(root, "remote"), updater]);
-      runGit(updater, ["config", "user.email", "test@test.com"]);
-      runGit(updater, ["config", "user.name", "Test"]);
+      writeGitIdentity(updater);
       NodeFS.writeFileSync(NodePath.join(updater, "remote.txt"), "remote\n");
       runGit(updater, ["add", "remote.txt"]);
       runGit(updater, ["commit", "-m", "remote commit"]);

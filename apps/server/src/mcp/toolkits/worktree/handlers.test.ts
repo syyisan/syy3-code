@@ -27,6 +27,7 @@ import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../../../project/ProjectSetupScriptRunner.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import { copyEmptyRepository, fixtureGit } from "../../../vcs/testing/gitFixtures.ts";
 import * as VcsStatusBroadcaster from "../../../vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "../../../workspace/TaskFolders.ts";
 import {
@@ -178,22 +179,18 @@ const handoffFrom = <A, E>(
       yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-handoff-" }),
     );
     const run = (cwd: string, ...args: ReadonlyArray<string>) =>
-      driver.execute({ operation: "handoff-test", cwd, args });
+      fixtureGit(driver, "handoff-test")(cwd, args);
     const project = path.join(tmp, "project");
     yield* fileSystem.makeDirectory(project, { recursive: true });
     if (options?.plainFolderRepositories !== undefined) {
       for (let index = 1; index <= options.plainFolderRepositories; index += 1) {
         const repo = path.join(project, `repo${index}`);
         yield* fileSystem.makeDirectory(repo, { recursive: true });
-        yield* run(repo, "init", "-b", "main");
-        yield* run(repo, "config", "user.email", "handoff@example.test");
-        yield* run(repo, "config", "user.name", "Handoff");
+        copyEmptyRepository(repo);
         yield* run(repo, "commit", "--allow-empty", "-m", "initial");
       }
     } else {
-      yield* run(project, "init", "-b", "main");
-      yield* run(project, "config", "user.email", "handoff@example.test");
-      yield* run(project, "config", "user.name", "Handoff");
+      copyEmptyRepository(project);
       yield* fileSystem.writeFileString(path.join(project, "README.md"), "project\n");
       yield* run(project, "add", ".");
       yield* run(project, "commit", "-m", "initial");

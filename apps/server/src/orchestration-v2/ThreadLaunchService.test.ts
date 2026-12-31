@@ -89,6 +89,7 @@ import {
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { copyEmptyRepository, fixtureGit } from "../vcs/testing/gitFixtures.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
@@ -4253,9 +4254,7 @@ it.live.each(concurrentTaskFolderUses)("cancels task folder setup with %s", (con
     const path = yield* Path.Path;
     const git = yield* GitVcsDriver.GitVcsDriver;
     const run = (cwd: string, ...args: ReadonlyArray<string>) =>
-      git
-        .execute({ operation: "launch-test", cwd, args })
-        .pipe(Effect.map((result) => result.stdout.trim()));
+      fixtureGit(git, "launch-test")(cwd, args).pipe(Effect.map((result) => result.stdout.trim()));
     // A project folder that is not a repository, holding two that are.
     const shop = yield* fileSystem.realPath(
       yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-launch-folders-" }),
@@ -4263,9 +4262,7 @@ it.live.each(concurrentTaskFolderUses)("cancels task folder setup with %s", (con
     const repositories = [path.join(shop, "api"), path.join(shop, "web")];
     for (const folder of repositories) {
       yield* fileSystem.makeDirectory(folder);
-      yield* run(folder, "init", "-b", "main");
-      yield* run(folder, "config", "user.email", "launch@example.test");
-      yield* run(folder, "config", "user.name", "Launch");
+      copyEmptyRepository(folder);
       yield* fileSystem.writeFileString(path.join(folder, "README.md"), "start\n");
       yield* run(folder, "add", ".");
       yield* run(folder, "commit", "-m", "initial");
@@ -4408,9 +4405,7 @@ it.live.each([
     const path = yield* Path.Path;
     const git = yield* GitVcsDriver.GitVcsDriver;
     const run = (cwd: string, ...args: ReadonlyArray<string>) =>
-      git
-        .execute({ operation: "launch-test", cwd, args })
-        .pipe(Effect.map((result) => result.stdout.trim()));
+      fixtureGit(git, "launch-test")(cwd, args).pipe(Effect.map((result) => result.stdout.trim()));
     const shop = yield* fileSystem.realPath(
       yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-launch-added-" }),
     );
@@ -4418,9 +4413,7 @@ it.live.each([
     const web = path.join(shop, "web");
     for (const folder of [api, web]) {
       yield* fileSystem.makeDirectory(folder);
-      yield* run(folder, "init", "-b", "main");
-      yield* run(folder, "config", "user.email", "launch@example.test");
-      yield* run(folder, "config", "user.name", "Launch");
+      copyEmptyRepository(folder);
       yield* run(folder, "commit", "--allow-empty", "-m", "initial");
     }
     const branch = "feature/launch";
@@ -5977,10 +5970,8 @@ it.effect("refuses a new worktree whose explicit branch already exists", () =>
     const cwd = `${directory}/repo`;
     const temporaryBranch = "t3code/0b5e7a1c-3f2d-4e8a-9b6c-1d2e3f4a5b6c";
     yield* fs.makeDirectory(cwd);
-    const command = (args: string[]) => git.execute({ operation: "launch-test", cwd, args });
-    yield* command(["init", "-b", "main"]);
-    yield* command(["config", "user.name", "Test"]);
-    yield* command(["config", "user.email", "test@example.test"]);
+    const command = (args: string[]) => fixtureGit(git, "launch-test")(cwd, args);
+    copyEmptyRepository(cwd);
     yield* command(["commit", "--allow-empty", "-m", "initial"]);
     yield* command(["branch", "feature/idle"]);
     yield* command(["branch", temporaryBranch]);

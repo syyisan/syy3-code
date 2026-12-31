@@ -36,6 +36,7 @@ import * as ServerConfig from "./config.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import { copyEmptyRepository, fixtureGit } from "./vcs/testing/gitFixtures.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import { approveLayoutCommands, layerTaskFoldersWithGit } from "./workspace/TaskFolders.testkit.ts";
 import * as GitManager from "./git/GitManager.ts";
@@ -394,11 +395,8 @@ const cleanupFixture = (
     const config = yield* ServerConfig.ServerConfig;
     const git = yield* GitVcsDriver.GitVcsDriver;
     const repo = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-repo-" }));
-    const command = (cwd: string, args: string[]) =>
-      git.execute({ operation: "cleanup-test", cwd, args });
-    yield* command(repo, ["init", "-b", "main"]);
-    yield* command(repo, ["config", "user.email", "cleanup@example.test"]);
-    yield* command(repo, ["config", "user.name", "Cleanup test"]);
+    const command = (cwd: string, args: string[]) => fixtureGit(git, "cleanup-test")(cwd, args);
+    copyEmptyRepository(repo);
     yield* fs.writeFileString(`${repo}/tracked.txt`, "original\n");
     yield* fs.writeFileString(`${repo}/.gitignore`, ".env\ndist/\nnode_modules/\n");
     yield* command(repo, ["add", "."]);
@@ -1667,9 +1665,7 @@ const taskFolderCleanupFixture = () =>
       // Project settings store tracked folders in the host form, and planning matches them as text.
       const folder = join(repo, "dist", name);
       yield* fs.makeDirectory(folder, { recursive: true });
-      yield* command(folder, ["init", "-b", "main"]);
-      yield* command(folder, ["config", "user.email", "cleanup@example.test"]);
-      yield* command(folder, ["config", "user.name", "Cleanup test"]);
+      copyEmptyRepository(folder);
       yield* fs.writeFileString(`${folder}/tracked.txt`, "original\n");
       // NTFS allocates no blocks to tiny files, so reclaimed bytes need a larger one.
       yield* fs.writeFileString(`${folder}/bundle.js`, "x".repeat(64 * 1024));
@@ -1954,9 +1950,7 @@ it.live.each([
       yield* command(repo, ["push", "origin", "main"]);
       const folder = join(repo, "dist", "api");
       yield* fs.makeDirectory(folder, { recursive: true });
-      yield* command(folder, ["init", "-b", "main"]);
-      yield* command(folder, ["config", "user.email", "cleanup@example.test"]);
-      yield* command(folder, ["config", "user.name", "Cleanup test"]);
+      copyEmptyRepository(folder);
       yield* fs.writeFileString(`${folder}/tracked.txt`, "original\n");
       yield* command(folder, ["add", "."]);
       yield* command(folder, ["commit", "-m", "initial"]);
@@ -2074,9 +2068,7 @@ it.live.each([
       yield* command(trackedRemote, ["init", "--bare", "-b", "main"]);
       const folder = join(repo, "dist", "api");
       yield* fs.makeDirectory(folder, { recursive: true });
-      yield* command(folder, ["init", "-b", "main"]);
-      yield* command(folder, ["config", "user.email", "cleanup@example.test"]);
-      yield* command(folder, ["config", "user.name", "Cleanup test"]);
+      copyEmptyRepository(folder);
       yield* fs.writeFileString(`${folder}/tracked.txt`, "original\n");
       yield* command(folder, ["add", "."]);
       yield* command(folder, ["commit", "-m", "initial"]);
@@ -2199,9 +2191,7 @@ const mergedTaskFolderWithNestedCheckout = (
       yield* command(repo, ["remote", "add", "origin", remote]);
       const folder = join(repo, "nested");
       yield* fs.makeDirectory(folder, { recursive: true });
-      yield* command(folder, ["init", "-b", "main"]);
-      yield* command(folder, ["config", "user.email", "cleanup@example.test"]);
-      yield* command(folder, ["config", "user.name", "Cleanup test"]);
+      copyEmptyRepository(folder);
       yield* fs.writeFileString(`${folder}/tracked.txt`, "original\n");
       if (ignoredNestedCheckout) yield* fs.writeFileString(`${folder}/.gitignore`, "/task-cache\n");
       yield* command(folder, ["add", "."]);
@@ -5313,9 +5303,7 @@ describe("storage cleanup reports and local file policies", () => {
         const oldRepo = yield* fs.realPath(
           yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-old-repo-" }),
         );
-        yield* command(oldRepo, ["init", "-b", "main"]);
-        yield* command(oldRepo, ["config", "user.email", "cleanup@example.test"]);
-        yield* command(oldRepo, ["config", "user.name", "Cleanup test"]);
+        copyEmptyRepository(oldRepo);
         yield* fs.writeFileString(`${oldRepo}/tracked.txt`, "original\n");
         yield* command(oldRepo, ["add", "."]);
         yield* command(oldRepo, ["commit", "-m", "initial"]);
@@ -6795,9 +6783,7 @@ it.live.each(["dangling", "missing"])(
           yield* cleanupFixture();
         const folder = join(repo, "dist", "api");
         yield* fs.makeDirectory(folder, { recursive: true });
-        yield* command(folder, ["init", "-b", "main"]);
-        yield* command(folder, ["config", "user.email", "cleanup@example.test"]);
-        yield* command(folder, ["config", "user.name", "Cleanup test"]);
+        copyEmptyRepository(folder);
         yield* fs.writeFileString(`${folder}/tracked.txt`, "original\n");
         yield* command(folder, ["add", "."]);
         yield* command(folder, ["commit", "-m", "initial"]);
