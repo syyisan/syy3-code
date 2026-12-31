@@ -2190,9 +2190,11 @@ it.layer(
           launcher,
         );
 
+        writeExecutable(NodePath.join(prefix, "bin", "npm"));
+
         const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
           nativePackageToolUpdate,
-          { binaryPath: launcher, env: { PATH: "" } },
+          { binaryPath: launcher, env: { PATH: NodePath.join(prefix, "bin") } },
         ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
 
         expect(capabilities.update).toMatchObject({
@@ -2223,11 +2225,13 @@ it.layer(
         NodeFS.mkdirSync(NodePath.dirname(link), { recursive: true });
         NodeFS.symlinkSync(target, link);
 
+        writeExecutable(NodePath.join(tempDir, "bin", "npm"));
+
         const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
           packageToolUpdate,
           {
             binaryPath: link,
-            env: { PATH: "" },
+            env: { PATH: NodePath.join(tempDir, "bin") },
           },
         ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
 
@@ -3114,11 +3118,13 @@ it.layer(
           "package-tool",
         ]);
 
+        writeExecutable(NodePath.join(tempDir, "yarn-bin", "yarn"));
+
         const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
           packageToolUpdate,
           {
             binaryPath: link,
-            env: { PATH: "" },
+            env: { PATH: NodePath.join(tempDir, "yarn-bin") },
           },
         ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
 
@@ -3143,9 +3149,10 @@ it.layer(
         writeExecutable(shim);
         const link = NodePath.join(voltaHome, "bin", "package-tool");
         NodeFS.symlinkSync(shim, link);
+        writeExecutable(NodePath.join(voltaHome, "bin", "volta"));
         const resolve = resolveProviderMaintenanceCapabilitiesEffect(packageToolUpdate, {
           binaryPath: link,
-          env: { PATH: "" },
+          env: { PATH: NodePath.join(voltaHome, "bin") },
         }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
 
         expect((yield* resolve).update).toBeNull();
@@ -3185,9 +3192,10 @@ it.layer(
         const shim = NodePath.join(voltaHome, "bin", "package-tool.CMD");
         NodeFS.mkdirSync(NodePath.dirname(shim), { recursive: true });
         NodeFS.writeFileSync(shim, script);
+        NodeFS.writeFileSync(NodePath.join(voltaHome, "bin", "volta.EXE"), "");
         const resolve = resolveProviderMaintenanceCapabilitiesEffect(packageToolUpdate, {
           binaryPath: shim,
-          env: { PATH: "" },
+          env: { PATH: NodePath.join(voltaHome, "bin"), PATHEXT: ".COM;.EXE;.BAT;.CMD" },
         }).pipe(
           Effect.provideService(HostProcess.Platform, "win32"),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn),
