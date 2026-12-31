@@ -7,7 +7,6 @@ import {
 import { APP_HOME_DIR_NAME, APP_NAME } from "@t3tools/shared/appIdentity";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Console from "effect/Console";
-import { directoryCandidateNames } from "@t3tools/shared/directoryEntries";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -16,6 +15,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import { Argument, Command, GlobalFlag } from "effect/cli";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -24,6 +24,7 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
 import { AGENT_THREAD_ENV } from "../preview/PortScanner.ts";
+import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
 import { resolveOwnBaseDir } from "../upstreamHome.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
@@ -110,45 +111,58 @@ const aptOffered = Effect.fn("browserSetup.aptOffered")(function* (names: Readon
 const installedBrowser = Effect.fn("browserSetup.installedBrowser")(function* (baseDir: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const root = path.join(baseDir, "tools", "chrome-headless-shell");
-  for (const platform of yield* fs.readDirectoryEntries(root).pipe(
-    Effect.map(directoryCandidateNames),
-    Effect.orElseSucceed(() => []),
-  )) {
-    for (const version of yield* fs.readDirectoryEntries(path.join(root, platform)).pipe(
-      Effect.map(directoryCandidateNames),
-      Effect.orElseSucceed(() => []),
-    )) {
-      const executable = path.join(root, platform, version, "chrome-headless-shell");
-      if (yield* fs.exists(executable).pipe(Effect.orElseSucceed(() => false))) {
-        return Option.some(executable);
-      }
-    }
-  }
-  return Option.none<string>();
+  const release = PreviewBrowser.previewBrowserRelease("linux", yield* HostProcess.Architecture);
+  if (!release) return Option.none<string>();
+  const executable = path.join(
+    baseDir,
+    "tools",
+    "chrome-headless-shell",
+    release.platform,
+    release.version,
+    "chrome-headless-shell",
+  );
+  return (yield* fs.exists(executable).pipe(Effect.orElseSucceed(() => false)))
+    ? Option.some(executable)
+    : Option.none<string>();
 });
 
 /**
  * Chrome starts without fonts, but pages then render no text. Without
  * fontconfig there is no `fc-match` at all, which counts as no font.
  */
-const fontAvailable = Effect.gen(function* () {
+const fontAvailable = Effect.fn("browserSetup.fontAvailable")(function* (sudoUser?: string) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const font = yield* spawner
     .string(
-      ChildProcess.make("fc-match", ["--format=%{file}", "sans-serif"], {
-        stdin: "ignore",
-        stderr: "ignore",
-      }),
+      PreviewBrowserHost.probeCommand("fc-match", ["--format=%{file}", "sans-serif"], sudoUser),
     )
     .pipe(
       Effect.timeout("5 seconds"),
       Effect.orElseSucceed(() => ""),
     );
   return font.trim() !== "";
-}).pipe(Effect.withSpan("browserSetup.fontAvailable"));
+});
 
 const FONT_PACKAGES = ["fontconfig", "fonts-liberation"];
+const SANDBOX_UNVERIFIED = `Could not verify Chrome's sandbox. Try opening a browser tab as the user that runs the ${APP_NAME} server.`;
+
+// A profile on disk (even one loaded in a guest) doesn't prove the host permits Chrome's sandbox.
+const checkSandbox = Effect.fn("browserSetup.checkSandbox")(function* (
+  executable: string,
+  sudoUser: string | undefined,
+) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const args = ["--headless", "--dump-dom", "about:blank"];
+  const child = yield* spawner.spawn(PreviewBrowserHost.probeCommand(executable, args, sudoUser));
+  const output = yield* child.all.pipe(Stream.decodeText(), Stream.mkString);
+  if (output.includes(PreviewBrowserHost.NO_SANDBOX_SIGNATURE)) {
+    return new PreviewBrowserHost.PreviewBrowserSandboxError({}).message;
+  }
+  const status = yield* child.exitStatus;
+  return status._tag === "Exited" && status.code === 0
+    ? `This host is ready for ${APP_NAME}'s browser.`
+    : SANDBOX_UNVERIFIED;
+});
 
 const browserSetupCommand = Command.make("setup", { baseDir: baseDirFlag }).pipe(
   Command.withDescription(
@@ -171,37 +185,21 @@ const browserSetupCommand = Command.make("setup", { baseDir: baseDirFlag }).pipe
         Option.isSome(baseDir) || env.T3CODE_HOME !== undefined ? ["--base-dir", baseDirPath] : [],
       );
       // Root, unless sudo came from another user, is likely the server's own account.
-      const rootWarning =
-        isRoot && (env.SUDO_USER ?? "root") === "root" && !PreviewBrowserHost.sandboxDisabled(env)
-          ? new PreviewBrowserHost.PreviewBrowserRootError().message
-          : undefined;
-
-      const restricted = yield* PreviewBrowserHost.usernsRestricted;
+      const sudoUser = isRoot && env.SUDO_USER !== "root" ? env.SUDO_USER : undefined;
+      const sandboxDisabled = PreviewBrowserHost.sandboxDisabled(env);
       // The kernel can lack a profile that is on disk, as on a host restored from an image,
       // and only root can read the loaded list, so root reloads it on every run.
-      const needsProfile = isRoot ? restricted : yield* PreviewBrowserHost.sandboxBlocked;
-      const reloadHint =
-        restricted && !isRoot
-          ? `\nIf the browser still reports a blocked sandbox, the AppArmor profile at ${PreviewBrowserHost.APPARMOR_PROFILE_PATH} is not loaded. To load it, run:\n\n  ${setupCommand}\n`
-          : "";
+      const needsProfile = yield* isRoot
+        ? PreviewBrowserHost.usernsRestricted
+        : PreviewBrowserHost.sandboxBlocked;
       const browser = yield* installedBrowser(baseDirPath);
       const missing = Option.isSome(browser)
-        ? yield* PreviewBrowserHost.missingLibraries(browser.value)
+        ? yield* PreviewBrowserHost.missingLibraries(browser.value, sudoUser)
         : [];
-      const needsFonts = !(yield* fontAvailable);
+      const needsFonts = !(yield* fontAvailable(sudoUser));
       const hasApt = yield* fs.exists("/usr/bin/apt-get").pipe(Effect.orElseSucceed(() => false));
 
-      if (!needsProfile && missing.length === 0 && !needsFonts) {
-        return yield* Console.log(
-          rootWarning ??
-            (Option.isSome(browser)
-              ? `This host is ready for ${APP_NAME}'s browser.`
-              : `Chrome's sandbox is allowed here. ${APP_NAME}'s browser installs on first use; if it then reports missing libraries, run this again.`) +
-              reloadHint,
-        );
-      }
-
-      if (!isRoot) {
+      if (!isRoot && (needsProfile || missing.length > 0 || needsFonts)) {
         if (needsProfile) {
           yield* Console.log(
             `This host blocks the sandbox ${APP_NAME}'s browser runs in. Setup installs an AppArmor profile at ${PreviewBrowserHost.APPARMOR_PROFILE_PATH} that allows it.`,
@@ -246,9 +244,7 @@ const browserSetupCommand = Command.make("setup", { baseDir: baseDirFlag }).pipe
           PreviewBrowserHost.APPARMOR_PROFILE_PATH,
         ]);
         yield* Console.log(
-          profileOnDisk
-            ? `Reloaded the AppArmor profile at ${PreviewBrowserHost.APPARMOR_PROFILE_PATH} that allows Chrome's sandbox for ${APP_NAME}'s browser.`
-            : `Wrote and loaded the AppArmor profile at ${PreviewBrowserHost.APPARMOR_PROFILE_PATH} that allows Chrome's sandbox for ${APP_NAME}'s browser.`,
+          `${profileOnDisk ? "Reloaded" : "Wrote and loaded"} the AppArmor profile at ${PreviewBrowserHost.APPARMOR_PROFILE_PATH}.`,
         );
       }
 
@@ -292,7 +288,7 @@ const browserSetupCommand = Command.make("setup", { baseDir: baseDirFlag }).pipe
           "--no-install-recommends",
           ...FONT_PACKAGES,
         ]);
-        if (!(yield* fontAvailable)) {
+        if (!(yield* fontAvailable(sudoUser))) {
           return yield* Console.log(
             "Font packages are installed, but Fontconfig still finds no system font. Check its configuration and run setup again.",
           );
@@ -302,7 +298,23 @@ const browserSetupCommand = Command.make("setup", { baseDir: baseDirFlag }).pipe
         );
       }
 
-      yield* Console.log(rootWarning ?? `This host is ready for ${APP_NAME}'s browser.`);
+      if (isRoot && !sudoUser && !sandboxDisabled) {
+        return yield* Console.log(new PreviewBrowserHost.PreviewBrowserRootError().message);
+      }
+      if (Option.isNone(browser)) {
+        return yield* Console.log(
+          `${APP_NAME}'s browser installs on first use. If it then reports missing libraries, run this again.`,
+        );
+      }
+      if (sandboxDisabled) {
+        return yield* Console.log("Chrome's sandbox is disabled in this environment.");
+      }
+      const result = yield* checkSandbox(browser.value, sudoUser).pipe(
+        Effect.scoped,
+        Effect.timeout("15 seconds"),
+        Effect.orElseSucceed(() => SANDBOX_UNVERIFIED),
+      );
+      yield* Console.log(result);
     }),
   ),
 );

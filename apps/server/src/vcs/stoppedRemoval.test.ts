@@ -125,6 +125,33 @@ it.live("moves a folder whose kind the file system does not list", () =>
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.live("keeps a moved Btrfs subvolume whole when a newer folder took its place", () =>
+  Effect.gen(function* () {
+    const { worktree, adminDir, aside, mark, fileSystem } = yield* stopped;
+    write(NodePath.join(aside, "src", "work.ts"), "not committed");
+    const subvolume = NodePath.join(aside, "app", "node_modules");
+    write(NodePath.join(subvolume, "old.js"), "older");
+    write(NodePath.join(worktree, "app", "node_modules", "fresh.js"), "newer");
+    yield* undoStoppedRemoval(worktree, adminDir).pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fileSystem,
+        lstat: (target) =>
+          fileSystem
+            .lstat(target)
+            .pipe(
+              Effect.map((info) => (target === subvolume ? { ...info, dev: info.dev + 1n } : info)),
+            ),
+      }),
+    );
+    assert.equal(read(NodePath.join(worktree, "src", "work.ts")), "not committed");
+    assert.deepEqual(NodeFS.readdirSync(NodePath.join(worktree, "app", "node_modules")), [
+      "fresh.js",
+    ]);
+    assert.equal(read(NodePath.join(subvolume, "old.js")), "older");
+    assert.isFalse(NodeFS.existsSync(mark));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.live("knows its folder on Windows when the mark spells it in another case", () =>
   Effect.gen(function* () {
     const { root, worktree, adminDir, aside, mark } = yield* stopped;
