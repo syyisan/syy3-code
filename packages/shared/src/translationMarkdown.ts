@@ -44,6 +44,8 @@ interface Unit {
   /** What continues a line inside a quote or list item, such as `> `. Null keeps to one line. */
   readonly continuation: string | null;
   readonly tableCell: boolean;
+  /** True inside an ATX heading or table cell, where leading list/quote markers cannot start a block. */
+  readonly inlineOnly: boolean;
 }
 
 const parser = unified()
@@ -212,7 +214,7 @@ function makeUnit(
   start: number,
   end: number,
   pieces: ReadonlyArray<Piece>,
-  options: { readonly oneLine: boolean; readonly tableCell: boolean },
+  options: { readonly oneLine: boolean; readonly tableCell: boolean; readonly inlineOnly: boolean },
 ): Unit | null {
   const joined = joinPlaceholders(pieces);
   if (!joined.some((piece) => typeof piece === "string" && /\p{L}{2}/u.test(piece))) {
@@ -236,6 +238,7 @@ function makeUnit(
     placeholders,
     continuation: options.oneLine ? null : (wrap?.[1] ?? null),
     tableCell: options.tableCell,
+    inlineOnly: options.inlineOnly,
   };
 }
 
@@ -259,9 +262,13 @@ function markdownUnits(source: string, tree: Root): Unit[] {
         marker = ALERT_MARKER.exec(pieces[0])?.[0].length ?? 0;
         pieces[0] = pieces[0].slice(marker);
       }
+      const nodeStart = node.position?.start.offset;
+      const atxHeading =
+        node.type === "heading" && nodeStart !== undefined && source[nodeStart] === "#";
       const unit = makeUnit(source, start + marker, end, pieces, {
         oneLine: node.type !== "paragraph",
         tableCell: node.type === "tableCell",
+        inlineOnly: node.type === "tableCell" || atxHeading,
       });
       if (unit !== null) units.push(unit);
       continue;
@@ -390,18 +397,21 @@ function restoreMarkdown(source: string, unit: Unit, answer: string): string | n
   if (lines === null || lines.every((line) => line.trim() === "")) return null;
   const original = source.slice(unit.start, unit.end);
   const startsOpaque = /^⟦/.test(answer.trim());
-  const safe = lines.map((line, index) =>
-    // The source already opens this way (`**bold**`), or a placeholder put it there.
-    (index === 0 && startsOpaque) || /^(?:\*\*|\*(?=\S)|~~|`)/.test(line)
-      ? line
-      : line.replace(BLOCK_START, (_all, digits, dot, mark) =>
-          digits === undefined ? `\\${mark}` : `${digits}\\${dot}`,
-        ),
-  );
+  const safe = unit.inlineOnly
+    ? lines
+    : lines.map((line, index) =>
+        // The source already opens this way (`**bold**`), or a placeholder put it there.
+        (index === 0 && startsOpaque) || /^(?:\*\*|\*(?=\S)|~~|`)/.test(line)
+          ? line
+          : line.replace(BLOCK_START, (_all, digits, dot, mark) =>
+              digits === undefined ? `\\${mark}` : `${digits}\\${dot}`,
+            ),
+      );
   const restored = safe.join(`\n${unit.continuation ?? ""}`);
   // Read alone, both must be one paragraph that holds the same code, links, images, and tags.
-  const parsedSafe = parse(safe.join("\n"));
-  const parsedOriginal = parse(original.replace(LINE_BREAK, "\n"));
+  const prefix = unit.inlineOnly ? "x " : "";
+  const parsedSafe = parse(`${prefix}${safe.join("\n")}`);
+  const parsedOriginal = parse(`${prefix}${original.replace(LINE_BREAK, "\n")}`);
   if (parsedSafe === null || parsedOriginal === null) return null;
   return structure(parsedSafe) === structure(parsedOriginal) ? restored : null;
 }
@@ -458,6 +468,7 @@ export function planTranslation(
     const unit = makeUnit(source, 0, source.length, splitReferences(source), {
       oneLine: true,
       tableCell: false,
+      inlineOnly: false,
     });
     const expectedRefs = JSON.stringify(textReferences(source).sort());
     return planUnits(

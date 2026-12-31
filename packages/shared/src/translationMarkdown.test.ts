@@ -165,6 +165,23 @@ describe("planTranslation", () => {
     );
   });
 
+  it("translates numbered headings and table cells without misreading them as lists", () => {
+    const heading = planTranslation("## 1. Overview of the change", "markdown", "ja");
+    expect(heading.apply(["1. 変更の概要"])).toEqual({
+      text: "## 1. 変更の概要",
+      complete: true,
+    });
+    const table = planTranslation(
+      "| Step | Result |\n| - | - |\n| 1. Open page | Works |",
+      "markdown",
+      "ja",
+    );
+    expect(table.apply(["手順", "結果", "1. ページを開く", "動く"])).toEqual({
+      text: "| 手順 | 結果 |\n| - | - |\n| 1. ページを開く | 動く |",
+      complete: true,
+    });
+  });
+
   it("treats a title as plain text", () => {
     expect(translate("Fix `run` crash in #12", "plain")).toEqual({
       text: "訳 `訳` 訳 #12",
