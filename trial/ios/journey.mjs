@@ -55,7 +55,7 @@ simctl("install", udid, app);
 agent("open", appId);
 await delay(15_000);
 shot("launch");
-const first = await waitFor(/Add environment|New (chat|thread)|Get started|Continue|Skip/i, 60);
+const first = await waitFor(/Add environment|New (chat|thread)|Connect locally/i, 240);
 console.log("first screen:", labels(first.s).slice(0, 40).join(" | "));
 results.launched = labels(first.s).length > 0;
 
@@ -66,9 +66,15 @@ const created = JSON.parse(
     { cwd: fork, encoding: "utf8" },
   ).replace(/^[^{]*/, ""),
 );
-simctl("openurl", udid, `${scheme}://connections/new?${new URLSearchParams({ pairingUrl: created.pairUrl })}`);
-await delay(3000);
-agent("alert", "accept");
+if (scheme === "t3code") {
+  // リンクからの記入が効かないので、画面のボタンから開く。
+  if (first.n) tap((first.s.nodes ?? []).find((n) => n.label === "Add environment" && n.rect) ?? first.n);
+  await waitFor(/^Address$/, 90);
+} else {
+  simctl("openurl", udid, `${scheme}://connections/new?${new URLSearchParams({ pairingUrl: created.pairUrl })}`);
+  await delay(3000);
+  agent("alert", "accept");
+}
 await delay(4000);
 shot("pairing-form");
 const form = snap();
