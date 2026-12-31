@@ -444,6 +444,29 @@ describe("resolveSidebarRowStatus", () => {
     const source = { latestRunQuiet: true, pendingRuntimeRequest: null };
     expect(hasUnseenCompletion(completed)).toBe(true);
     expect(hasUnseenCompletion({ ...completed, source })).toBe(false);
+    // The result before it stays Done until the user opens the thread.
+    const lastResultAt = DateTime.makeUnsafe("2026-03-09T10:02:00.000Z");
+    const kept = { ...completed, source: { ...source, lastResultAt } };
+    expect(hasUnseenCompletion(kept)).toBe(true);
+    expect(hasUnseenCompletion({ ...kept, lastVisitedAt: "2026-03-09T10:02:00.000Z" })).toBe(false);
+  });
+
+  it("asks for the user after a run ended on blocked tool calls, until they open it", () => {
+    const denied = {
+      ...failed,
+      runtime: { ...failedRuntime, status: "completed" as const, lastError: null },
+      latestRun: { ...makeLatestRun(), status: "completed" as const },
+      source: { latestRunPermissionDenied: true, pendingRuntimeRequest: null },
+    };
+    for (const [lastVisitedAt, status, pill, dot] of [
+      ["2026-03-09T10:01:00.000Z", "action", "Needs you", "attention"],
+      ["2026-03-09T10:06:00.000Z", "ready", undefined, null],
+    ] as const) {
+      const thread = { ...denied, lastVisitedAt };
+      expect(resolveSidebarRowStatus(thread)).toBe(status);
+      expect(resolveThreadStatusPill({ thread })?.label).toBe(pill);
+      expect(resolveSidebarFolderDot([thread])).toBe(dot);
+    }
   });
 });
 
