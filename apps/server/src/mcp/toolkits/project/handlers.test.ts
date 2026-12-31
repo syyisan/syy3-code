@@ -173,6 +173,8 @@ const clientLaunchHarness = (input: {
         ),
       dispatch: (command) =>
         (input.onDispatch?.(command) ?? Effect.void).pipe(Effect.as({} as never)),
+      getThreadEventSequence: () => Effect.succeed(0),
+      streamStoredEventsFrom: () => Stream.empty,
       // A thread exists once a launch started it.
       getThreadShell: (threadId) => {
         if (input.callerThread?.id === threadId) return Effect.succeed(input.callerThread);
