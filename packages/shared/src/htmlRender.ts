@@ -371,6 +371,7 @@ export function htmlRenderHeightFollower() {
       chases = now - resumedAt <= GROWTH_PAUSE_MS ? chases + 1 : 0;
       if (chases > 0 || grows.length >= 8) {
         if (chases < 2) {
+          // @effect-diagnostics-next-line globalTimers:off -- runs in the browser, outside Effect
           pause = setTimeout(
             () => {
               pause = undefined;
