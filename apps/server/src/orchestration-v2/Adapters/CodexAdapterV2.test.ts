@@ -12068,6 +12068,99 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  it.effect.each(["released", "kept by a persistent monitor"] as const)(
+    "ignores a cancelled command's late completion after its native thread closes (turn %s)",
+    (turn) =>
+      Effect.gen(function* () {
+        const inbound = (
+          label: string,
+          method: string,
+          params: object,
+          afterMs?: number,
+        ): CodexReplay.CodexAppServerReplayEntry => ({
+          type: "emit_inbound",
+          label,
+          ...(afterMs === undefined ? {} : { afterMs }),
+          frame: { method, params: { threadId: BG_NATIVE_THREAD, ...params } },
+        });
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "codex-bg-cancelled-thread-closed",
+            entries: [
+              ...backgroundExecTranscript.entries.slice(0, -2),
+              ...(turn === "released"
+                ? []
+                : [
+                    inbound("item/started/persistent-monitor", "item/started", {
+                      turnId: BG_NATIVE_TURN,
+                      item: {
+                        type: "dynamicToolCall",
+                        id: "persistent-monitor",
+                        namespace: "grok",
+                        tool: "monitor",
+                        status: "inProgress",
+                        arguments: { persistent: true, command: "tail -f" },
+                      },
+                    }),
+                  ]),
+              ...backgroundExecTranscript.entries.slice(-2, -1),
+              {
+                type: "expect_outbound",
+                label: "list-background-terminals",
+                frame: {
+                  id: 4,
+                  method: "thread/backgroundTerminals/list",
+                  params: { threadId: BG_NATIVE_THREAD },
+                },
+              },
+              {
+                type: "emit_inbound",
+                label: "list-background-terminals",
+                frame: { id: 4, result: { data: [], nextCursor: null } },
+              },
+              inbound("thread/closed", "thread/closed", {}, 1_000),
+              inbound(
+                "item/completed/command-late",
+                "item/completed",
+                { turnId: BG_NATIVE_TURN, item: backgroundCommandItem("completed") },
+                1_000,
+              ),
+            ],
+          }),
+        );
+        const statuses = () =>
+          harness.events.flatMap((event) =>
+            event.type === "turn_item.updated" && event.turnItem.type === "command_execution"
+              ? [event.turnItem.status]
+              : [],
+          );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-codex-bg-cancelled-thread-closed"),
+            text: BG_PROMPT,
+          }),
+        );
+        yield* harness.until(() => statuses().includes("cancelled"));
+        yield* TestClock.adjust("1 second");
+        yield* TestClock.adjust("1 second");
+        assert.deepEqual(statuses(), ["running", "cancelled"]);
+        assert.lengthOf(harness.continuationRequests, 0);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            layerAdapterServices,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   it.effect("settles a command Codex never completed once its terminal is gone", () =>
     Effect.gen(function* () {
       const settled = yield* Deferred.make<void>();
