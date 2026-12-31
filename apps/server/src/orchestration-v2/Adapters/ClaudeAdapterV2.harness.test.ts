@@ -1220,4 +1220,48 @@ describe("ClaudeAdapterV2 with the fake query runner", () => {
       assert.isFalse(yield* h.hasPendingBackgroundWork);
     }).pipe(Effect.provide(layerAdapterTest)),
   );
+
+  it.effect("asks for an MCP App's tool call between turns with a session-owned card", () =>
+    Effect.gen(function* () {
+      const calling = yield* Deferred.make<void>();
+      const finishCall = yield* Deferred.make<void>();
+      const { h } = yield* runMcpAppTurn({
+        callMcpTool: () =>
+          Deferred.succeed(calling, undefined).pipe(
+            Effect.andThen(Deferred.await(finishCall)),
+            Effect.as({ content: [{ type: "text", text: "refreshed" }] }),
+          ),
+      });
+      const call = yield* h.runtime
+        .mcpApps!.callTool({
+          providerThread: h.providerThread,
+          server: "probe.server",
+          tool: "refresh_weather",
+          arguments: {},
+        })
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(calling);
+      const asked = yield* h.claude
+        .requestElicitation({
+          serverName: "probe.server",
+          message: "Refresh now?",
+          mode: "form",
+          requestedSchema: { type: "object", properties: {} },
+        })
+        .pipe(Effect.forkScoped);
+      const request = yield* h.harness.awaitRequest((r) => r.kind === "mcp-elicitation");
+      assert.isNull(request.providerTurnId);
+      const card = yield* h.harness.awaitEventOf(
+        "turn_item.updated",
+        (e) => e.turnItem.type === "approval_request",
+      );
+      assert.deepInclude(card.turnItem, { runId: null, prompt: "Refresh now?" });
+      assert.isTrue(yield* h.runtime.hasPendingBackgroundWork!);
+      yield* h.runtime.respondToRuntimeRequest({ requestId: request.id, decision: "accept" });
+      assert.deepEqual(yield* Fiber.join(asked), { action: "accept", content: {} });
+      yield* Deferred.succeed(finishCall, undefined);
+      yield* Fiber.join(call);
+      assert.isFalse(yield* h.runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
 });
