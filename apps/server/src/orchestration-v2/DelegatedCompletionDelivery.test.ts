@@ -238,7 +238,13 @@ const seedParentWithTerminalTask = (input: {
   readonly runId: RunId;
   readonly rootNodeId: NodeId;
   readonly taskId: NodeId;
-  readonly deliveryState: "pending" | "delivered" | "claimed" | "acknowledged" | "disposed";
+  readonly deliveryState:
+    | "unset"
+    | "pending"
+    | "delivered"
+    | "claimed"
+    | "acknowledged"
+    | "disposed";
   readonly completionWake?: "always" | "settled_only";
   readonly deliveryTaskIds?: ReadonlyArray<NodeId>;
   readonly parentRunStatus?: "running" | "completed" | "rolled_back";
@@ -376,10 +382,14 @@ const seedParentWithTerminalTask = (input: {
             title: null,
             model: null,
             completionWake: input.completionWake ?? "settled_only",
-            completionDelivery: {
-              state: task.deliveryState,
-              observedByRunId: task.deliveryState === "acknowledged" ? input.runId : null,
-            },
+            ...(task.deliveryState === "unset"
+              ? {}
+              : {
+                  completionDelivery: {
+                    state: task.deliveryState,
+                    observedByRunId: task.deliveryState === "acknowledged" ? input.runId : null,
+                  },
+                }),
             status: "completed" as const,
             result: "child finished",
             startedAt: input.now,
@@ -2861,6 +2871,100 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         assert.deepEqual(yield* finish(second), [second.childThreadId]);
         assert.deepEqual(yield* roster, []);
       }),
+    );
+
+    it.effect.each(["unset", "pending"] as const)(
+      "upgrading a finished wait task (%s) wakes its ended parent once",
+      (deliveryState) =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+          const name = `late-upgrade-${deliveryState}`;
+          const threadId = ThreadId.make(`thread:${name}`);
+          const runId = RunId.make(`run:${name}`);
+          const taskId = NodeId.make(`task:${name}`);
+          yield* seedParentWithTerminalTask({
+            threadId,
+            projectId: ProjectId.make(`project:${name}`),
+            runId,
+            rootNodeId: NodeId.make(`root:${name}`),
+            taskId,
+            deliveryState,
+            parentRunStatus: "completed",
+            now: yield* DateTime.now,
+          });
+          yield* orchestrator.dispatch({
+            type: "delegated_task.wake-policy",
+            commandId: CommandId.make(`command:${name}:upgrade`),
+            parentThreadId: threadId,
+            taskId,
+            completionWake: "always",
+          });
+          const after = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(after.subagents[0]?.completionWake, "always");
+          assert.equal(after.subagents[0]?.completionDelivery?.state, "claimed");
+          assert.deepEqual(after.runs[0]?.delegatedCompletion?.delivery?.taskIds, [taskId]);
+          const wake = (yield* requests.take).request;
+          assert.equal(wake.threadId, threadId);
+          assert.equal(wake.delegatedCompletion?.parentRunId, runId);
+          yield* orchestrator.dispatch({
+            type: "delegated_task.completion-delivery.dispose",
+            commandId: CommandId.make(`command:${name}:dispose`),
+            parentThreadId: threadId,
+            taskId,
+          });
+        }),
+    );
+
+    it.effect.each([
+      { deliveryState: "claimed", parentRunStatus: "completed" },
+      { deliveryState: "pending", parentRunStatus: "rolled_back" },
+    ] as const)(
+      "upgrading a $deliveryState task of a $parentRunStatus parent plans no new wake",
+      ({ deliveryState, parentRunStatus }) =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+          const name = `no-upgrade-${parentRunStatus}`;
+          const threadId = ThreadId.make(`thread:${name}`);
+          const taskId = NodeId.make(`task:${name}`);
+          yield* seedParentWithTerminalTask({
+            threadId,
+            projectId: ProjectId.make(`project:${name}`),
+            runId: RunId.make(`run:${name}`),
+            rootNodeId: NodeId.make(`root:${name}`),
+            taskId,
+            deliveryState,
+            ...(deliveryState === "claimed" ? { deliveryTaskIds: [taskId] } : {}),
+            parentRunStatus,
+            now: yield* DateTime.now,
+          });
+          const before = yield* orchestrator.getThreadProjection(threadId);
+          const upgrade = yield* orchestrator.dispatch({
+            type: "delegated_task.wake-policy",
+            commandId: CommandId.make(`command:${name}:upgrade`),
+            parentThreadId: threadId,
+            taskId,
+            completionWake: "always",
+          });
+          assert.deepEqual(
+            upgrade.storedEvents.map(({ event }) => event.type),
+            ["subagent.updated"],
+          );
+          const after = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(after.subagents[0]?.completionDelivery?.state, deliveryState);
+          assert.deepEqual(after.runs[0]?.delegatedCompletion, before.runs[0]?.delegatedCompletion);
+          // The wake reserved before the upgrade is offered again, not a second one.
+          if (deliveryState === "claimed") {
+            assert.equal((yield* requests.take).request.threadId, threadId);
+          }
+          yield* orchestrator.dispatch({
+            type: "delegated_task.completion-delivery.dispose",
+            commandId: CommandId.make(`command:${name}:dispose`),
+            parentThreadId: threadId,
+            taskId,
+          });
+        }),
     );
 
     it.effect("a late unobserved read wakes a pending result without restarting", () =>
