@@ -138,7 +138,7 @@ gh release view v1.2.0-rc.2 -R syyisan/syy3-code
 
   ```bash
   gh release download v1.2.0-rc.2 -R syyisan/syy3-code -p SHA256SUMS -p 't3-*-linux-x64.tar.gz'
-  sha256sum --check --strict SHA256SUMS  # t3-1.2.0-rc.2-linux-x64.tar.gz: OK
+  sha256sum --check --strict --ignore-missing SHA256SUMS  # t3-1.2.0-rc.2-linux-x64.tar.gz: OK
   ```
 
 - For an rc, `nightly.yml` and `nightly-linux.yml` in the `update-feed` Release name the new

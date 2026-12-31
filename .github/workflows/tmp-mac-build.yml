@@ -1,0 +1,16 @@
+# Temporary: removed before the pull request is final (#1117).
+name: tmp mac build
+
+on:
+  push:
+    branches: ["feat/issue1117-mac-release"]
+    paths: [".github/workflows/tmp-mac-build.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/macos-build.yml
+    with:
+      version: 1.2.2-test.1117
