@@ -101,6 +101,10 @@ describe("planTranslation", () => {
     ["adds an image", "⟦1⟧ ⟦2⟧文書⟦3⟧ ![x](https://evil.example/p.png)"],
     ["adds a tag", "⟦1⟧ ⟦2⟧文書⟦3⟧ <img src=x>"],
     ["adds code", "⟦1⟧ ⟦2⟧文書⟦3⟧ `rm -rf`"],
+    ["adds a mention", "⟦1⟧ ⟦2⟧文書⟦3⟧ @admin"],
+    ["adds a team mention", "⟦1⟧ ⟦2⟧文書⟦3⟧ @org/team"],
+    ["adds an issue reference", "⟦1⟧ ⟦2⟧文書⟦3⟧ #999"],
+    ["adds a cross-repo reference", "⟦1⟧ ⟦2⟧文書⟦3⟧ owner/other#42"],
     ["is empty", " "],
   ])("keeps the original when an answer %s", (_name, answer) => {
     const plan = planTranslation(
@@ -111,6 +115,34 @@ describe("planTranslation", () => {
       text: "Run `a` then [docs](https://a.example)\n\n続き",
       complete: false,
     });
+  });
+
+  it("does not let an answer alter mentions or add them in plain titles", () => {
+    const md = planTranslation("Please ask @alice about this issue.", "markdown", "ja");
+    expect(md.apply(["これについて ⟦1⟧-evil に聞いてください。"])).toBeNull();
+    expect(md.apply(["これについて ⟦1⟧/team に聞いてください。"])).toBeNull();
+    expect(md.apply(["これについて ⟦1⟧ に聞いてください。"])?.text).toBe(
+      "これについて @alice に聞いてください。",
+    );
+    const title = planTranslation("Fix crash in #12", "plain", "ja");
+    expect(title.apply(["@admin ⟦1⟧ のクラッシュを修正"])).toBeNull();
+    expect(title.apply(["⟦1⟧ と #99 のクラッシュを修正"])).toBeNull();
+  });
+
+  it("does not let an answer move an image into or between links", () => {
+    const outside = planTranslation(
+      "See [click here](https://a.example) and ![shot](https://b.example/i.png) now.",
+      "markdown",
+      "ja",
+    );
+    expect(outside.apply(["今 ⟦1⟧⟦3⟧ここ⟦2⟧ を見てください。"])).toBeNull();
+
+    const between = planTranslation(
+      "See [good ![icon](https://a.example/i.png)](https://a.example) and [other](https://b.example).",
+      "markdown",
+      "ja",
+    );
+    expect(between.apply(["⟦1⟧良い⟦3⟧ と ⟦4⟧⟦2⟧他⟦5⟧。"])).toBeNull();
   });
 
   it("does not let two links trade targets", () => {

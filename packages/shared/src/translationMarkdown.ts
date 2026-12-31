@@ -55,15 +55,21 @@ const parser = unified()
 
 const parse = (markdown: string): Root => parser.runSync(parser.parse(markdown), markdown) as Root;
 
+const MENTION_AND_REF_PATTERNS = [
+  String.raw`(?<![\w@./-])@[A-Za-z0-9][\w-]*(?:/[\w.-]*\w)?`,
+  String.raw`(?<![\w/.-])[\w.-]{1,100}/[\w.-]{1,100}[#!]\d+\b`,
+  String.raw`(?<![\w#!&])[#!&]\d+\b`,
+] as const;
+
+const MENTION_OR_REFERENCE = new RegExp(MENTION_AND_REF_PATTERNS.join("|"), "gu");
+
 // In running text: references, mentions, commits, issue keys, emoji codes, math, and identifiers.
 const REFERENCE = new RegExp(
   [
     String.raw`[⟦⟧]`,
     String.raw`\$\$[^$]+\$\$`,
     String.raw`\$[^\s$](?:[^$\n]{0,200}[^\s$])?\$(?![\d$])`,
-    String.raw`(?<![\w@./-])@[A-Za-z0-9][\w-]*(?:/[\w.-]*\w)?`,
-    String.raw`(?<![\w/.-])[\w.-]{1,100}/[\w.-]{1,100}[#!]\d+\b`,
-    String.raw`(?<![\w#!&])[#!&]\d+\b`,
+    ...MENTION_AND_REF_PATTERNS,
     String.raw`\b[A-Z][A-Z0-9]{1,20}-\d+\b`,
     String.raw`\b(?=[a-f]*\d)[0-9a-f]{7,40}\b`,
     String.raw`(?<![\w:]):[a-z0-9_+-]{1,50}:(?!\w)`,
@@ -254,6 +260,48 @@ function markdownUnits(source: string, tree: Root): Unit[] {
   return units.sort((left, right) => left.start - right.start);
 }
 
+const textReferences = (value: string): string[] => {
+  const found: string[] = [];
+  for (const match of value.matchAll(MENTION_OR_REFERENCE)) found.push(match[0]);
+  return found;
+};
+
+function inlineHeld(children: ReadonlyArray<Nodes>): string[] {
+  const held: string[] = [];
+  const pending: Nodes[] = [...children];
+  for (let child = pending.pop(); child !== undefined; child = pending.pop()) {
+    if (child.type === "text") {
+      for (const ref of textReferences(child.value)) held.push(JSON.stringify(["ref", ref]));
+      continue;
+    }
+    if (child.type === "emphasis" || child.type === "strong" || child.type === "delete") {
+      pending.push(...(child.children as Nodes[]));
+      continue;
+    }
+    if (child.type === "link" || child.type === "linkReference") {
+      held.push(
+        JSON.stringify([
+          child.type,
+          "url" in child ? child.url : null,
+          null,
+          "identifier" in child ? child.identifier : null,
+          inlineHeld(child.children as Nodes[]),
+        ]),
+      );
+      continue;
+    }
+    held.push(
+      JSON.stringify([
+        child.type,
+        "url" in child ? child.url : null,
+        "value" in child ? child.value : null,
+        "identifier" in child ? child.identifier : null,
+      ]),
+    );
+  }
+  return held.sort();
+}
+
 /** What must survive, in order: blocks as they nest, and per block what its placeholders held. */
 function structure(root: Nodes): string {
   const parts: string[] = [];
@@ -264,22 +312,7 @@ function structure(root: Nodes): string {
       continue;
     }
     if (node.type === "paragraph" || node.type === "heading" || node.type === "tableCell") {
-      const held: string[] = [];
-      const inline: Nodes[] = [...node.children];
-      for (let child = inline.pop(); child !== undefined; child = inline.pop()) {
-        if ("children" in child) inline.push(...(child.children as Nodes[]));
-        if (child.type === "text" || child.type === "emphasis" || child.type === "strong") continue;
-        if (child.type === "delete") continue;
-        held.push(
-          JSON.stringify([
-            child.type,
-            "url" in child ? child.url : null,
-            "value" in child ? child.value : null,
-            "identifier" in child ? child.identifier : null,
-          ]),
-        );
-      }
-      parts.push(node.type, ...held.sort());
+      parts.push(node.type, ...inlineHeld(node.children));
       continue;
     }
     parts.push(
@@ -412,10 +445,16 @@ export function planTranslation(
       oneLine: true,
       tableCell: false,
     });
+    const expectedRefs = JSON.stringify(textReferences(source).sort());
     return planUnits(
       source,
       unit === null ? [] : [unit],
-      (target, answer) => fillPlaceholders(target, answer)?.join(" ").trim() || null,
+      (target, answer) => {
+        const restored = fillPlaceholders(target, answer)?.join(" ").trim() || null;
+        return restored !== null && JSON.stringify(textReferences(restored).sort()) === expectedRefs
+          ? restored
+          : null;
+      },
       () => true,
       targetLanguage,
     );
