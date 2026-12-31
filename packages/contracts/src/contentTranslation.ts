@@ -4,7 +4,7 @@ import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ProviderDriverKind } from "./providerInstance.ts";
 
 /** Hosts cap a body near 65,000 characters; this leaves room without accepting a whole file. */
-export const CONTENT_TRANSLATION_MAX_LENGTH = 100_000;
+const CONTENT_TRANSLATION_MAX_LENGTH = 100_000;
 
 /** A BCP 47 tag. It reaches a prompt, so nothing but a tag may pass. */
 export const TranslationLanguage = Schema.String.check(
