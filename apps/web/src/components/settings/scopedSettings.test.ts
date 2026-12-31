@@ -410,6 +410,38 @@ describe("scoped settings writes", () => {
     ]);
   });
 
+  it("reports a tool approval revoke only when the server kept the approval", async () => {
+    const approval = {
+      projectId,
+      instanceId: ProviderInstanceId.make("codex"),
+      server: "t3-code" as const,
+      tool: "read_file",
+    };
+    const previous = { ...DEFAULT_SERVER_SETTINGS, codexMcpToolApprovals: [approval] };
+    const revoke = async (saved: ServerSettings) => {
+      const { failedEnvironments } = await persistScopedSettingsPatch(
+        {
+          clientPatch: {},
+          hasClientWrite: false,
+          serverWrites: [
+            {
+              environmentId: server.environmentId,
+              label: server.label,
+              previous,
+              patch: { revokeCodexMcpToolApprovals: [approval] },
+            },
+          ],
+          unavailableReason: null,
+        },
+        async () => ({ _tag: "Success" as const, value: saved }),
+        vi.fn(),
+      );
+      return failedEnvironments;
+    };
+    expect(await revoke({ ...previous, codexMcpToolApprovals: [] })).toEqual([]);
+    expect(await revoke(previous)).toHaveLength(1);
+  });
+
   it("accepts a field reset saved by an environment that cannot record what inherits", async () => {
     const style = { ...DEFAULT_SERVER_SETTINGS.sourceControlWritingStyle, mode: "custom" as const };
     const saves = (sourceControlWritingStyle: typeof style) => ({
