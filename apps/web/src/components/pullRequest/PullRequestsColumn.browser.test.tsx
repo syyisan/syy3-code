@@ -561,6 +561,69 @@ describe("PullRequestChecksPopover", () => {
   });
 });
 
+it("names the repositories it could not read, and why, above the rows it could", async () => {
+  const previousData = prPageState.hostList.data;
+  using _restore = {
+    [Symbol.dispose]: () => {
+      prPageState.hostList.data = previousData;
+    },
+  };
+  const message = "acme/docs could not be read. No GitHub credential for work on github.com.";
+  const list = (errors: PullRequestListResult["errors"]) =>
+    mergePullRequestLists([
+      [
+        EnvironmentId.make("env-1"),
+        {
+          entries: [
+            {
+              projectId: ProjectId.make("project-1"),
+              projectTitle: "web",
+              repository: "acme/web",
+              provider: SourceControlProviderKind.make("github"),
+              host: "github.com",
+              number: 5,
+              title: "Readable change",
+              url: "https://github.com/acme/web/pull/5",
+              state: "open",
+              isDraft: false,
+              mergeability: "unknown",
+              author: null,
+              baseBranch: "main",
+              headBranch: "change",
+              additions: 1,
+              deletions: 0,
+              createdAt: "2026-07-20T00:00:00.000Z",
+              updatedAt: "2026-07-20T00:00:00.000Z",
+              labels: [],
+              viewerReviewRequested: false,
+            },
+          ],
+          providers: [],
+          viewers: {},
+          errors,
+          truncated: false,
+          nextCursors: {},
+        },
+      ],
+    ])!;
+  prPageState.hostList.data = list([
+    { projectId: ProjectId.make("project-2"), projectTitle: "docs", message },
+  ]);
+  await using screen = await render(<PullRequestsPage />);
+
+  await expect.element(screen.getByText("Readable change")).toBeVisible();
+  await expect.element(screen.getByText("Some pull requests could not be loaded")).toBeVisible();
+  // The baseline and the list both report it; it is named once.
+  await expect.element(screen.getByText(message)).toBeVisible();
+
+  prPageState.hostList.data = list([]);
+  await screen.rerender(<PullRequestsPage key="reloaded" />);
+  await expect.element(screen.getByText("Readable change")).toBeVisible();
+  await expect
+    .element(screen.getByText("Some pull requests could not be loaded"))
+    .not.toBeInTheDocument();
+});
+
 describe("PullRequestsPage shortcuts", () => {
   it("ignores right panel shortcuts while a menu is open", async () => {
     useRightPanelStore.setState({ byThreadKey: {}, userActionRevisionByThreadKey: {} });

@@ -40,6 +40,7 @@ import {
   pullRequestEntryKey,
   pullRequestListAnsweredEmpty,
   pullRequestProjectKey,
+  mergePullRequestListErrors,
   unavailablePullRequestProjects,
   rankPullRequestMatches,
   pullRequestStatsRefreshBatches,
@@ -94,6 +95,7 @@ import {
 } from "./usePullRequestListView";
 import { pullRequestGroups, pullRequestListEntryId } from "./pullRequestListGroups.logic";
 import { PullRequestListEmptyState } from "./PullRequestListEmptyState";
+import { PullRequestListErrors } from "./PullRequestListErrors";
 import { PullRequestListGhost } from "./PullRequestGhosts";
 import { type PullRequestRowTarget } from "./PullRequestRow";
 import { PullRequestsUnavailableState } from "./PullRequestsUnavailableState";
@@ -1355,6 +1357,13 @@ export function PullRequestsPage() {
     (!querySettled || (showingCarried && listQuery.isPending));
   const listBody = (
     <>
+      {shownCount > 0 ? (
+        <PullRequestListErrors
+          errors={mergePullRequestListErrors(listErrors, answered?.errors ?? [])}
+          refreshing={refreshing}
+          onRetry={() => void refreshFromHost()}
+        />
+      ) : null}
       {!capabilityKnown ? (
         <PullRequestListGhost rows={7} caption={gt("Loading pull requests…")} />
       ) : !pullRequestsSupported ? (
