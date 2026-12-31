@@ -129,7 +129,25 @@ export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
 
+export interface ContentTranslationGenerationInput {
+  cwd: string;
+  /** BCP 47. */
+  targetLanguage: string;
+  /** Passages of one document in order, with `⟦n⟧` where something must stay. */
+  passages: ReadonlyArray<string>;
+  modelSelection: ModelSelection;
+}
+
+export interface ContentTranslationGenerationResult {
+  /** One per passage; null where the model gave no answer. */
+  passages: ReadonlyArray<string | null>;
+}
+
 export interface ProviderTextGeneration {
+  readonly generateContentTranslation: (
+    input: ContentTranslationGenerationInput,
+  ) => Effect.Effect<ContentTranslationGenerationResult, TextGenerationError>;
+
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;

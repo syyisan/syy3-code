@@ -824,6 +824,14 @@
       "types": "./src/paletteSearchCopy.ts",
       "import": "./src/paletteSearchCopy.ts"
     },
+    "./proseLanguage": {
+      "types": "./src/proseLanguage.ts",
+      "import": "./src/proseLanguage.ts"
+    },
+    "./translationMarkdown": {
+      "types": "./src/translationMarkdown.ts",
+      "import": "./src/translationMarkdown.ts"
+    },
     "./markdownTaskEdits": {
       "types": "./src/markdownTaskEdits.ts",
       "import": "./src/markdownTaskEdits.ts"

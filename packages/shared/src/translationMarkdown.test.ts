@@ -1,0 +1,152 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import { planTranslation } from "./translationMarkdown.ts";
+
+/** A stand-in translator: every run of letters outside placeholders becomes the word 訳. */
+const fake = (unit: string) =>
+  unit
+    .split(/(⟦\d+⟧)/)
+    .map((part) => (/^⟦/.test(part) ? part : part.replace(/\p{L}+(?:[ '’]\p{L}+)*/gu, "訳")))
+    .join("");
+
+const translate = (source: string, format: "plain" | "markdown" = "markdown") => {
+  const plan = planTranslation(source, format);
+  return plan.apply(plan.units.map(fake));
+};
+
+describe("planTranslation", () => {
+  it.each([
+    ["inline code", "Run `npm test` first.", "訳 `npm test` 訳."],
+    [
+      "a link keeps its target",
+      "See [the docs](https://a.example/x) now",
+      "訳 [訳](https://a.example/x) 訳",
+    ],
+    [
+      "a reference link",
+      "See [the docs][d] now\n\n[d]: https://a.example",
+      "訳 [訳][d] 訳\n\n[d]: https://a.example",
+    ],
+    [
+      "an image",
+      "Before ![shot](https://a.example/i.png) after",
+      "訳 ![shot](https://a.example/i.png) 訳",
+    ],
+    ["a bare URL", "Open https://a.example/x now", "訳 https://a.example/x 訳"],
+    [
+      "references and mentions",
+      "Fixes #123 and acme/app#4 by @octo-cat",
+      "訳 #123 訳 acme/app#4 訳 @octo-cat",
+    ],
+    [
+      "commits, issue keys, flags",
+      "Since 1a2b3c4d ABC-12 needs --force",
+      "訳 1a2b3c4d ABC-12 訳 --force",
+    ],
+    [
+      "file names and identifiers",
+      "Rename src/a/b.ts and user_id in getName()",
+      "訳 src/a/b.ts 訳 user_id 訳 getName()",
+    ],
+    ["words joined by a slash", "Use and/or here", "訳/訳"],
+    ["a checklist", "- [ ] Write tests\n- [x] Ship it", "- [ ] 訳\n- [x] 訳"],
+    [
+      "a table",
+      "| Name | Use |\n| :--- | ---: |\n| `a|b` c | Some words |".replace("a|b", "ab"),
+      "| 訳 | 訳 |\n| :--- | ---: |\n| `ab` c | 訳 |",
+    ],
+    ["a quote over two lines", "> First line\n> second line", "> 訳\n> 訳"],
+    ["a list item over two lines", "1. First line\n   second line\n2. Next", "1. 訳\n   訳\n2. 訳"],
+    ["an alert", "> [!NOTE]\n> Mind this", "> [!NOTE]\n> 訳"],
+    ["emphasis", "This is **very important** here", "訳 **訳** 訳"],
+    [
+      "raw HTML around text",
+      "<details>\n<summary>More</summary>\n\nHidden words\n\n</details>",
+      "<details>\n<summary>More</summary>\n\n訳\n\n</details>",
+    ],
+    ["inline tags", "Press <kbd>Ctrl</kbd> now", "訳 <kbd>訳</kbd> 訳"],
+    [
+      "a suggestion block",
+      "Try this:\n\n```suggestion\nconst a = 1;\n```\n",
+      "訳:\n\n```suggestion\nconst a = 1;\n```\n",
+    ],
+    ["CRLF", "First words\r\n\r\nSecond words", "訳\r\n\r\n訳"],
+  ])("keeps %s", (_name, source, expected) => {
+    expect(translate(source)).toEqual({ text: expected, complete: true });
+  });
+
+  it("offers nothing to translate in code, links, and references alone", () => {
+    expect(
+      planTranslation("```\nsome code\n```\n\nhttps://a.example #12", "markdown").units,
+    ).toEqual([]);
+  });
+
+  it("keeps a URL apart from letters that would join it", () => {
+    const plan = planTranslation("Open https://a.example/x now", "markdown");
+    expect(plan.apply(["今⟦1⟧を開く"])?.text).toBe("今 https://a.example/x を開く");
+  });
+
+  it("follows the answer's word order", () => {
+    const plan = planTranslation("Run `a` before [the docs](https://a.example)", "markdown");
+    expect(plan.apply(["⟦2⟧文書⟦3⟧の前に⟦1⟧"])?.text).toBe("[文書](https://a.example)の前に`a`");
+  });
+
+  it.each([
+    ["drops a placeholder", "実行"],
+    ["repeats a placeholder", "⟦1⟧ ⟦1⟧ ⟦2⟧文書⟦3⟧"],
+    ["invents a placeholder", "⟦1⟧ ⟦2⟧文書⟦3⟧ ⟦4⟧"],
+    ["closes a link before it opens", "⟦1⟧ ⟦3⟧文書⟦2⟧"],
+    ["adds a link", "⟦1⟧ ⟦2⟧文書⟦3⟧ [ここ](https://evil.example)"],
+    ["adds a bare URL", "⟦1⟧ ⟦2⟧文書⟦3⟧ https://evil.example"],
+    ["adds an image", "⟦1⟧ ⟦2⟧文書⟦3⟧ ![x](https://evil.example/p.png)"],
+    ["adds a tag", "⟦1⟧ ⟦2⟧文書⟦3⟧ <img src=x>"],
+    ["adds code", "⟦1⟧ ⟦2⟧文書⟦3⟧ `rm -rf`"],
+    ["is empty", " "],
+  ])("keeps the original when an answer %s", (_name, answer) => {
+    const plan = planTranslation(
+      "Run `a` then [docs](https://a.example)\n\nMore words",
+      "markdown",
+    );
+    expect(plan.apply([answer, "続き"])).toEqual({
+      text: "Run `a` then [docs](https://a.example)\n\n続き",
+      complete: false,
+    });
+  });
+
+  it("does not let two links trade targets", () => {
+    const plan = planTranslation(
+      "[one](https://a.example) or [two](https://b.example)",
+      "markdown",
+    );
+    expect(plan.apply(["⟦1⟧一⟦4⟧か⟦3⟧二⟦2⟧"])).toBeNull();
+  });
+
+  it("keeps prose that would start another block as prose", () => {
+    const plan = planTranslation("Some words\nmore words", "markdown");
+    expect(plan.apply(["# 見出し\n1. 番号\n- 項目"])?.text).toBe("\\# 見出し\n1\\. 番号\n\\- 項目");
+  });
+
+  it("keeps a table cell in its cell", () => {
+    const plan = planTranslation("| A word | B word |\n| - | - |\n| c word | d word |", "markdown");
+    expect(plan.apply(["甲|乙\n丙", null, "[c](https://evil.example)", null])?.text).toBe(
+      "| 甲\\|乙 丙 | B word |\n| - | - |\n| c word | d word |",
+    );
+  });
+
+  it("treats a title as plain text", () => {
+    expect(translate("Fix `run` crash in #12", "plain")).toEqual({
+      text: "訳 `訳` 訳 #12",
+      complete: true,
+    });
+  });
+
+  it("returns null when nothing usable came back", () => {
+    expect(planTranslation("Some words", "markdown").apply([null])).toBeNull();
+  });
+
+  it("survives deep nesting and long runs", () => {
+    expect(translate(`${"> ".repeat(500)}deep words`)?.complete).toBe(true);
+    expect(planTranslation("a/".repeat(20_000), "markdown").units.length).toBeLessThan(2);
+    expect(planTranslation("$a".repeat(20_000), "markdown").units.length).toBeLessThan(2);
+  });
+});

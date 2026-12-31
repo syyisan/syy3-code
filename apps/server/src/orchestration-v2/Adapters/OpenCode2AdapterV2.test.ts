@@ -1421,8 +1421,8 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
               : stop === "stream"
                 ? readShell("done\n", 34)
                 : stop === "unicode"
-                  ? ["😀" + "a".repeat(65532), ...Array(3).fill("a".repeat(65536)), "aaa"]
-                      .map((output, page) => [
+                  ? ["😀" + "a".repeat(65532), ...Array(3).fill("a".repeat(65536)), "aaa"].flatMap(
+                      (output, page) => [
                         out("shell.output", { cursor: String(9 + page * 65536) }),
                         reply("shell.output", {
                           location: { directory: WORK },
@@ -1433,8 +1433,8 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
                             truncated: false,
                           },
                         }),
-                      ])
-                      .flat()
+                      ],
+                    )
                   : [
                       out("shell.output", "<any>"),
                       reply("shell.output", {

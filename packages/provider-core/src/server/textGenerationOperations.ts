@@ -10,6 +10,7 @@ import type { ProviderTextGeneration } from "./textGeneration.ts";
 import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
+  buildContentTranslationPrompt,
   buildPrContentPrompt,
   buildReviewGuidePrompt,
   buildThreadTitlePrompt,
@@ -44,6 +45,7 @@ export interface Request<S extends Schema.Top> {
 }
 
 const INVESTIGATION_TIMEOUT_MS = 15 * 60_000;
+export const CONTENT_TRANSLATION_TIMEOUT = "120 seconds";
 
 export const investigationUnsupported = (operation: Operation, provider: string) =>
   new TextGenerationError({
@@ -112,6 +114,16 @@ export const generatedThreadTitle = (raw: string) => {
       )
     : Effect.succeed(title);
 };
+
+/** Lines the answers up with the passages by number; a number given twice cannot be trusted. */
+export const translatedPassages = (
+  passages: ReadonlyArray<string>,
+  answers: ReadonlyArray<{ readonly id: number; readonly text: string }>,
+): ReadonlyArray<string | null> =>
+  passages.map((_, index) => {
+    const matches = answers.filter((answer) => answer.id === index + 1);
+    return matches.length === 1 ? matches[0]!.text : null;
+  });
 
 export function fromRunner(
   name: string,
@@ -233,7 +245,20 @@ export function fromRunner(
     });
   });
 
+  const generateContentTranslation: ProviderTextGeneration["generateContentTranslation"] =
+    Effect.fn(`${name}.generateContentTranslation`)(function* (input) {
+      const generated = yield* run({
+        operation: "generateContentTranslation",
+        cwd: input.cwd,
+        modelSelection: input.modelSelection,
+        responseTimeout: CONTENT_TRANSLATION_TIMEOUT,
+        ...buildContentTranslationPrompt(input),
+      });
+      return { passages: translatedPassages(input.passages, generated.translations) };
+    });
+
   return {
+    generateContentTranslation,
     generateCommitMessage,
     generatePrContent,
     generateBranchName,
