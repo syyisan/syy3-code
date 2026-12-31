@@ -242,7 +242,7 @@ describe("DevicePanel device headings", () => {
       ...emulator,
       id: "usb",
       name: "USB Phone",
-      booted: true,
+      booted: false,
       physical: true,
     } as const;
     currentState = { ...deviceState, devices: withEmulator ? [emulator, usbPhone] : [usbPhone] };

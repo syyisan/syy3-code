@@ -467,6 +467,7 @@ const TEST_FAVICON = "data:image/png;base64,cG5n";
 const makeSourcePng = (width = 1, height = 1): Buffer => {
   const buffer = Buffer.alloc(24);
   Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(buffer);
+  buffer.write("IHDR", 12, "ascii");
   buffer.writeUInt32BE(width, 16);
   buffer.writeUInt32BE(height, 20);
   return buffer;

@@ -11,6 +11,7 @@ import { createPortal } from "react-dom";
 
 import { ComposerHandleContext } from "../composerHandleContext";
 import { OwnerWindowContext } from "../lib/ownerWindow";
+import { isBrowserSurfaceFocused } from "../lib/previewFocus";
 import { moveWorkspaceFocus, startWorkspaceFocusIn } from "../lib/workspaceFocus";
 import { usePanelAnimationSettings } from "../panelAnimations";
 import type { AppRouter } from "../router";
@@ -41,7 +42,7 @@ import { PopoutBroadcastMode } from "./sidebar/SidebarBroadcastMode";
 import { QuitHoldOverlay } from "./QuitHoldOverlay";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "./ui/empty";
-import { dispatchPreviewAction } from "./preview/previewActionBus";
+import { dispatchPreviewAction, type PreviewAction } from "./preview/previewActionBus";
 import { PortalContainerContext } from "./ui/portal-container";
 import { SharedTooltipProvider } from "./ui/shared-tooltip";
 
@@ -90,13 +91,14 @@ function startPopoutWindow(view: Window): () => void {
       void window.desktopBridge?.revealWindow();
     };
   }
-  // The main window's handler acts on the thread of its route. This window's panel hears the
+  // The main window's handlers act on the thread of its route. This window's panel hears the
   // action instead, and checks what the user may do.
-  commands["preview.toggle"] = (event) => {
+  const previewCommand = (action: PreviewAction) => (event: KeyboardEvent) => {
     event.preventDefault();
     event.stopPropagation();
-    dispatchPreviewAction("toggle-panel", view);
+    dispatchPreviewAction(action, view);
   };
+  commands["preview.toggle"] = previewCommand("toggle-panel");
   const moveFocus = (direction: 1 | -1) => (event: KeyboardEvent) => {
     if (event.isComposing) return false;
     event.preventDefault();
@@ -106,6 +108,20 @@ function startPopoutWindow(view: Window): () => void {
   const stops = [
     startWorkspaceFocusIn(view.document),
     registerCommands(commands, { view }),
+    registerCommands(
+      {
+        "preview.refresh": previewCommand("refresh"),
+        "preview.focusUrl": previewCommand("focus-url"),
+        "preview.zoomIn": previewCommand("zoom-in"),
+        "preview.zoomOut": previewCommand("zoom-out"),
+        "preview.resetZoom": previewCommand("reset-zoom"),
+      },
+      {
+        view,
+        when: () => isBrowserSurfaceFocused(view.document),
+        context: () => ({ previewOpen: true, rightPanelOpen: true }),
+      },
+    ),
     // Capture phase, so the key also leaves widgets that swallow keys, such as the terminal.
     registerCommands(
       { "workspace.focusNext": moveFocus(1), "workspace.focusPrevious": moveFocus(-1) },
