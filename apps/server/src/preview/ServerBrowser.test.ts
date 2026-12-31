@@ -16,6 +16,7 @@ import {
   type PreviewAutomationLoadError,
   type PreviewAutomationResizeResult,
   type PreviewAutomationSnapshot,
+  type PreviewAutomationSnapshotMetadata,
   type PreviewAutomationStatus,
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
