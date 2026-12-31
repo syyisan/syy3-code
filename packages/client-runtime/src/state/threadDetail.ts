@@ -707,7 +707,7 @@ export function createEnvironmentThreadDetailAtoms<E>(
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-queue:${key}`));
   });
   const runStopAtomFamily = Atom.family((key: string) => {
-    let previous: Pick<ThreadStructure, "runs" | "turnItems"> | null = null;
+    let previous: Parameters<typeof presentRunStop>[0] | null = null;
     let stop: RunStopPresentation | null = null;
     return Atom.make((get) => {
       const projection = get(quietThreadAtomFamily(key))?.projection ?? null;
@@ -716,10 +716,13 @@ export function createEnvironmentThreadDetailAtoms<E>(
         stop = null;
       } else if (
         projection.runs !== previous?.runs ||
-        projection.turnItems !== previous?.turnItems
+        projection.turnItems !== previous?.turnItems ||
+        projection.providerTurns !== previous?.providerTurns ||
+        projection.providerThreads !== previous?.providerThreads ||
+        projection.providerSessions !== previous?.providerSessions
       ) {
-        const { runs, turnItems } = projection;
-        previous = { runs, turnItems };
+        const { runs, turnItems, providerTurns, providerThreads, providerSessions } = projection;
+        previous = { runs, turnItems, providerTurns, providerThreads, providerSessions };
         const next = presentRunStop(previous);
         if (
           next?.state !== stop?.state ||

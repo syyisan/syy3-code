@@ -4142,6 +4142,13 @@ it.effect.each([
 
 it.effect.each([
   { name: "the provider takes it", ends: "interrupted", asked: 3, snapshotFirst: false },
+  {
+    name: "it gives up and reports the running turn",
+    ends: "interrupted",
+    asked: 3,
+    snapshotFirst: false,
+    alwaysRefused: true,
+  },
   { name: "the turn ends by itself", ends: "completed", asked: 2, snapshotFirst: false },
   {
     name: "the provider reports completion before its terminal event",
@@ -4151,8 +4158,9 @@ it.effect.each([
   },
 ] as const)(
   "keeps interrupting a turn that starts after Stop until $name",
-  ({ ends, asked, snapshotFirst }) =>
+  ({ ends, asked, snapshotFirst, ...row }) =>
     Effect.gen(function* () {
+      const alwaysRefused = "alwaysRefused" in row;
       const now = yield* DateTime.now;
       const key = `turn-after-stop-refused:${ends}`;
       const ids = backgroundScenarioIds(key);
@@ -4161,6 +4169,7 @@ it.effect.each([
       const ended = yield* Deferred.make<void>();
       const calls = yield* Queue.unbounded<number>();
       const sendEndSnapshot = yield* Deferred.make<void>();
+      const refused: Array<ProviderTurnId> = [];
       const providerTurn = {
         id: ids.rootProviderTurnId,
         providerThreadId: ids.providerThreadId,
@@ -4217,7 +4226,8 @@ it.effect.each([
           Effect.gen(function* () {
             count += 1;
             yield* Queue.offer(calls, count);
-            if (count === 3) return yield* Deferred.succeed(ended, undefined).pipe(Effect.asVoid);
+            if (count === 3 && !alwaysRefused)
+              return yield* Deferred.succeed(ended, undefined).pipe(Effect.asVoid);
             return yield* new ProviderAdapter.ProviderAdapterInterruptError({
               driver,
               providerThreadId: providerThread.id,
@@ -4225,6 +4235,7 @@ it.effect.each([
               cause: "Provider is busy.",
             });
           }),
+        onStopRefused: (turn) => Effect.sync(() => refused.push(turn.id)),
       }).pipe(Effect.forkScoped);
       assert.equal(yield* Queue.take(calls), 1);
       yield* TestClock.adjust("15 seconds");
@@ -4239,6 +4250,7 @@ it.effect.each([
       yield* Deferred.succeed(ended, undefined);
       yield* Fiber.join(execution);
       assert.equal(count, asked);
+      assert.deepEqual(refused, alwaysRefused ? [ids.rootProviderTurnId] : []);
     }),
 );
 
@@ -4584,6 +4596,7 @@ function captureRootRunTermination(input: {
   readonly refreshAfterTurn?: Effect.Effect<void>;
   readonly onSubscriptionClose?: Effect.Effect<void>;
   readonly shouldStartProviderTurn?: RunExecutionService.RunExecutionServiceV2StartRootRunInput["shouldStartProviderTurn"];
+  readonly onStopRefused?: RunExecutionService.RunExecutionServiceV2StartRootRunInput["onStopRefused"];
   readonly appContext?: ReturnType<McpAppModelContext.McpAppModelContext["Service"]["forThread"]>;
   readonly ingestNormalized?: ProviderEventIngestor.ProviderEventIngestorV2["Service"]["ingestNormalized"];
   readonly beforeTerminalWrite?: (
@@ -4810,6 +4823,7 @@ function captureRootRunTermination(input: {
         ...(input.shouldStartProviderTurn === undefined
           ? {}
           : { shouldStartProviderTurn: input.shouldStartProviderTurn }),
+        ...(input.onStopRefused === undefined ? {} : { onStopRefused: input.onStopRefused }),
         ...(input.hasUnpairedRunInterruptRequest === undefined
           ? {}
           : {
