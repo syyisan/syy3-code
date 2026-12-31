@@ -1855,7 +1855,7 @@ describe("ClaudeAdapterV2 with the fake query runner", () => {
         });
         assert.equal(h.claude.latestOptions()?.resume, forkedSessionId);
         assert.isUndefined(h.claude.latestOptions()?.sessionId);
-        assert.equal(h.claude.latestOptions()?.cwd, NodePath.resolve("/workspace"));
+        assert.equal(h.claude.latestOptions()?.cwd, "/workspace");
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
