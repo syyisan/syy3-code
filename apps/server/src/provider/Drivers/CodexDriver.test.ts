@@ -1441,6 +1441,12 @@ it.layer(layerTest)("CodexDriver", (it) => {
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
+        // A refresh waits for the version lookup, which never ends here unless the machine has Codex.
+        const settings = yield* ServerSettings.ServerSettingsService;
+        yield* Effect.acquireRelease(
+          settings.updateSettings({ enableProviderUpdateChecks: false }),
+          () => settings.updateSettings({ enableProviderUpdateChecks: true }).pipe(Effect.orDie),
+        );
         const codexHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-helper-update-" });
         const skillHelpers: Array<{ closed: boolean }> = [];
         const homeEvents = yield* Queue.unbounded<FileSystem.WatchEvent>();
