@@ -11,6 +11,7 @@ import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
+import { detectProseLanguage, matchProseLanguage } from "./proseLanguage.ts";
 import { remarkEndAutolinksAtScriptPunctuation } from "./markdownScriptPunctuationAutolinks.ts";
 
 export type TranslationFormat = "plain" | "markdown";
@@ -18,6 +19,8 @@ export type TranslationFormat = "plain" | "markdown";
 export interface TranslationPlan {
   /** The pieces to translate, in order, with `⟦n⟧` where something must stay as it is. */
   readonly units: ReadonlyArray<string>;
+  /** Whether the answer to one piece can be used. */
+  readonly accepts: (index: number, answer: string | null) => boolean;
   /** Null where a piece has no answer. Returns null when nothing usable came back. */
   readonly apply: (
     answers: ReadonlyArray<string | null>,
@@ -356,21 +359,35 @@ function restoreMarkdown(source: string, unit: Unit, answer: string): string | n
   return alone === structure(parse(original.replace(LINE_BREAK, "\n"))) ? restored : null;
 }
 
+const withoutSpace = (text: string) => text.replace(/\s/g, "");
+
+/** Short text and names are left out: nothing tells their language, and keeping them can be right. */
+const leftUntranslated = (text: string, answer: string, targetLanguage: string) =>
+  withoutSpace(text) === withoutSpace(answer) &&
+  detectProseLanguage(text) !== null &&
+  matchProseLanguage(text, targetLanguage) === "other";
+
 function planUnits(
   source: string,
   units: ReadonlyArray<Unit>,
   restore: (unit: Unit, answer: string) => string | null,
   check: (text: string) => boolean,
+  targetLanguage: string | undefined,
 ): TranslationPlan {
+  const restoreAnswer = (unit: Unit, answer: string | null) =>
+    answer === null ||
+    (targetLanguage !== undefined && leftUntranslated(unit.text, answer, targetLanguage))
+      ? null
+      : restore(unit, answer);
   return {
     units: units.map((unit) => unit.text),
+    accepts: (index, answer) => restoreAnswer(units[index]!, answer) !== null,
     apply: (answers) => {
       let text = "";
       let cursor = 0;
       let restoredCount = 0;
       units.forEach((unit, index) => {
-        const answer = answers[index] ?? null;
-        const restored = answer === null ? null : restore(unit, answer);
+        const restored = restoreAnswer(unit, answers[index] ?? null);
         if (restored === null) return;
         restoredCount += 1;
         text += source.slice(cursor, unit.start) + restored;
@@ -384,7 +401,12 @@ function planUnits(
   };
 }
 
-export function planTranslation(source: string, format: TranslationFormat): TranslationPlan {
+/** With `targetLanguage`, an answer that only repeats a piece in another language is refused too. */
+export function planTranslation(
+  source: string,
+  format: TranslationFormat,
+  targetLanguage?: string,
+): TranslationPlan {
   if (format === "plain") {
     const unit = makeUnit(source, 0, source.length, splitReferences(source), {
       oneLine: true,
@@ -395,6 +417,7 @@ export function planTranslation(source: string, format: TranslationFormat): Tran
       unit === null ? [] : [unit],
       (target, answer) => fillPlaceholders(target, answer)?.join(" ").trim() || null,
       () => true,
+      targetLanguage,
     );
   }
   const tree = parse(source);
@@ -404,5 +427,6 @@ export function planTranslation(source: string, format: TranslationFormat): Tran
     markdownUnits(source, tree),
     (unit, answer) => restoreMarkdown(source, unit, answer),
     (text) => structure(parse(text)) === before,
+    targetLanguage,
   );
 }

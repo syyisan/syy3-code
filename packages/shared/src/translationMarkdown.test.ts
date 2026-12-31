@@ -149,4 +149,23 @@ describe("planTranslation", () => {
     expect(planTranslation("a/".repeat(20_000), "markdown").units.length).toBeLessThan(2);
     expect(planTranslation("$a".repeat(20_000), "markdown").units.length).toBeLessThan(2);
   });
+
+  it("refuses an answer that repeats a passage clearly in another language", () => {
+    const chinese = "每次打开对话框都会新增一个监听器，关闭以后也不会移除。";
+    const plan = planTranslation(
+      `## Problem\n\n${chinese}\n\nVisual Studio Code`,
+      "markdown",
+      "ja",
+    );
+    expect(plan.apply(["問題", ` ${chinese}`, "Visual Studio Code"])).toEqual({
+      text: `## 問題\n\n${chinese}\n\nVisual Studio Code`,
+      complete: false,
+    });
+    // Too short to tell, or a name: keeping it may be right.
+    expect(plan.accepts(0, "Problem")).toBe(true);
+    expect(plan.accepts(2, "Visual Studio Code")).toBe(true);
+    expect(plan.accepts(1, "ダイアログを開くたびにリスナーが増えます。")).toBe(true);
+    const own = "この変更は、サーバーの再起動中も接続を保ちます。";
+    expect(planTranslation(own, "markdown", "ja").accepts(0, own)).toBe(true);
+  });
 });

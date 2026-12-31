@@ -55,9 +55,9 @@ export function ContentTranslationScope({
     (settings) => settings.contentTranslationLanguage,
   );
   const modelKey = useEnvironmentSettings(environmentId, (settings) => {
-    const { instanceId, model } =
+    const { instanceId, model, options } =
       settings.contentTranslationModelSelection ?? settings.textGenerationModelSelection;
-    return `${instanceId}/${model}`;
+    return JSON.stringify([instanceId, model, options ?? []]);
   });
   const translate = useAtomCommand(contentTranslationEnvironment.translate, {
     reportFailure: false,

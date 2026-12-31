@@ -553,7 +553,8 @@ between the two. While a translation is being written, or when it fails, you see
 With automatic translation off, or for a text it left alone, choose **Translate** on that text.
 
 Code, commands, links, images, mentions, references such as `#123`, checklists, and tables stay as
-they are. If only some parts could be translated, the text says **Partly translated**.
+they are. Parts the model
+missed are asked for once more. If some still could not be translated, the text says **Partly translated**.
 
 A translation is only for reading. Editing, replying, adding a comment to a chat, and what agents
 read all use the original. Checkboxes can be ticked while the original is shown.
@@ -563,7 +564,7 @@ model, also for private repositories, and uses your plan or credits there. Choos
 effort under **Translation model**; when that is off, the text generation model is used. A small model
 is enough, and settings suggests ones you can use.
 
-Each text is translated once for a language and model, then kept on the environment for up to 90 days,
+Each text is translated once for a language, model, and effort, then kept on the environment for up to 90 days,
 so opening the page again costs nothing. To limit use, very long texts, and pages with a lot of text,
 stop translating by themselves and wait for you to choose **Translate**. After a failure, such as a
 used-up plan, syy3code waits 10 minutes before trying again by itself.

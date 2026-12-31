@@ -38,7 +38,7 @@ await Effect.runPromise(
     const service = yield* makeCodexTextGeneration(yield* decodeSettings({}));
     const results = [];
     for (const fixture of fixtures) {
-      const plan = planTranslation(fixture.text, fixture.format);
+      const plan = planTranslation(fixture.text, fixture.format, fixture.targetLanguage);
       for (let sample = 1; sample <= samples; sample++) {
         const { passages } = yield* service.generateContentTranslation({
           cwd,

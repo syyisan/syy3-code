@@ -33,6 +33,8 @@ import * as ContentTranslationService from "./ContentTranslationService.ts";
 const ENGLISH =
   "This change makes the server restart cleanly when the connection is lost. See `retry()` in #123.";
 const JAPANESE = "接続が切れたときに、サーバーが正しく再起動するようにしました。";
+const MIXED_CHINESE = "每次打开对话框都会新增一个监听器，关闭以后也不会移除，所以内存一直增长。";
+const MIXED = `### Steps\n\n${MIXED_CHINESE}\n\n### Actual behavior\n\n${ENGLISH}`;
 const SUBJECT = "https://github.com/example/project/pull/1";
 
 const codex: ServerProvider = {
@@ -170,6 +172,94 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ContentTranslati
       yield* restarted.serverSettings.updateSettings({ contentTranslationModelSelection: null });
       assert.deepStrictEqual(yield* restarted.translate(auto()), translated);
       assert.strictEqual(restarted.calls.length, 2);
+    }),
+  );
+
+  it.effect("translates again when the model's options change, such as its effort", () =>
+    Effect.gen(function* () {
+      const { translate, serverSettings, calls } = yield* setup();
+      const choose = (value: string) =>
+        serverSettings.updateSettings({
+          contentTranslationModelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "another-model",
+            options: [{ id: "reasoningEffort", value }],
+          },
+        });
+      yield* choose("low");
+      yield* translate(auto());
+      yield* choose("high");
+      yield* translate(auto());
+      yield* choose("low");
+      yield* translate(auto());
+      assert.deepStrictEqual(
+        calls.map((call) => call.modelSelection.options?.[0]?.value),
+        ["low", "high"],
+      );
+    }),
+  );
+
+  it.effect("asks once more for what came back untranslated or unusable, and only for that", () =>
+    Effect.gen(function* () {
+      const { translate, calls, state } = yield* setup();
+      state.answer = (input) =>
+        calls.length === 1
+          ? Effect.succeed({
+              passages: input.passages.map((passage) =>
+                passage === MIXED_CHINESE
+                  ? passage
+                  : passage === "Actual behavior"
+                    ? null
+                    : `訳 ${passage}`,
+              ),
+            })
+          : mark(input);
+      const result = yield* translate(auto({ text: MIXED }));
+      assert.deepStrictEqual(result, {
+        _tag: "Translated",
+        text: `### 訳 Steps\n\n訳 ${MIXED_CHINESE}\n\n### 訳 Actual behavior\n\n訳 ${ENGLISH}`,
+        complete: true,
+      });
+      assert.deepStrictEqual(
+        calls.map((call) => call.passages.length),
+        [4, 2],
+      );
+      assert.deepStrictEqual(calls[1]!.passages, [MIXED_CHINESE, "Actual behavior"]);
+    }),
+  );
+
+  it.effect("does not call a text translated when another language stays in it", () =>
+    Effect.gen(function* () {
+      const { translate, calls, state } = yield* setup();
+      state.answer = ({ passages }) =>
+        Effect.succeed({
+          passages: passages.map((passage) =>
+            passage === MIXED_CHINESE ? passage : `訳 ${passage}`,
+          ),
+        });
+      const partial = yield* translate(auto({ text: MIXED }));
+      assert.isTrue(partial._tag === "Translated" && !partial.complete);
+      assert.strictEqual(calls.length, 2);
+
+      // Nothing at all was translated: that is a failure, not text in the reader's language.
+      const error = yield* translate(auto({ text: MIXED_CHINESE })).pipe(Effect.flip);
+      assert.include(error.detail, "untranslated");
+      assert.strictEqual(calls.length, 4);
+    }),
+  );
+
+  it.effect("counts the second attempt against the page's limit", () =>
+    Effect.gen(function* () {
+      const { translate, calls } = yield* setup({
+        answer: ({ passages }) => Effect.succeed({ passages: passages.map(() => null) }),
+      });
+      const body = Array.from({ length: 10 }, () =>
+        "The worker waits for the queue to drain before it stops. ".repeat(34).slice(0, 1_900),
+      ).join("\n\n");
+      yield* translate(auto({ text: `one\n\n${body}` })).pipe(Effect.flip);
+      const twice = calls.length;
+      yield* translate(auto({ text: `two\n\n${body}` })).pipe(Effect.flip);
+      assert.strictEqual(calls.length - twice, twice / 2);
     }),
   );
 

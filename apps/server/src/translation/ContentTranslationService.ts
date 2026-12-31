@@ -31,7 +31,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 
 // Changing the prompt or how text is split makes saved translations stale; raise this with it.
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 const CACHE_MAX_ENTRIES = 2_000;
 const CACHE_MAX_BYTES = 50_000_000;
 const CACHE_MAX_AGE = Duration.days(90);
@@ -62,11 +62,14 @@ const failure = (detail: string, cause?: unknown) =>
   new TextGenerationError({ operation: "generateContentTranslation", detail, cause });
 
 /** Groups passages into model calls, keeping their order so each call reads as one stretch of text. */
-const planCalls = (passages: ReadonlyArray<string>) => {
+const planCalls = (
+  passages: ReadonlyArray<string>,
+  wanted: (index: number) => boolean = () => true,
+) => {
   const calls: Array<Array<number>> = [];
   let length = 0;
   passages.forEach((passage, index) => {
-    if (passage.length > PASSAGE_MAX_LENGTH) return;
+    if (passage.length > PASSAGE_MAX_LENGTH || !wanted(index)) return;
     const current = calls.at(-1);
     if (
       current === undefined ||
@@ -127,9 +130,19 @@ export const make = Effect.gen(function* () {
       selection.model,
       input.targetLanguage,
       input.text,
+      // The same choices can be stored in another order.
+      ...(selection.options ?? []).map(({ id, value }) => `${id}=${value}`).sort(),
     ]);
     return Hex.encode(yield* digester.digest(Digest.sha256, new TextEncoder().encode(identity)));
   });
+
+  /** Reserves a share of what one page may translate unasked, unless that would be too much. */
+  const claimSubjectLength = (subject: string, length: number, now: number): boolean => {
+    const use = subjects.get(subject) ?? { until: now + AUTO_SUBJECT_WINDOW_MILLIS, length: 0 };
+    if (use.length + length > AUTO_SUBJECT_MAX_LENGTH) return false;
+    subjects.set(subject, { ...use, length: use.length + length });
+    return true;
+  };
 
   /** Why an unasked translation may not run now. Reserves its share of the subject when it may. */
   const claimAutomaticRun = (
@@ -148,13 +161,7 @@ export const make = Effect.gen(function* () {
     ) {
       return skipped("recent-failure");
     }
-    const use = subjects.get(input.subject) ?? {
-      until: now + AUTO_SUBJECT_WINDOW_MILLIS,
-      length: 0,
-    };
-    if (use.length + length > AUTO_SUBJECT_MAX_LENGTH) return skipped("subject-limit");
-    subjects.set(input.subject, { ...use, length: use.length + length });
-    return null;
+    return claimSubjectLength(input.subject, length, now) ? null : skipped("subject-limit");
   };
 
   const run = Effect.fn("ContentTranslationService.run")(function* (
@@ -167,19 +174,20 @@ export const make = Effect.gen(function* () {
     );
     if (stored !== undefined && (stored.complete || input.trigger === "auto")) return stored;
 
-    const plan = planTranslation(input.text, input.format);
+    const plan = planTranslation(input.text, input.format, input.targetLanguage);
     if (plan.units.length === 0) return skipped("nothing-to-translate");
     const planned = planCalls(plan.units);
     if (planned.length === 0) return skipped("too-long");
 
+    const lengthOf = (groups: ReadonlyArray<ReadonlyArray<number>>) =>
+      groups.flat().reduce((sum, index) => sum + plan.units[index]!.length, 0);
     const modelKey = `${selection.instanceId}\n${selection.model}`;
     if (input.trigger === "auto") {
-      const length = planned.flat().reduce((sum, index) => sum + plan.units[index]!.length, 0);
       const refusal = claimAutomaticRun(
         input,
         key,
         modelKey,
-        length,
+        lengthOf(planned),
         yield* Clock.currentTimeMillis,
       );
       if (refusal !== null) return refusal;
@@ -193,32 +201,45 @@ export const make = Effect.gen(function* () {
 
     const answers: Array<string | null> = plan.units.map(() => null);
     let modelError: TextGenerationError | null = null;
-    yield* Effect.forEach(
-      planned,
-      (indexes) =>
-        calls.withPermits(1)(
-          Effect.gen(function* () {
-            // A provider that is out of quota refuses every call; the first refusal ends them.
-            if (modelError !== null) return;
-            const generated = yield* Effect.result(
-              textGeneration.generateContentTranslation({
-                cwd: workspace,
-                targetLanguage: input.targetLanguage,
-                passages: indexes.map((index) => plan.units[index]!),
-                modelSelection: selection,
-              }),
-            );
-            if (Result.isFailure(generated)) {
-              modelError = generated.failure;
-              return;
-            }
-            indexes.forEach((index, position) => {
-              answers[index] = generated.success.passages[position] ?? null;
-            });
-          }),
-        ),
-      { concurrency: CONCURRENT_CALLS, discard: true },
-    );
+    const ask = (groups: ReadonlyArray<ReadonlyArray<number>>) =>
+      Effect.forEach(
+        groups,
+        (indexes) =>
+          calls.withPermits(1)(
+            Effect.gen(function* () {
+              // A provider that is out of quota refuses every call; the first refusal ends them.
+              if (modelError !== null) return;
+              const generated = yield* Effect.result(
+                textGeneration.generateContentTranslation({
+                  cwd: workspace,
+                  targetLanguage: input.targetLanguage,
+                  passages: indexes.map((index) => plan.units[index]!),
+                  modelSelection: selection,
+                }),
+              );
+              if (Result.isFailure(generated)) {
+                modelError = generated.failure;
+                return;
+              }
+              indexes.forEach((index, position) => {
+                answers[index] = generated.success.passages[position] ?? null;
+              });
+            }),
+          ),
+        { concurrency: CONCURRENT_CALLS, discard: true },
+      );
+
+    yield* ask(planned);
+    // Models skip a passage now and then; a second look at only those usually gets them.
+    const again = planCalls(plan.units, (index) => !plan.accepts(index, answers[index]!));
+    if (
+      modelError === null &&
+      again.length > 0 &&
+      (input.trigger === "manual" ||
+        claimSubjectLength(input.subject, lengthOf(again), yield* Clock.currentTimeMillis))
+    ) {
+      yield* ask(again);
+    }
 
     const applied = plan.apply(answers);
     const now = yield* Clock.currentTimeMillis;
@@ -235,7 +256,7 @@ export const make = Effect.gen(function* () {
       return yield* (
         lastError ??
         failure(
-          "The model's answer did not keep the text's formatting. Try again or another model.",
+          "The model left the text untranslated or changed its formatting. Try again or another model.",
         )
       );
     }

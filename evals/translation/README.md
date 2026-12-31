@@ -7,4 +7,4 @@ pnpm translation --model <model> --out runs/translation
 pnpm translation --model <model> --effort high --case embedded-instruction --samples 1 --out runs/translation-smoke
 ```
 
-By default the four cases run three times each (twelve short model calls). In `results.json`, `complete` and `kept` must be true in every row: they say that the app accepted the answer and that code, links, and references survived. Then read each translation against its rubric. Add a case to `cases.ts` when a real translation goes wrong.
+By default the five cases run three times each (fifteen short model calls). In `results.json`, `complete` and `kept` must be true in every row: they say that the app would accept the first answer and that code, links, and references survived. Then read each translation against its rubric. Add a case to `cases.ts` when a real translation goes wrong.

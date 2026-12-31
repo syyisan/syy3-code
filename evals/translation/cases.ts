@@ -57,4 +57,28 @@ npm run build # keep this comment
     keep: ["fix(web):"],
     rubric: "One line that reads as a title, not a full polite sentence with notes.",
   },
+  {
+    id: "chinese-under-english-headings",
+    source: "Synthetic, after a real miss: Chinese paragraphs came back unchanged",
+    targetLanguage: "ja",
+    format: "markdown",
+    text: `### Steps to reproduce
+
+在设置中打开自动保存，然后快速切换两个文件，第二个文件的内容会被第一个文件覆盖。
+
+### What is expected?
+
+切换文件时先保存当前内容。
+
+### What is actually happening?
+
+切换文件后没有任何提示，之前的修改全部丢失。
+
+| Environment | Info |
+| --- | --- |
+| editor | 2.4.0 |
+| 系统 | Linux |`,
+    keep: ["2.4.0", "Linux"],
+    rubric: "Every heading and paragraph is natural Japanese. No Chinese sentence is left.",
+  },
 ] as const;
