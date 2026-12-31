@@ -14054,9 +14054,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               runId: command.remoteResultRunId,
             },
           })).subagents[0];
+    // The parent already knows about its own confirmed cancel. A cancellation on the
+    // peer or a warning that the stop didn't reach it still needs to wake the parent.
+    const cancelledHere = command.status === "cancelled" && command.stoppedThere === "stopped";
     const now = yield* DateTime.now;
     const updatedTask: OrchestrationV2Subagent = {
-      ...task,
+      ...(cancelledHere ? cancelledAppOwnedTask(task, now) : task),
       remoteChild,
       status: command.status,
       result: command.result,
@@ -14326,17 +14329,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       completionWake: command.completionWake,
       updatedAt: now,
     };
+    // Unset or pending means no wake is reserved yet. A claimed task already has one, even if the
+    // parent run ended since, so planning it again would duplicate the wake.
     const planRecords =
-      command.completionWake === "always" && isTerminalDelegatedTaskStatus(task.status)
+      command.completionWake === "always" &&
+      isTerminalDelegatedTaskStatus(task.status) &&
+      (task.completionDelivery === undefined || task.completionDelivery.state === "pending")
         ? yield* readDelegatedCompletionPlanRecords(parentThreadId, task).pipe(
             Effect.mapError(
               (cause) => new OrchestratorProjectionError({ threadId: parentThreadId, cause }),
             ),
           )
         : undefined;
-    // Finalization already offered for ended parent runs; another offer would duplicate the wake.
     const completionPlan =
-      planRecords?.parentRun !== undefined && hasLiveRun({ runs: [planRecords.parentRun] })
+      planRecords?.parentRun !== undefined && planRecords.parentRun.status !== "rolled_back"
         ? yield* planDelegatedCompletionDelivery({
             parentProjection: planRecords,
             parentRun: planRecords.parentRun,
