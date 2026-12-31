@@ -883,4 +883,17 @@ describe("VS Code theme import", () => {
     expect(collided[1]?.label).toBe(`${"a".repeat(44)} 2`);
     expect(numberedThemeName(`${"a".repeat(43)}🇺🇸`, " 1")).toBe(`${"a".repeat(43)} 1`);
   });
+
+  it("keeps reserved file names when telling same-named variants apart", () => {
+    const unnamed = (type: "light" | "dark", bg: string) =>
+      parseVsCodeThemeFile({ type, colors: { "editor.background": bg } });
+    const themes = resolveThemeLabelCollisions([
+      { theme: unnamed("light", "#ffffff"), sourceName: "Light.json" },
+      { theme: unnamed("dark", "#101014"), sourceName: "Dark.json" },
+    ]);
+    expect(themes.map((theme) => [theme.id, theme.label])).toEqual([
+      ["light-vscode", "Light"],
+      ["dark-vscode", "Dark"],
+    ]);
+  });
 });
