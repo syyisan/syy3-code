@@ -1,4 +1,4 @@
-# Temporary (run 5): removed before the pull request is final (#1117).
+# Temporary (run 6): removed before the pull request is final (#1117).
 name: tmp mac tests
 
 on:
@@ -18,29 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {
-              name: server-1,
-              dir: apps/server,
-              args: "--shard 1/4 --fileParallelism --maxWorkers 2",
-            }
-          - {
-              name: server-2,
-              dir: apps/server,
-              args: "--shard 2/4 --fileParallelism --maxWorkers 2",
-            }
-          - {
-              name: server-3,
-              dir: apps/server,
-              args: "--shard 3/4 --fileParallelism --maxWorkers 2",
-            }
-          - {
-              name: server-4,
-              dir: apps/server,
-              args: "--shard 4/4 --fileParallelism --maxWorkers 2",
-            }
-          - { name: packages, dir: ".", args: "" }
           - { name: repeat, dir: ".", args: "" }
-          - { name: web, dir: apps/web, args: "--project unit --project browser --maxWorkers 2" }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -86,9 +64,9 @@ jobs:
         if: matrix.name == 'repeat'
         run: |
           status=0
-          for i in 1 2 3 4 5; do
-            (cd apps/server && vp test run src/serverSettings.test.ts src/environmentTheme.test.ts src/process/WatchWorker.test.ts -t "symlinked settings|macOS watch|linked theme|creation, update") || status=1
-            (cd apps/web && vp test run --project browser --maxWorkers 2 src/components/files/FilePreviewPanel.browser.test.tsx src/components/files/BrowserDocumentFrame.browser.test.tsx src/components/chat src/components/ChatView.terminalLoading.browser.test.tsx) || status=1
+          for i in $(seq 10); do
+            (cd apps/server && vp test run src/serverSettings.test.ts src/environmentTheme.test.ts src/process/WatchWorker.test.ts -t "symlinked settings|macOS watch|linked theme|creation, update|vanishes after listing") || status=1
+            (cd apps/web && vp test run --project browser src/components/files/FilePreviewPanel.browser.test.tsx src/components/chat/ExpandedImageDialog.browser.test.tsx src/components/DiffPanel.browser.test.tsx src/components/chat/MessagesTimeline.browser.test.tsx -t "highlight quoting|upward drag|scrolling pans|reopens at the line|diagonal wheel") || status=1
           done
           exit $status
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
