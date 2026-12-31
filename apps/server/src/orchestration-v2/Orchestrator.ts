@@ -4815,6 +4815,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     yield* parentUpdates.run(threadId, updateDelegatedParentTask(threadId));
   });
 
+  const recordedAsRead = Effect.fnUntraced(
+    function* (
+      thread: Pick<OrchestrationV2AppThread, "id" | "worktreePath">,
+      run: OrchestrationV2Run,
+      item: OrchestrationV2TurnItem,
+      messageId: MessageId,
+    ) {
+      // The item names the turn of the latest steer; the outbox lookup returns the first one.
+      const { providerTurnId } = item;
+      if (providerTurnId === null) return false;
+      const adapter = yield* providerAdapters.get(run.providerInstanceId);
+      if (adapter.readSteers === undefined) return false;
+      const { providerThreads } = yield* projectionStore.getThreadRecords(thread.id, [
+        "providerThreads",
+      ]);
+      const providerThread = providerThreads.find(({ id }) => id === item.providerThreadId);
+      if (providerThread === undefined) return false;
+      const read = yield* adapter.readSteers({
+        cwd: thread.worktreePath,
+        providerThread,
+        steers: [{ providerTurnId, messageId }],
+      });
+      return read.includes(messageId);
+    },
+    Effect.orElseSucceed(() => false),
+  );
+
   // A steer still pending after its run ended was never read: the provider marks one it read
   // completed, and one Stop dropped cancelled. It runs next, in its place among waiting messages.
   // Fails with a storage failure while a later attempt can still place the steer.
@@ -4876,6 +4903,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         isActiveRun(run) ||
         (yield* awaitsCheckpointCapture(run))
       ) {
+        continue;
+      }
+      // A restart can lose the acknowledgement of a steer the provider read.
+      if (
+        run.status === "cancelled" &&
+        (yield* recordedAsRead(projection.thread, run, item, message.id))
+      ) {
+        yield* writeSystemEvents([
+          {
+            type: "turn-item.updated",
+            threadId,
+            runId: run.id,
+            ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+            providerInstanceId: run.providerInstanceId,
+            occurredAt: now,
+            payload: { ...item, status: "completed", completedAt: now, updatedAt: now },
+          },
+        ]);
+        // No run update follows, so tell a parent that waited for this steer.
+        yield* parentUpdates.run(threadId, updateDelegatedParentTask(threadId));
         continue;
       }
       // Stop drops a steer it reached; say so, as the adapter does for steers it still held.

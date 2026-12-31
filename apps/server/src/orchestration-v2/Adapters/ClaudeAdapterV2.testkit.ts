@@ -935,6 +935,32 @@ function replayQueryRunnerError(
   });
 }
 
+/** Like the SDK, writes the copy next to its source in the Claude home the fork was given. */
+const writeReplayForkedSession = Effect.fn("ClaudeReplay.writeForkedSession")(
+  function* (
+    input: Parameters<ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerShape["forkSession"]>[0],
+    forkedSessionId: string,
+  ) {
+    const configDir = input.environment?.CLAUDE_CONFIG_DIR;
+    if (configDir === undefined) return;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const projectsDir = path.join(configDir, "projects");
+    for (const project of yield* fileSystem.readDirectory(projectsDir)) {
+      const source = path.join(projectsDir, project, `${input.sessionId}.jsonl`);
+      if (!(yield* fileSystem.exists(source))) continue;
+      const transcript = yield* fileSystem.readFileString(source);
+      yield* fileSystem.writeFileString(
+        path.join(projectsDir, project, `${forkedSessionId}.jsonl`),
+        transcript.replaceAll(input.sessionId, forkedSessionId),
+      );
+      return;
+    }
+  },
+  Effect.provide(NodeServices.layer),
+  Effect.orDie,
+);
+
 function replayQueryRunnerService(
   transcript: ClaudeAgentSdkReplayTranscript,
   queryRunner: ClaudeQueryRunner,
@@ -947,7 +973,10 @@ function replayQueryRunnerService(
   return ClaudeAdapterV2.ClaudeAgentSdkQueryRunner.of({
     allocateSessionId: Effect.succeed(nativeSessionIdFor(transcript)),
     open: (input) => replay(() => queryRunner.open(input)),
-    forkSession: (input) => replay(() => queryRunner.forkSession(input)),
+    forkSession: (input) =>
+      replay(() => queryRunner.forkSession(input)).pipe(
+        Effect.tap(({ sessionId }) => writeReplayForkedSession(input, sessionId)),
+      ),
     subagentLaunchToolUseId: (input) => replay(() => queryRunner.subagentLaunchToolUseId(input)),
     subagentModel: () => Effect.succeed(null),
     assertComplete: replay(() => queryRunner.assertComplete()),
@@ -1027,12 +1056,24 @@ const writeReplayTaskOutputFiles = Effect.fn("ClaudeReplay.writeTaskOutputFiles"
   return tmpRoot;
 });
 
-/** A Claude home holding a saved conversation for each session the replay resumes, as the CLI leaves it. */
+/**
+ * A Claude home holding a saved conversation for each session the replay resumes or forks, as the
+ * CLI leaves it. A session the replay itself forks appears only once that fork is made.
+ */
 const writeReplayResumedSessions = Effect.fn("ClaudeReplay.writeResumedSessions")(function* (
   transcript: ClaudeAgentSdkReplayTranscript,
 ) {
   const resumedIds = new Set<string>();
+  const forkedIds = new Set<unknown>();
   for (const entry of transcript.entries) {
+    if (
+      entry.type === "emit_inbound" &&
+      typeof entry.frame === "object" &&
+      entry.frame !== null &&
+      Reflect.get(entry.frame, "type") === "session.forked"
+    ) {
+      forkedIds.add(Reflect.get(entry.frame, "sessionId"));
+    }
     if (
       entry.type !== "expect_outbound" ||
       typeof entry.frame !== "object" ||
@@ -1040,7 +1081,12 @@ const writeReplayResumedSessions = Effect.fn("ClaudeReplay.writeResumedSessions"
     ) {
       continue;
     }
-    if (Reflect.get(entry.frame, "type") !== "query.open") continue;
+    const type = Reflect.get(entry.frame, "type");
+    if (type === "session.fork") {
+      const source = Reflect.get(entry.frame, "sessionId");
+      if (typeof source === "string") resumedIds.add(source);
+    }
+    if (type !== "query.open") continue;
     const resume = (entry.frame as ClaudeQueryOpenFrame).options.resume;
     if (typeof resume === "string") resumedIds.add(resume);
   }
@@ -1051,6 +1097,7 @@ const writeReplayResumedSessions = Effect.fn("ClaudeReplay.writeResumedSessions"
   const projectDir = path.join(configDir, "projects", "replay-project");
   yield* fileSystem.makeDirectory(projectDir, { recursive: true });
   for (const sessionId of resumedIds) {
+    if (forkedIds.has(sessionId)) continue;
     yield* fileSystem.writeFileString(
       path.join(projectDir, `${sessionId}.jsonl`),
       `{"type":"user","message":{"role":"user","content":"replay"},"sessionId":"${sessionId}"}\n`,

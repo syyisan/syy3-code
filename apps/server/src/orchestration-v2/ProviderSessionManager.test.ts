@@ -648,6 +648,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
       input: ProviderAdapter.ProviderAdapterV2OpenSessionInput,
     ) => Effect.Effect<void>;
     readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
+    readonly holdsSkillHooks?: Effect.Effect<boolean>;
     readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
     readonly backgroundTasksEndWithProcess?: boolean;
     readonly hangSessionScopeClose?: boolean;
@@ -787,6 +788,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
           ...(options.releaseOnNetworkChange === undefined
             ? {}
             : { releaseOnNetworkChange: options.releaseOnNetworkChange }),
+          ...(options.holdsSkillHooks && { holdsSkillHooks: options.holdsSkillHooks }),
           ...(options.hasPendingBackgroundWork === undefined
             ? {}
             : { hasPendingBackgroundWork: options.hasPendingBackgroundWork }),
@@ -941,6 +943,7 @@ function layerTest(input: {
     readonly paused: Deferred.Deferred<void>;
   };
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
+  readonly holdsSkillHooks?: Effect.Effect<boolean>;
   readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
   readonly backgroundTasksEndWithProcess?: boolean;
   readonly hangSessionScopeClose?: boolean;
@@ -1012,6 +1015,7 @@ function layerTest(input: {
       ...(input.mcpConfigs === undefined ? {} : { mcpConfigs: input.mcpConfigs }),
       ...(input.beforeOpen === undefined ? {} : { beforeOpen: input.beforeOpen }),
       ...(input.onReadSession === undefined ? {} : { onReadSession: input.onReadSession }),
+      ...(input.holdsSkillHooks && { holdsSkillHooks: input.holdsSkillHooks }),
       ...(input.hasPendingBackgroundWork === undefined
         ? {}
         : { hasPendingBackgroundWork: input.hasPendingBackgroundWork }),
@@ -10621,6 +10625,59 @@ it.effect(
         Effect.scoped,
       );
     }),
+);
+
+it.effect("ProviderSessionManagerV2 keeps an idle process that holds a skill's hooks", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const holds = yield* Ref.make(true);
+    const probes = yield* Queue.unbounded<boolean>();
+    const eventStreamsEnded = yield* Queue.unbounded<ProviderSessionId>();
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const threadId = ThreadId.make("thread-provider-session-manager-skill-hooks");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* eventSink.write({
+        events: [
+          yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+        ],
+      });
+      yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      const nextIdleCheck = TestClock.adjust("1 minute").pipe(
+        Effect.andThen(
+          Effect.raceFirst(
+            Queue.take(probes),
+            Queue.take(eventStreamsEnded).pipe(Effect.as("released" as const)),
+          ),
+        ),
+      );
+
+      // Held even past maxIdlePinMs: a resume does not bring the hooks back.
+      for (let minute = 0; minute < 4; minute += 1) assert.equal(yield* nextIdleCheck, true);
+      assert.isTrue(yield* manager.isLive(providerSessionId));
+
+      yield* Ref.set(holds, false);
+      assert.equal(yield* nextIdleCheck, false);
+      assert.equal(yield* Queue.take(eventStreamsEnded), providerSessionId);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          capabilities: ExclusiveCapabilities,
+          idleTimeoutMs: 60_000,
+          maxIdlePinMs: 2 * 60_000,
+          holdsSkillHooks: Ref.get(holds).pipe(Effect.tap((held) => Queue.offer(probes, held))),
+          eventStreamsEnded,
+        }),
+      ),
+      Effect.scoped,
+    );
+  }),
 );
 
 it.effect(

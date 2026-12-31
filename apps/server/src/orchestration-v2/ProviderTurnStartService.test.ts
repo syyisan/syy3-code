@@ -774,6 +774,8 @@ function makeLocalCommandHarness(input: {
     OrchestrationV2ThreadProjection["providerThreads"][number] | null,
     ProviderAdapter.ProviderAdapterEventStreamError
   >;
+  /** The source session still owns work that moving to the copy would end. */
+  readonly preparedCompactionBlocked?: () => boolean;
   /**
    * Run 1 completed and run 2 was rolled back; rollback replaced the native session with a fresh
    * one holding none of the kept turns, and the provider cannot roll its conversation back.
@@ -1687,6 +1689,12 @@ function makeLocalCommandHarness(input: {
                       ? {}
                       : {
                           discardPreparedCompaction,
+                          ...(input.preparedCompactionBlocked === undefined
+                            ? {}
+                            : {
+                                preparedCompactionBlocked: () =>
+                                  Effect.sync(input.preparedCompactionBlocked!),
+                              }),
                           applyPreparedCompaction: ({
                             providerThread: source,
                           }: {
@@ -5179,6 +5187,26 @@ describe("a compacted copy at turn start", () => {
       expect(harness.projection().turnItems).toEqual([]);
       expect(harness.projection().messages).toEqual(before.messages);
       expect(harness.discardPreparedCompaction).toHaveBeenCalledOnce();
+    }),
+  );
+
+  effectIt.effect("keeps the copy for a later turn while the original session is still busy", () =>
+    Effect.gen(function* () {
+      const apply = vi.fn();
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        previousTurn,
+        preparedCompactionBlocked: () => true,
+        applyPreparedCompaction: ({ moved }) => Effect.sync(apply).pipe(Effect.as(moved)),
+      });
+      yield* harness.start;
+
+      expect(nativeIds(harness)).toEqual({
+        thread: "existing-native-conversation",
+        started: ["existing-native-conversation"],
+      });
+      expect(apply).not.toHaveBeenCalled();
+      expect(harness.discardPreparedCompaction).not.toHaveBeenCalled();
     }),
   );
 
