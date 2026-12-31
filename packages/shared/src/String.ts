@@ -143,3 +143,27 @@ export function graphemeCutIndex(characters: readonly string[], end: number): nu
   while (end > 0 && end < characters.length && PREPEND.test(characters[end - 1] ?? "")) end -= 1;
   return end;
 }
+
+/** Cuts `text` to at most `maxLength` UTF-16 code units without splitting a grapheme. */
+export function sliceCodeUnits(text: string, maxLength: number): string {
+  if (text.length <= maxLength) return text;
+  const characters: string[] = [];
+  let units = 0;
+  let end = 0;
+  for (const character of text) {
+    characters.push(character);
+    if (units + character.length > maxLength) break;
+    units += character.length;
+    end += 1;
+  }
+  end = graphemeCutIndex(characters, end);
+  return characters.slice(0, end).join("");
+}
+
+/** Trims `text` and cuts it to at most `maxLength` UTF-16 code units without splitting a grapheme. */
+export function trimToCodeUnits(text: string, maxLength: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxLength) return trimmed;
+  const prefix = sliceCodeUnits(trimmed, maxLength);
+  return trimCutPrefix(prefix, trimmed.slice(prefix.length));
+}
