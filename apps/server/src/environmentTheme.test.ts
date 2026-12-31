@@ -406,6 +406,8 @@ describe("environment theme", () => {
               path.join(target, "nightfall.json"),
               encodeThemeFile(NIGHTFALL_THEME),
             );
+            // A macOS watch can miss an edit made just after it registers.
+            if ((yield* HostProcess.Platform) === "darwin") yield* service.current;
             assert.deepEqual(yield* Queue.take(snapshots), []);
             yield* fs.rename(previous, active);
             yield* Deferred.succeed(resumeProbes, undefined);
@@ -482,6 +484,8 @@ describe("environment theme", () => {
               path.join(previous, "shared", "themes", "nightfall.json"),
               encodeThemeFile(NIGHTFALL_THEME),
             );
+            // A macOS watch does not follow the moved folder, so a client's read finds it missing.
+            if ((yield* HostProcess.Platform) === "darwin") yield* service.current;
             assert.deepEqual(yield* Queue.take(snapshots), []);
             yield* fs.rename(previous, active);
             yield* Deferred.succeed(resumeProbes, undefined);

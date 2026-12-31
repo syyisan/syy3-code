@@ -1742,7 +1742,12 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
         Effect.gen(function* () {
           const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
           return ChildProcessSpawner.make((command) => {
-            if (command._tag === "StandardCommand" && command.command === "ps") {
+            // macOS also asks `ps -E` for the environment of what is left.
+            if (
+              command._tag === "StandardCommand" &&
+              command.command === "ps" &&
+              command.args[0] === "-A"
+            ) {
               listings += 1;
               const { env, extendEnv } = command.options;
               listingEnvironments.push({ env, extendEnv });

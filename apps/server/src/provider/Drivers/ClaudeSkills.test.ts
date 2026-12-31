@@ -865,8 +865,10 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
         ["pstack-copy", "pstack", "copied"],
         ["tools", "tools", "synced-tool"],
         ["a_b", undefined, "renamed"],
-        // NTFS would put this one in the "pstack" folder.
-        ...(windowsHost ? [] : [["PSTACK", "PSTACK", "shouted"] as const]),
+        // NTFS and the default macOS file system would put this one in the "pstack" folder.
+        ...(windowsHost || HostProcess.Platform.defaultValue() === "darwin"
+          ? []
+          : [["PSTACK", "PSTACK", "shouted"] as const]),
       ] as const) {
         yield* writeSkill(path.join(bucket, directory, "skills"), skill, "# Synced");
         if (prefix === undefined) continue;
