@@ -148,6 +148,9 @@ describe("planTranslation", () => {
     expect(translate(`${"> ".repeat(500)}deep words`)?.complete).toBe(true);
     expect(planTranslation("a/".repeat(20_000), "markdown").units.length).toBeLessThan(2);
     expect(planTranslation("$a".repeat(20_000), "markdown").units.length).toBeLessThan(2);
+    expect(
+      planTranslation(`${"a_".repeat(50)}${"a".repeat(105)}`, "plain").units.length,
+    ).toBeLessThan(2);
   });
 
   it("refuses an answer that repeats a passage clearly in another language", () => {

@@ -70,7 +70,7 @@ const REFERENCE = new RegExp(
     String.raw`(?<![\w-])--[a-z][\w-]*`,
     // Paths and file names, `snake_case`, `call()`, and `camelCase`.
     String.raw`(?<![\w./~-])(?:[\w.~-]{0,100}/)+[\w.-]{0,100}\w(?=[^\w]|$)`,
-    String.raw`\b\w{1,100}(?:_\w{1,100})+\b`,
+    String.raw`\b_*[A-Za-z0-9]{1,100}(?:_+[A-Za-z0-9]{1,100})+_*\b`,
     String.raw`\b\w[\w.]{0,100}\(\)`,
     String.raw`\b[a-z]{2,50}[A-Z]\w{0,100}\b`,
   ].join("|"),
