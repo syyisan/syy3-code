@@ -11421,6 +11421,102 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  it.effect("keeps an unfinished image cancelled after its thread closes", () =>
+    Effect.gen(function* () {
+      const scenario = "codex-orphaned-image";
+      const [threadId, turnId] = [`native-${scenario}-thread`, `native-${scenario}-turn`];
+      const base = finalAnswerTranscript(scenario, []);
+      const item = (method: "item/started" | "item/completed", item: object, afterMs?: number) => ({
+        type: "emit_inbound" as const,
+        ...(afterMs === undefined ? {} : { afterMs }),
+        frame: {
+          method,
+          params: {
+            threadId,
+            turnId,
+            item,
+            ...(method === "item/started" ? { startedAtMs: 1 } : { completedAtMs: 2 }),
+          },
+        },
+      });
+      const image = (id: string, status: "inProgress" | "completed") => ({
+        type: "imageGeneration",
+        id,
+        revisedPrompt: "A friendly green tree",
+        transparentBackground: true,
+        status,
+        result: "",
+        ...(status === "completed" ? { savedPath: `/tmp/${id}.png` } : {}),
+      });
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario,
+          entries: [
+            ...base.entries.slice(0, -1),
+            item("item/started", image("finished", "inProgress")),
+            item("item/completed", image("finished", "completed")),
+            item("item/started", image("unfinished", "inProgress")),
+            // Retains the settled turn, so the late completion below still finds it.
+            item("item/started", {
+              type: "dynamicToolCall",
+              id: "persistent-monitor",
+              namespace: "grok",
+              tool: "monitor",
+              status: "inProgress",
+              arguments: { persistent: true, command: "tail -f" },
+            }),
+            ...base.entries.slice(-1),
+            {
+              type: "emit_inbound",
+              label: "thread closed",
+              afterMs: 1_000,
+              frame: { method: "thread/closed", params: { threadId } },
+            },
+            item("item/completed", image("unfinished", "completed"), 1_000),
+          ],
+        }),
+      );
+      const statuses = () => [
+        ...new Map(
+          harness.events.flatMap((event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "dynamic_tool" &&
+            event.turnItem.toolName === "image_gen.imagegen"
+              ? [[event.turnItem.id, event.turnItem.status] as const]
+              : [],
+          ),
+        ).values(),
+      ];
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-orphaned-image"),
+          text: "Reply with the requested recovery marker.",
+        }),
+      );
+      yield* harness.firstTerminal;
+      assert.deepEqual(statuses(), ["completed", "running"]);
+      yield* TestClock.adjust("1 second");
+      yield* harness.until(() =>
+        harness.events.some((event) => event.type === "background_work.updated" && !event.pending),
+      );
+      assert.deepEqual(statuses(), ["completed", "cancelled"]);
+      yield* TestClock.adjust("1 second");
+      assert.deepEqual(statuses(), ["completed", "cancelled"]);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect.each([
     {
       name: "a text reply gains each saved image once",
