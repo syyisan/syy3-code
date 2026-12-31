@@ -749,17 +749,37 @@ export interface RunStopPresentation {
   readonly state: "stopping" | "unresponsive";
   readonly runId: ThreadStructure["runs"][number]["id"];
   readonly requestedAt: string;
-  /** The run already ended; the Stop targeted its background work. */
+  /** The run and its turn already ended; the Stop targeted its background work. */
   readonly background: boolean;
+}
+
+/** A closed session ends its turn without storing that end. */
+function hasRunningTurn(
+  projection: Pick<ThreadStructure, "providerTurns" | "providerThreads" | "providerSessions">,
+  run: ThreadStructure["runs"][number],
+): boolean {
+  const session = runProviderSession(projection, run);
+  return (
+    session !== undefined &&
+    session.status !== "stopped" &&
+    session.status !== "error" &&
+    projection.providerTurns.some(
+      (turn) => turn.status === "running" && turn.runAttemptId === run.activeAttemptId,
+    )
+  );
 }
 
 /**
  * A Stop the provider has not finished yet. It stays `stopping` while the agent winds down,
  * since some providers confirm the request before the turn actually ends. On a run that
- * already ended, only an unanswered Stop of its background work counts.
+ * already ended, only an unanswered Stop counts: of its background work, or of a turn that
+ * started after the Stop ended the run.
  */
 export function presentRunStop(
-  projection: Pick<ThreadStructure, "runs" | "turnItems">,
+  projection: Pick<
+    ThreadStructure,
+    "runs" | "turnItems" | "providerTurns" | "providerThreads" | "providerSessions"
+  >,
 ): RunStopPresentation | null {
   let active: ThreadStructure["runs"][number] | null = null;
   let latest: ThreadStructure["runs"][number] | null = null;
@@ -797,7 +817,7 @@ export function presentRunStop(
     state: request.unresponsiveAt === undefined ? "stopping" : "unresponsive",
     runId: run.id,
     requestedAt: DateTime.formatIso(request.startedAt ?? request.updatedAt),
-    background: active === null,
+    background: active === null && !hasRunningTurn(projection, run),
   };
 }
 

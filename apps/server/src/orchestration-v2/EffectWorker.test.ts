@@ -91,6 +91,7 @@ function restartEffect(
 function layerExecutorFor(input: {
   readonly events: Ref.Ref<ReadonlyArray<string>>;
   readonly failFirstStart?: Ref.Ref<boolean>;
+  readonly start?: ProviderTurnStartService.ProviderTurnStartServiceV2Shape["start"];
   readonly threads?: Partial<ThreadManagementService.ThreadManagementService["Service"]>;
   readonly continueAfterRestart?: boolean;
   readonly steer?: ProviderTurnControlService.ProviderTurnControlServiceV2Shape["steer"];
@@ -141,19 +142,21 @@ function layerExecutorFor(input: {
       ProviderTurnStartService.ProviderTurnStartServiceV2.of({
         failStartingRun: () => Effect.void,
         holdStartingRun: () => Effect.void,
-        start: () =>
-          Effect.gen(function* () {
-            yield* record("start");
-            if (
-              input.failFirstStart !== undefined &&
-              (yield* Ref.getAndSet(input.failFirstStart, false))
-            ) {
-              return yield* new ProviderTurnStartService.ProviderTurnStartError({
-                runId,
-                cause: "simulated first start failure",
-              });
-            }
-          }),
+        start:
+          input.start ??
+          (() =>
+            Effect.gen(function* () {
+              yield* record("start");
+              if (
+                input.failFirstStart !== undefined &&
+                (yield* Ref.getAndSet(input.failFirstStart, false))
+              ) {
+                return yield* new ProviderTurnStartService.ProviderTurnStartError({
+                  runId,
+                  cause: "simulated first start failure",
+                });
+              }
+            })),
       }),
     ),
     Layer.succeed(
@@ -240,6 +243,52 @@ it.effect.each([
       });
     }).pipe(Effect.provide(layer));
     assert.deepEqual(yield* Ref.get(events), dispatched);
+  }),
+);
+
+it.effect("flags the Stop when a turn that started after it could not be stopped", () =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const dispatched: Array<unknown> = [];
+    const layer = layerExecutorFor({
+      events: yield* Ref.make<ReadonlyArray<string>>([]),
+      start: ({ onStopRefused }) =>
+        onStopRefused!({
+          id: providerTurnId,
+          providerThreadId,
+          nodeId: NodeId.make("node:refused-stop"),
+          runAttemptId: attemptId,
+          nativeTurnRef: null,
+          ordinal: 1,
+          status: "running",
+          startedAt: now,
+          completedAt: null,
+        }).pipe(Effect.orDie),
+      threads: {
+        dispatch: (command) =>
+          Effect.sync(() => {
+            dispatched.push(command);
+            return { sequence: 1, storedEvents: [] };
+          }),
+      },
+    });
+    yield* Effect.gen(function* () {
+      const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+      yield* executor.execute({
+        ...restartEffect(now, { type: "detach" }),
+        id: "effect:start",
+        request: { type: "provider-turn.start", runId },
+      });
+    }).pipe(Effect.provide(layer));
+    assert.deepEqual(dispatched, [
+      {
+        type: "thread.interrupt.unresponsive",
+        commandId: CommandId.make(`effect:start:${providerTurnId}:unresponsive`),
+        threadId,
+        providerThreadId,
+        providerTurnId,
+      },
+    ]);
   }),
 );
 
