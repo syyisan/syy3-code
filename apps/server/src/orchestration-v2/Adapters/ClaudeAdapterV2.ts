@@ -349,6 +349,10 @@ const CLAUDE_AUTO_COMPACT_RESERVE_TOKENS = 33_000;
 // Copying or compacting a large session can take minutes; either one still running after this is stuck.
 const CLAUDE_BACKGROUND_COMPACTION_TIMEOUT = "20 minutes";
 
+// The SDK's forkSession loads the file with readFile, which Node refuses from 2 GiB, and then
+// reports the session as not found.
+const CLAUDE_FORK_MAX_TRANSCRIPT_BYTES = 2 ** 31 - 1;
+
 // Claude Code's isEnvTruthy.
 function isClaudeEnvTruthy(value: string | undefined): boolean {
   return value !== undefined && ["1", "true", "yes", "on"].includes(value.trim().toLowerCase());
@@ -19001,10 +19005,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         // Long sessions reach hundreds of MB, so a transcript is streamed and never held whole.
         const readTranscript = Effect.fn("ClaudeAdapterV2.readTranscript")(function* (
           nativeThreadId: string,
-          options?: ClaudeTranscriptReadOptions,
+          options?: ClaudeTranscriptReadOptions & { readonly maxBytes?: number },
         ) {
           const transcriptPath = yield* locateClaudeTranscript(nativeThreadId);
           if (transcriptPath === undefined) return undefined;
+          if (
+            options?.maxBytes !== undefined &&
+            (yield* fileSystem.stat(transcriptPath)).size > options.maxBytes
+          ) {
+            return undefined;
+          }
           const reader = claudeTranscriptReader(options);
           yield* fileSystem
             .stream(transcriptPath)
@@ -19282,7 +19292,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 "Claude runs this session with another model selection than the thread's",
               );
             }
-            const source = yield* readTranscript(sourceNativeThreadId, { live: true });
+            const source = yield* readTranscript(sourceNativeThreadId, {
+              live: true,
+              maxBytes: CLAUDE_FORK_MAX_TRANSCRIPT_BYTES,
+            });
             if (source === undefined) return null;
             const cutPoint = claudeCompactionCutPoint(source.entries);
             if (cutPoint === undefined) return null;
