@@ -1562,6 +1562,14 @@ it.layer(layerTest)("CodexDriver", (it) => {
           expect(skillHelpers.map((helper) => helper.closed)).toEqual([true, true]);
 
           yield* instance.snapshotForCwd!(codexHome);
+          // A check still running from startup would be taken for the one a file change starts.
+          yield* Stream.merge(
+            instance.snapshot.streamChanges,
+            Stream.fromEffect(instance.snapshot.getSnapshot),
+          ).pipe(
+            Stream.filter((snapshot) => snapshot.status === "ready"),
+            Stream.runHead,
+          );
           // The provider check follows any helper stop, so its snapshot marks both as done.
           const changeFile = Effect.fnUntraced(function* (path: string) {
             const before = DateTime.formatIso(yield* DateTime.now);
