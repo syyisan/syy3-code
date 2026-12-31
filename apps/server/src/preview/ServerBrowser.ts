@@ -3143,7 +3143,7 @@ const make = Effect.gen(function* () {
 
   let pointerSequence = 0;
   const pointerFor = (tab: ServerTab): ServerBrowserPage.PointerReporter | undefined => {
-    if (!hasActiveViewer(tab) && !tab.recording && !tab.desktop) return undefined;
+    if (tab.viewers.size === 0 && !tab.recording && !tab.desktop) return undefined;
     return async ({ x, y }, phase) => {
       const encoder = tab.recording?.encoder;
 

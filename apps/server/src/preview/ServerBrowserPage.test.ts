@@ -1230,13 +1230,18 @@ describe("server browser action timeout", () => {
   it.each([
     {
       action: "hover",
-      act: (page: Page) => ServerBrowserPage.hover(page, { selector: "#a", timeoutMs: 9_000 }),
+      act: (page: Page) =>
+        ServerBrowserPage.hover(page, { selector: "#a", timeoutMs: 9_000 }, async () => {}),
       last: ["#a.hover 1"],
     },
     {
       action: "drag",
       act: (page: Page) =>
-        ServerBrowserPage.drag(page, { source: "#a", target: "#b", timeoutMs: 9_000 }),
+        ServerBrowserPage.drag(
+          page,
+          { source: "#a", target: "#b", timeoutMs: 9_000 },
+          async () => {},
+        ),
       last: ["#a.dragTo 1", "#b.boundingBox 1"],
     },
   ])("gives the $action's steps one shared timeout", async ({ act, last }) => {
@@ -1321,7 +1326,7 @@ describe("server browser click", () => {
       } as unknown as Page;
 
       await expect(
-        ServerBrowserPage.click(page, { selector: "#save", timeoutMs: 100 }),
+        ServerBrowserPage.click(page, { selector: "#save", timeoutMs: 100 }, async () => {}),
       ).rejects.toBe(detached);
       expect(timeouts).toEqual([100, 40]);
       expect(clicks).toHaveLength(0);
