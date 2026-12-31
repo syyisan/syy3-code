@@ -259,7 +259,7 @@ export function removeWorktreeContents(
         );
     } catch (restoreCause) {
       throw new Error(`could not put back the files moved to '${aside}'`, {
-        cause: restoreCause,
+        cause: new AggregateError([cause, restoreCause]),
       });
     }
     if (!isInUse(cause)) throw cause;
