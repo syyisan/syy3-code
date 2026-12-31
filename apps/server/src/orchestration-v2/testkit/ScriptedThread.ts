@@ -41,7 +41,7 @@ export const make = Effect.fn("ScriptedThread.make")(function* (
     /** Runs in place of the start that would report the turn as running. */
     readonly holdStart?: (
       turn: ProviderAdapter.ProviderAdapterV2TurnInput,
-    ) => Effect.Effect<void> | undefined;
+    ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error> | undefined;
     readonly steerTurn?: ProviderAdapter.ProviderAdapterV2SessionRuntime["steerTurn"];
     readonly layer?: Parameters<typeof ProviderReplayHarness.layerWithRegistry>[2];
   } = {},
@@ -80,6 +80,7 @@ export const make = Effect.fn("ScriptedThread.make")(function* (
     started.push(turn);
     const held = options.holdStart?.(turn);
     if (held !== undefined) return yield* held;
+    if (turn.onPromptOffer !== undefined) yield* turn.onPromptOffer;
     yield* Queue.offer(events!, yield* turnUpdated(turn, "running"));
   });
 
