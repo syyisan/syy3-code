@@ -31,6 +31,9 @@ such as the update checks below.
   `off` stops it.
 - **Git and pull requests**: syy3code fetches from the remotes of repositories you have open and reads
   the status of their pull requests from your code host.
+- **Translation**: off by default. With **Translate automatically** on, the pull requests and issues
+  you open are sent to the provider of your translation model when they are in another language. See
+  [Translate pull requests and issues](./source-control.md#translate-pull-requests-and-issues).
 - **MCP server icons**: when you open **Settings → Tools**, or a thread that used one of the MCP
   servers you added, the environment asks that server's address for `/favicon.ico`, without its
   headers or keys. If there is none, it asks the main domain, such as `example.com` for

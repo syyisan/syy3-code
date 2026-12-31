@@ -1,7 +1,8 @@
 # Text generation models
 
 syy3code writes some text for you: thread titles, commit messages, pull request titles and
-descriptions, branch names, and voice transcript cleanup. Pick the model for this in
+descriptions, branch names, voice transcript cleanup, and
+[translations of pull requests and issues](./source-control.md#translate-pull-requests-and-issues). Pick the model for this in
 **Settings → Threads → Text generation model**. **Settings → Source control & issues** and
 **Settings → Voice** can each pick a different one.
 

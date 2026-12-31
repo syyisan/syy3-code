@@ -541,6 +541,35 @@ work on with the `link_issue` tool.
 
 Writing to a tracker over a remote connection requires the `source-control:write` scope.
 
+## Translate pull requests and issues
+
+Read pull requests and issues in your own language, whichever host or issue tracker they come from.
+Turn on **Settings → Source control & issues → Translate automatically** to translate titles,
+descriptions, comments, and review comments as you scroll to them. It is off by default. Text already
+in your language stays as it is; this is decided on your device, without a model.
+
+A translated text says **Translated** below it. **Show original** and **Show translation** switch
+between the two. While a translation is being written, or when it fails, you see the original.
+With automatic translation off, or for a text it left alone, choose **Translate** on that text.
+
+Code, commands, links, images, mentions, references such as `#123`, checklists, and tables stay as
+they are. If only some parts could be translated, the text says **Partly translated**.
+
+A translation is only for reading. Editing, replying, adding a comment to a chat, and what agents
+read all use the original. Checkboxes can be ticked while the original is shown.
+
+**Your text goes to a model provider.** Translating sends the text to the provider of the translation
+model, also for private repositories, and uses your plan or credits there. Choose the model and its
+effort under **Translation model**; when that is off, the text generation model is used. A small model
+is enough, and settings suggests ones you can use.
+
+Each text is translated once for a language and model, then kept on the environment for up to 90 days,
+so opening the page again costs nothing. To limit use, very long texts, and pages with a lot of text,
+stop translating by themselves and wait for you to choose **Translate**. After a failure, such as a
+used-up plan, syy3code waits 10 minutes before trying again by itself.
+
+Older servers do not translate. Update the server to use it.
+
 ## GitHub stacks
 
 The Pull requests page shows each PR's position in its GitHub stack. Open the stack badge in a
