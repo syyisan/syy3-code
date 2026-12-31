@@ -14,6 +14,7 @@ export interface DesktopWaylandOutputWorkerData {
 
 // An output that shows up within this time lets Chromium continue on Wayland.
 const OUTPUT_GRACE_MS = 3_000;
+const SOCKET_RETRY_MS = 100;
 
 const words = (...values: ReadonlyArray<number>) => Buffer.from(Uint32Array.from(values).buffer);
 // wl_display (object 1): get_registry into object 2, then sync into callback 3.
@@ -57,28 +58,36 @@ function leaveWayland(): void {
   process.kill(process.pid, "SIGKILL");
 }
 
-const socket = NodeNet.connect(
-  NodePath.resolve(process.env.XDG_RUNTIME_DIR ?? "", process.env.WAYLAND_DISPLAY || "wayland-0"),
+const socketPath = NodePath.resolve(
+  process.env.XDG_RUNTIME_DIR ?? "",
+  process.env.WAYLAND_DISPLAY || "wayland-0",
 );
-let received = Buffer.alloc(0);
 let grace: NodeJS.Timeout | undefined;
-let hasOutput = false;
 let socketFailed = false;
-// Node always emits close after an error.
-socket.on("error", () => undefined);
-socket.on("close", () => {
-  if (hasOutput) return;
-  socketFailed = true;
-  grace ??= setTimeout(leaveWayland, OUTPUT_GRACE_MS);
-});
-socket.on("connect", () => socket.write(LIST_GLOBALS));
-socket.on("data", (chunk) => {
-  received = Buffer.concat([received, chunk]);
-  if (received.includes(OUTPUT_GLOBAL)) {
-    hasOutput = true;
-    clearTimeout(grace);
-    socket.destroy();
-  } else if (received.includes(LIST_DONE)) {
+function connect(): void {
+  const socket = NodeNet.connect(socketPath);
+  let received = Buffer.alloc(0);
+  let hasOutput = false;
+  // Node always emits close after an error.
+  socket.on("error", () => undefined);
+  socket.on("close", () => {
+    if (hasOutput) return;
+    socketFailed = true;
     grace ??= setTimeout(leaveWayland, OUTPUT_GRACE_MS);
-  }
-});
+    setTimeout(connect, SOCKET_RETRY_MS);
+  });
+  socket.on("connect", () => socket.write(LIST_GLOBALS));
+  socket.on("data", (chunk) => {
+    received = Buffer.concat([received, chunk]);
+    if (received.includes(OUTPUT_GLOBAL)) {
+      hasOutput = true;
+      clearTimeout(grace);
+      socket.destroy();
+    } else if (received.includes(LIST_DONE)) {
+      socketFailed = false;
+      grace ??= setTimeout(leaveWayland, OUTPUT_GRACE_MS);
+    }
+  });
+}
+
+connect();

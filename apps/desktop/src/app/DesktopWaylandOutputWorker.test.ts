@@ -14,13 +14,16 @@ const OUTPUT = Buffer.concat([
 ]);
 
 /** Answers with `globals`, or drops the connection when there are none to give. */
-async function startUnder(globals: ReadonlyArray<Buffer> | null) {
+async function startUnder(globals: ReadonlyArray<Buffer> | null, dropFirst = false) {
   const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "wayland-output-"));
   const compositor = NodeNet.createServer((client) => {
     client.on("error", () => undefined);
-    client.once("data", () =>
-      globals === null ? client.destroy() : client.write(Buffer.concat([...globals, LIST_DONE])),
-    );
+    client.once("data", () => {
+      if (globals === null || dropFirst) {
+        dropFirst = false;
+        client.destroy();
+      } else client.write(Buffer.concat([...globals, LIST_DONE]));
+    });
   });
   try {
     await new Promise<void>((resolve) =>
@@ -54,13 +57,15 @@ new Worker(process.argv[1], { workerData: { args: [], canRestart: false } });`,
 it.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
   "stops a start that Wayland blocks only without a display or a working connection",
   async () => {
-    const [connected, disconnected, dropped] = await Promise.all([
+    const [connected, disconnected, dropped, recovered] = await Promise.all([
       startUnder([OUTPUT]),
       startUnder([]),
       startUnder(null),
+      startUnder([OUTPUT], true),
     ]);
     expect(connected).toEqual({ signal: null, problem: undefined });
     expect(disconnected).toEqual({ signal: "SIGKILL", problem: "no display is connected" });
     expect(dropped).toEqual({ signal: "SIGKILL", problem: "the display connection failed" });
+    expect(recovered).toEqual({ signal: null, problem: undefined });
   },
 );
