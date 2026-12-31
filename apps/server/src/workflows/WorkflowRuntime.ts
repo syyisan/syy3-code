@@ -412,16 +412,28 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   });
 
   const directoryMissing = yield* Ref.make(false);
+  const hasEntry = (file: string) =>
+    fileSystem.lstat(file).pipe(
+      Effect.as(true),
+      Effect.catchIf(
+        (cause) => cause.reason._tag === "NotFound",
+        () => Effect.succeed(false),
+      ),
+    );
   /** Every name in the folder, or the one file. */
   const entries = Effect.gen(function* () {
     // A folder that is not there yet is empty. One that cannot be read just now is not: it
     // fails, and what was loaded stays.
     if (!(yield* fileSystem.exists(directory))) {
-      yield* Ref.set(directoryMissing, true);
-      return [];
+      if (!(yield* hasEntry(directory))) {
+        yield* Ref.set(directoryMissing, true);
+        return [];
+      }
+      // The directory entry exists, but its link target may be temporarily unavailable.
+      yield* fileSystem.stat(directory);
     }
     if (single) {
-      return (yield* fileSystem.exists(target)) ? [path.basename(target)] : [];
+      return (yield* hasEntry(target)) ? [path.basename(target)] : [];
     }
     return (yield* fileSystem.readDirectory(directory)).toSorted();
   });

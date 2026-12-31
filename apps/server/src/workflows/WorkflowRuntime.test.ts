@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -960,24 +961,30 @@ it.effect.each(["file", "folder"] as const)(
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
-it.effect("clears a deleted workflows folder's schedules at boot without any saved runs", () =>
-  Effect.gen(function* () {
-    const { fileSystem, at, directory, database, runtime } = yield* setup();
-    const saved = Effect.flatMap(WorkflowStore.make, (store) => store.triggerIds).pipe(
-      Effect.provide(database),
-    );
-    const sweep = Effect.flatMap(Workflows.Workflows, (workflows) => workflows.sweep).pipe(
-      Effect.provide(runtime),
-      Effect.scoped,
-      Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
-    );
-    yield* fileSystem.writeFileString(at("monthly.ts"), monthly);
-    yield* sweep;
-    assert.lengthOf(yield* saved, 1);
-    yield* fileSystem.remove(directory, { recursive: true });
-    yield* sweep;
-    assert.isEmpty(yield* saved);
-  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+it.effect.each(["deleted", ...(symlinksSupported ? ["a dangling link"] : [])])(
+  "reconciles saved schedules at boot when the workflows folder is %s",
+  (folder) =>
+    Effect.gen(function* () {
+      const { fileSystem, at, directory, database, runtime } = yield* setup();
+      const saved = Effect.flatMap(WorkflowStore.make, (store) => store.triggerIds).pipe(
+        Effect.provide(database),
+      );
+      const sweep = Effect.flatMap(Workflows.Workflows, (workflows) => workflows.sweep).pipe(
+        Effect.provide(runtime),
+        Effect.scoped,
+        Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+      );
+      yield* fileSystem.writeFileString(at("monthly.ts"), monthly);
+      yield* sweep;
+      const ids = yield* saved;
+      assert.lengthOf(ids, 1);
+      yield* fileSystem.remove(directory, { recursive: true });
+      if (folder === "a dangling link") {
+        yield* fileSystem.symlink(at("../missing"), directory);
+      }
+      yield* sweep;
+      assert.deepStrictEqual(yield* saved, folder === "deleted" ? [] : ids);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect("keeps daily cursor aliases across a rename to an unreadable file", () =>
