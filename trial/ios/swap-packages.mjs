@@ -12,6 +12,8 @@ for (const name of fs.readdirSync(path.join(fork, "packages"))) {
     filter: (source) => path.basename(source) !== "node_modules",
   });
 }
+// フォークの provider-cursor が、インストールの時に使う。
+fs.cpSync(path.join(fork, "scripts/patch-cursor-sdk.ts"), path.join(upstream, "scripts/patch-cursor-sdk.ts"));
 // 上流の catalog にない版だけを足す。両方にある物は上流の版を使う。
 const catalog = (file) => {
   const lines = fs.readFileSync(file, "utf8").split("\n");

@@ -4,6 +4,8 @@ name: tmp ios trial
 on:
   push:
     branches: [trial/issue4-ios]
+    # ほかの変更の push で、動いているビルドを止めないようにする。
+    paths: [trial/ios/mac-run.txt]
 
 permissions:
   contents: read
@@ -18,54 +20,6 @@ env:
   CI: "1"
 
 jobs:
-  check:
-    name: Types and bundles (${{ matrix.app }}, ${{ matrix.packages }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        app: [mobile, mobile-nitro]
-        packages: [upstream, fork]
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with: { path: fork }
-      - name: Fetch upstream
-        run: bash fork/trial/ios/fetch-upstream.sh
-      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
-        with: { node-version-file: upstream/package.json, cache: false, run-install: false }
-      - name: Swap packages
-        if: matrix.packages == 'fork'
-        run: node fork/trial/ios/swap-packages.mjs fork upstream
-      - name: Install
-        working-directory: upstream
-        run: vp install ${{ matrix.packages == 'fork' && '--no-frozen-lockfile' || '' }} --filter=@t3tools/monorepo --filter=@t3tools/${{ matrix.app }}...
-      - name: Typecheck
-        if: ${{ !cancelled() }}
-        working-directory: upstream/apps/${{ matrix.app }}
-        run: |
-          mkdir -p "$GITHUB_WORKSPACE/logs"
-          status=0
-          ../../node_modules/.bin/effect-tsgo tsrs --noEmit > "$GITHUB_WORKSPACE/logs/types.txt" 2>&1 || status=$?
-          echo "exit $status"
-          node "$GITHUB_WORKSPACE/fork/trial/ios/count-errors.mjs" "$GITHUB_WORKSPACE/logs/types.txt" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Bundle JavaScript
-        if: ${{ !cancelled() }}
-        working-directory: upstream/apps/${{ matrix.app }}
-        run: |
-          status=0
-          if [ "${{ matrix.app }}" = mobile ]; then
-            EXPO_NO_GIT_STATUS=1 APP_VARIANT=production vp exec expo export --platform ios --output-dir "$RUNNER_TEMP/export" > "$GITHUB_WORKSPACE/logs/bundle.txt" 2>&1 || status=$?
-          else
-            vp run bundle:check > "$GITHUB_WORKSPACE/logs/bundle.txt" 2>&1 || status=$?
-          fi
-          tail -60 "$GITHUB_WORKSPACE/logs/bundle.txt"
-          echo "bundle exit $status" | tee -a "$GITHUB_STEP_SUMMARY"
-          exit $status
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with: { name: "check-${{ matrix.app }}-${{ matrix.packages }}", path: logs, retention-days: 14 }
-
   build:
     name: Build (${{ matrix.app }}, ${{ matrix.packages }})
     runs-on: xcode-27
