@@ -81,6 +81,20 @@ const unpackCrafted = Effect.fnUntraced(function* (archive: Uint8Array, options 
   return { result, wrote: after.filter((name) => !before.includes(name)) };
 });
 
+/** An extended header, whose fields replace those of the entry after it. */
+const extended = (fields: Readonly<Record<string, string>>): Crafted => ({
+  path: "PaxHeader",
+  type: "ExtendedHeader",
+  body: Object.entries(fields)
+    .map(([key, value]) => {
+      const rest = Buffer.byteLength(` ${key}=${value}\n`);
+      let length = rest;
+      while (rest + `${length}`.length !== length) length = rest + `${length}`.length;
+      return `${length} ${key}=${value}\n`;
+    })
+    .join(""),
+});
+
 describe("HandoffScratch", () => {
   it.live("a packed folder unpacks with its files, empty folders, modes and dates", () =>
     Effect.gen(function* () {
@@ -159,6 +173,31 @@ describe("HandoffScratch", () => {
     ["a pipe", craft([{ path: "pipe", type: "FIFO" }])],
     ["a Git folder", craft([{ path: ".git/" }])],
     ["a Git folder in capitals", craft([{ path: "a/" }, { path: "a/.GIT/" }])],
+    [
+      "a parent path in an extended header",
+      craft([extended({ path: "../escaped" }), { path: "a", body: "x" }]),
+    ],
+    [
+      "a parent path in a long name",
+      craft([
+        { path: "L", type: "NextFileHasLongPath", body: "../escaped" },
+        { path: "a", body: "x" },
+      ]),
+    ],
+    [
+      "two names for one file",
+      craft([
+        { path: "L", type: "NextFileHasLongPath", body: "a" },
+        extended({ path: "b" }),
+        { path: "c", body: "x" },
+      ]),
+    ],
+    [
+      "a link target in an extended header",
+      craft([extended({ linkpath: "../upload.tar" }), { path: "link", type: "SymbolicLink" }]),
+    ],
+    ["a sparse file", craft([extended({ "GNU.sparse.major": "1" }), { path: "a", body: "x" }])],
+    ["a folder with a body", craft([{ path: "a/", type: "Directory", body: "x" }])],
     ["a control character", craft([{ path: "a\nb", body: "x" }])],
     [
       "the same file twice",
@@ -359,6 +398,20 @@ describe("HandoffScratch", () => {
         expect(result).toMatchObject({ failure: { code: "invalid_request" } });
         expect(wrote).toEqual([]);
       }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.live("an entry for each of many long names is within the header limit", () =>
+    Effect.gen(function* () {
+      const { fs, path, root, scratch, folder, landing } = yield* makeRoot;
+      const names = Array.from({ length: 9_000 }, (_, index) => `${index}-${"n".repeat(200)}`);
+      yield* Effect.forEach(names, (name) => fs.writeFileString(path.join(folder, name), ""), {
+        concurrency: 64,
+        discard: true,
+      });
+      const packed = yield* HandoffScratch.pack(scratch, folder, root);
+      yield* HandoffScratch.unpack(packed.bundlePath, landing, trusted);
+      expect((yield* fs.readDirectory(landing)).length).toBe(names.length);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
   it.live("extended headers have their own limits", () =>

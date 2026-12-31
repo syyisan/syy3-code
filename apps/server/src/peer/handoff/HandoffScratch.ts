@@ -239,81 +239,64 @@ const unsafe = () => refusal("The No project folder could not be unpacked safely
 
 /** Every entry of an archive `pack` made, or null for an archive it could not have made. */
 const readEntries = (archive: Uint8Array): ReadonlyArray<Entry> | null => {
-  // pack always starts with the "./" directory. Reject compression before tar can auto-detect it.
+  // pack always starts with the "./" directory, so a compressed archive is not one of its own.
   if (archive.byteLength > MAX_HANDOFF_BUNDLE_BYTES || archive[0] !== 0x2e || archive[1] !== 0x2f) {
     return null;
   }
   const entries: Array<Entry> = [];
   const seen = new Map<string, "file" | "directory">();
-  let refused = false;
-  let ended = false;
-  const refuse = () => {
-    refused = true;
-  };
+  let chunks: Array<Uint8Array> = [];
+  // Where the last entry ends. Up to the next one there are only extended headers.
+  let entryEnd = 0;
   let headerBytes = 0;
-  const parser = new Tar.Parser({
-    strict: true,
-    maxMetaEntrySize: MAX_HEADER_BYTES,
-    zstd: false,
-    brotli: false,
-    filter: (name, entry) => {
-      if (refused || !("type" in entry)) return false;
-      const directory = entry.type === "Directory";
-      if (name === "./" && directory) return false;
-      const path = name.replace(/^\.\//, "").replace(/\/$/, "");
-      const segments = path.split("/");
-      const parent = segments.slice(0, -1).join("/");
-      if (
-        (entry.type !== "File" && !directory) ||
-        (directory && entry.size > 0) ||
-        segments.some((name) => invalidName(name) || leftOut(name)) ||
-        seen.has(path) ||
-        // pack lists a folder before what is in it, so an unlisted parent never adds folders.
-        (parent !== "" && seen.get(parent) !== "directory") ||
-        seen.size >= MAX_SCRATCH_ENTRIES
-      ) {
-        refuse();
-        return false;
-      }
-      seen.set(path, directory ? "directory" : "file");
-      return true;
-    },
-    onReadEntry: (entry) => {
-      const chunks: Array<Uint8Array> = [];
-      entries.push({
-        path: entry.path.replace(/^\.\//, "").replace(/\/$/, ""),
-        directory: entry.type === "Directory",
-        mode: (entry.mode ?? 0) & 0o777,
-        modified: entry.mtime,
-        chunks,
-      });
-      entry.on("data", (chunk) => void chunks.push(chunk));
-    },
-  });
-  parser.on("ignoredEntry", (entry: Tar.ReadEntry) => {
-    // An unknown kind of entry never reaches the filter.
-    if (entry.path !== "./") refuse();
-  });
-  parser.on("meta", (header: string) => {
-    headerBytes += header.length;
-    if (headerBytes > MAX_HEADERS_BYTES) refuse();
-  });
-  parser.on("error", refuse);
-  parser.on("end", () => {
-    ended = true;
-  });
+  const parser = new Tar.Parser({ strict: true, maxMetaEntrySize: MAX_HEADER_BYTES });
   try {
-    const bytes = Buffer.from(archive.buffer, archive.byteOffset, archive.byteLength);
     // In parts, so a refused archive is not read to its end.
-    for (let at = 0; at < bytes.byteLength; at += 1024 * 1024) {
-      parser.write(bytes.subarray(at, at + 1024 * 1024));
-      if (refused) return null;
+    for (let at = 0; at < archive.byteLength; at += 1024 * 1024) {
+      parser.push(archive.subarray(at, at + 1024 * 1024));
+      if (at + 1024 * 1024 >= archive.byteLength) parser.end();
+      for (let event = parser.next(); event !== undefined; event = parser.next()) {
+        if (event.type === "end") return entries;
+        if (event.type === "body") chunks.push(event.data);
+        if (event.type !== "entry") continue;
+        const { entry } = event;
+        // The parser is past the entry's own header. The first extended header and its padding
+        // are not counted, so an entry with one is never over by its name's length alone.
+        headerBytes += Math.max(0, parser.offset - 512 - entryEnd - 1024);
+        if (headerBytes > MAX_HEADERS_BYTES) return null;
+        entryEnd = parser.offset + Math.ceil(entry.size / 512) * 512;
+        const directory = entry.type === "Directory";
+        if (entry.path === "./" && directory) continue;
+        const path = entry.path.replace(/^\.\//, "").replace(/\/$/, "");
+        const segments = path.split("/");
+        const parent = segments.slice(0, -1).join("/");
+        if (
+          (entry.type !== "File" && !directory) ||
+          (directory && entry.size > 0) ||
+          segments.some((name) => invalidName(name) || leftOut(name)) ||
+          seen.has(path) ||
+          // pack lists a folder before what is in it, so an unlisted parent never adds folders.
+          (parent !== "" && seen.get(parent) !== "directory") ||
+          seen.size >= MAX_SCRATCH_ENTRIES
+        ) {
+          return null;
+        }
+        seen.set(path, directory ? "directory" : "file");
+        chunks = [];
+        entries.push({
+          path,
+          directory,
+          mode: (entry.mode ?? 0) & 0o777,
+          modified: entry.mtime,
+          chunks,
+        });
+      }
+      if (headerBytes + parser.offset - entryEnd > MAX_HEADERS_BYTES) return null;
     }
-    parser.end();
   } catch {
-    return null;
+    // Strict: the parser throws at whatever it cannot read, or could read in two ways.
   }
-  return refused || !ended ? null : entries;
+  return null;
 };
 
 // An archive is held in memory while it is checked, so only one is at a time.
