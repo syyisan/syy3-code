@@ -554,6 +554,7 @@ function unavailableRequirement(
 }
 
 function repositoryReadError(
+  requirementOf: UnavailableRequirementOf,
   repository: string,
   error: PullRequestProviderError | null | undefined,
 ): string {
@@ -563,9 +564,14 @@ function repositoryReadError(
   if (error?.reason === "rate-limited") {
     return `${repository} could not be read due to a rate limit. Try again later.`;
   }
-  return error?.accessHint === undefined
+  // A signed-out account is named here only: its host counts as configured while another account works.
+  const reason =
+    error && isProviderUnusable(error)
+      ? unavailableRequirement(requirementOf, error)
+      : error?.accessHint;
+  return reason === undefined
     ? `${repository} could not be read.`
-    : `${repository} could not be read. ${error.accessHint}`;
+    : `${repository} could not be read. ${reason}`;
 }
 
 function providerDetail(
@@ -1767,7 +1773,7 @@ export const make = Effect.gen(function* () {
                   {
                     projectId: project.project.id,
                     projectTitle: project.project.title,
-                    message: repositoryReadError(project.repository, error),
+                    message: repositoryReadError(requirementOf, project.repository, error),
                   },
                 ],
                 // A continuation keeps its cursor so the next load retries the slice that failed.
@@ -1997,7 +2003,11 @@ export const make = Effect.gen(function* () {
       .map((project) => ({
         projectId: project.project.id,
         projectTitle: project.project.title,
-        message: repositoryReadError(project.repository, viewerResultFor(project)?.error),
+        message: repositoryReadError(
+          requirementOf,
+          project.repository,
+          viewerResultFor(project)?.error,
+        ),
       }));
     if (readable.length === 0) {
       const listResult: PullRequestListResult = {

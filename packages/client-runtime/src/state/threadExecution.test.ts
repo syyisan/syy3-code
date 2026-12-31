@@ -720,8 +720,36 @@ describe("presentRunStop", () => {
       state: "unresponsive",
     },
   ])("presents $name", ({ runs, turnItems, state }) => {
-    expect(presentRunStop({ runs, turnItems })?.state ?? null).toBe(state);
+    expect(presentRunStop({ ...v2Projection, runs, turnItems })?.state ?? null).toBe(state);
   });
+
+  it.each([
+    { turn: "running", session: "ready", background: false },
+    { turn: "interrupted", session: "ready", background: true },
+    { turn: "running", session: "stopped", background: true },
+    { turn: "running", session: null, background: true },
+  ] as const)(
+    "tells a turn that ignored Stop from its background work: turn $turn, session $session",
+    ({ turn, session, background }) => {
+      const stopped = {
+        ...running,
+        status: "interrupted" as const,
+        completedAt: now,
+        activeAttemptId: "attempt",
+      };
+      const projection = {
+        runs: [stopped],
+        turnItems: [
+          { ...request, unresponsiveAt: DateTime.add(now, { seconds: 30 }) },
+          signal("run_interrupt_result", running.id),
+        ],
+        providerTurns: [{ runAttemptId: "attempt", status: turn }],
+        providerThreads: [{ id: running.providerThreadId, providerSessionId: "session" }],
+        providerSessions: session === null ? [] : [{ id: "session", status: session }],
+      } as unknown as Parameters<typeof presentRunStop>[0];
+      expect(presentRunStop(projection)).toMatchObject({ state: "unresponsive", background });
+    },
+  );
 });
 
 describe("deriveRunlessWorkStartedAt", () => {

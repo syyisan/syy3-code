@@ -34,10 +34,11 @@ import {
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as Persistence from "../platform/persistence.ts";
-import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
+import { EnvironmentRpcRequestObserver, EnvironmentRpcUnavailableError } from "../rpc/client.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { createGitEnvironmentAtoms } from "./git.ts";
+import { runAtomCommand } from "./runtime.ts";
 
 import {
   commitVcsRefsRefresh,
@@ -1235,9 +1236,10 @@ describe("resolveQuickAction", () => {
 });
 
 describe("createWorktreeWhileTyping", () => {
-  it.effect("asks once while typing, and only a machine that prepares worktrees", () =>
+  it.effect("asks once while typing, unobserved, and only a machine that prepares worktrees", () =>
     Effect.gen(function* () {
       const requests = yield* Queue.unbounded<unknown>();
+      const observed: string[] = [];
       const client = {
         [WS_METHODS.vcsCreateWorktree]: (input: unknown) =>
           Queue.offer(requests, input).pipe(Effect.andThen(Effect.never)),
@@ -1257,9 +1259,16 @@ describe("createWorktreeWhileTyping", () => {
       } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"];
       const atoms = createVcsEnvironmentAtoms(
         Atom.runtime(
-          Layer.merge(
+          Layer.mergeAll(
             Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
             Layer.succeed(Persistence.EnvironmentCacheStore, cacheWithRefs(Option.none())),
+            Layer.succeed(EnvironmentRpcRequestObserver, {
+              observe: ({ method }) =>
+                Effect.sync(() => {
+                  observed.push(method);
+                  return Effect.void;
+                }),
+            }),
           ),
         ),
       );
@@ -1294,6 +1303,18 @@ describe("createWorktreeWhileTyping", () => {
         })),
       );
       expect(yield* Queue.size(requests)).toBe(0);
+      expect(observed).toEqual([]);
+
+      // A worktree somebody waits for uses the same method and stays observed.
+      const input = { cwd: "/repo", refName: "main", path: null };
+      void runAtomCommand(
+        registry,
+        atoms.createWorktree,
+        { environmentId: TARGET.environmentId, input },
+        { reportFailure: false },
+      );
+      expect(yield* Queue.take(requests)).toEqual(input);
+      expect(observed).toEqual([WS_METHODS.vcsCreateWorktree]);
     }),
   );
 });

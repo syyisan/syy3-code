@@ -14860,6 +14860,7 @@
     },
     " ist auf dem Server gesetzt und ersetzt das Standardkonto, bis die Variable entfernt wird. Überschreibungen behalten ihr eigenes Konto."
   ],
+  "9063f7cc03abe836": "Einige Pull Requests konnten nicht geladen werden",
   "64e3491a7ce31a52": "Übersetzung",
   "8419f7b221f44fe0": "Aktualisiere {environments}, um Pull Requests und Issues zu übersetzen.",
   "bcc062de05c300a7": "Sprache der Oberfläche ({language})",

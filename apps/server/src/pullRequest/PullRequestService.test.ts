@@ -4690,6 +4690,55 @@ it.effect("reads a workspace larger than one search in chunks, and merges them",
     assert.strictEqual(result.entries.length, 101);
   }),
 );
+it.effect("says why a repository whose account is signed out is missing beside readable rows", () =>
+  Effect.gen(function* () {
+    const detail = "No GitHub credential for work on github.com.";
+    const service = yield* makeService({
+      projects: [
+        project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        project({ id: "p2", title: "docs", workspaceRoot: "/b", repository: "acme/docs" }),
+      ],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          unavailableRequirement: { missing: "Install the GitHub CLI." },
+          credentialScope: ({ repository }) =>
+            Effect.succeed(repository === "acme/docs" ? "work" : ""),
+          getViewer: ({ repository }) =>
+            repository === "acme/docs"
+              ? Effect.fail(
+                  new PullRequestProviderError({
+                    provider: SourceControlProviderKind.make("github"),
+                    operation: "getViewer",
+                    reason: "unauthenticated",
+                    detail,
+                  }),
+                )
+              : Effect.succeed("personal"),
+          listChangeRequests: () =>
+            Effect.succeed({
+              items: [changeRequest(5, "2026-07-01T00:00:00Z")],
+              truncated: false,
+              continues: false,
+            }),
+        }),
+      ],
+    });
+
+    const result = yield* service.list({ state: "open" });
+
+    assert.deepStrictEqual(
+      result.entries.map((entry) => entry.repository),
+      ["acme/web"],
+    );
+    assert.deepStrictEqual(result.errors, [
+      {
+        projectId: "p2" as ProjectId,
+        projectTitle: "docs",
+        message: `acme/docs could not be read. ${detail}`,
+      },
+    ]);
+  }),
+);
 it.effect("asks on its own for a repository a search could not vouch for", () =>
   Effect.gen(function* () {
     const separately: string[] = [];

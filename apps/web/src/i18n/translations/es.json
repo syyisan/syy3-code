@@ -14855,6 +14855,7 @@
     },
     " está definida en el servidor, así que sustituye a la cuenta predeterminada hasta que se quite. Las anulaciones conservan su propia cuenta."
   ],
+  "9063f7cc03abe836": "No se pudieron cargar algunas pull requests",
   "64e3491a7ce31a52": "Traducción",
   "8419f7b221f44fe0": "Actualiza {environments} para traducir pull requests e issues.",
   "bcc062de05c300a7": "Idioma de la interfaz ({language})",

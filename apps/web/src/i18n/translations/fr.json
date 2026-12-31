@@ -14859,6 +14859,7 @@
     },
     " est défini sur le serveur et remplace le compte par défaut tant qu’il n’est pas supprimé. Les remplacements gardent leur propre compte."
   ],
+  "9063f7cc03abe836": "Certaines pull requests n’ont pas pu être chargées",
   "64e3491a7ce31a52": "Traduction",
   "8419f7b221f44fe0": "Mettez à jour {environments} pour traduire les pull requests et les issues.",
   "bcc062de05c300a7": "Langue de l’interface ({language})",

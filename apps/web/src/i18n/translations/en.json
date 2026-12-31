@@ -14873,6 +14873,7 @@
     },
     " is set on the server, so it replaces the default account until it is unset. Overrides keep their own login."
   ],
+  "9063f7cc03abe836": "Some pull requests could not be loaded",
   "64e3491a7ce31a52": "Translation",
   "8419f7b221f44fe0": "Update {environments} to translate pull requests and issues.",
   "bcc062de05c300a7": "Interface language ({language})",

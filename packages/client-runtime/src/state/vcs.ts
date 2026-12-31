@@ -35,6 +35,7 @@ import {
   subscribeVcsBranch,
   refreshVcsBranch,
   type EnvironmentRpcInput,
+  EnvironmentRpcRequestObserver,
 } from "../rpc/client.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
 import { vcsCommandConcurrency, vcsCommandScheduler } from "./vcsCommandScheduler.ts";
@@ -526,6 +527,13 @@ export function createVcsEnvironmentAtoms<R, E>(
     createWorktreeAhead: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vcs:create-worktree-ahead",
       tag: WS_METHODS.vcsCreateWorktree,
+      // Stays open until the draft is sent, so an observer would report it as slow.
+      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.vcsCreateWorktree>) =>
+        requestGuarded(WS_METHODS.vcsCreateWorktree, input).pipe(
+          Effect.provideService(EnvironmentRpcRequestObserver, {
+            observe: () => Effect.succeed(Effect.void),
+          }),
+        ),
       concurrency: { mode: "singleFlight", key: (target) => JSON.stringify(target) },
     }),
     worktreeSetup: createEnvironmentSubscriptionAtomFamily(runtime, {

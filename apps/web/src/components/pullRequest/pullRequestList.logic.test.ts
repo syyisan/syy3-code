@@ -25,6 +25,7 @@ import {
   pullRequestEntryKey,
   pullRequestListAnsweredEmpty,
   pullRequestProjectKey,
+  mergePullRequestListErrors,
   unavailablePullRequestProjects,
   groupPullRequestsByInvolvement,
   pullRequestStatsBatches,
@@ -1443,4 +1444,19 @@ describe("isPullRequestSearchShortcut", () => {
   ] as const)("%s", (_, event, expected) => {
     expect(isPullRequestSearchShortcut(event)).toBe(expected);
   });
+});
+
+it("keeps a project the first page could not read while a later page reports its own", () => {
+  const error = (environmentId: EnvironmentId, id: string, message: string) => ({
+    environmentId,
+    projectId: id as ProjectId,
+    projectTitle: id,
+    message,
+  });
+  expect(
+    mergePullRequestListErrors(
+      [error(ENV_1, "docs", "signed out"), error(ENV_1, "web", "first page")],
+      [error(ENV_1, "web", "later page"), error(ENV_2, "web", "other machine")],
+    ).map(({ message }) => message),
+  ).toEqual(["signed out", "later page", "other machine"]);
 });

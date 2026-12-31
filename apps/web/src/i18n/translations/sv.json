@@ -14867,6 +14867,7 @@
     },
     " är satt på servern, så den ersätter standardkontot tills den tas bort. Åsidosättningar behåller sitt eget konto."
   ],
+  "9063f7cc03abe836": "Vissa pull requests kunde inte läsas in",
   "64e3491a7ce31a52": "Översättning",
   "8419f7b221f44fe0": "Uppdatera {environments} för att översätta pull requests och ärenden.",
   "bcc062de05c300a7": "Gränssnittets språk ({language})",

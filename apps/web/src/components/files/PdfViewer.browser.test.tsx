@@ -783,12 +783,17 @@ it("uses a password sent while a reconnect is loading the PDF again", async () =
   await password.fill("open me");
   const reload = Promise.withResolvers<void>();
   const load = globalThis.fetch;
-  using fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    await reload.promise;
+  // The app's connection runtime looks for a server every 3 s, so other requests can land here.
+  let reloads = 0;
+  using _fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    if (input === src) {
+      reloads++;
+      await reload.promise;
+    }
     return load(input, init);
   });
   await screen.rerender(<PdfViewer src={src} title="Locked PDF" reconnects={1} />);
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(reloads).toBe(1);
   await screen.getByRole("button", { name: "Unlock" }).click();
   reload.resolve();
   await expect.element(screen.getByText("Unlocked PDF")).toBeVisible();

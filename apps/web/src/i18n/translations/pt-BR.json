@@ -14859,6 +14859,7 @@
     },
     " está definida no servidor, então substitui a conta padrão até ser removida. As substituições mantêm a própria conta."
   ],
+  "9063f7cc03abe836": "Não foi possível carregar alguns pull requests",
   "64e3491a7ce31a52": "Tradução",
   "8419f7b221f44fe0": "Atualize {environments} para traduzir pull requests e issues.",
   "bcc062de05c300a7": "Idioma da interface ({language})",
