@@ -44,7 +44,8 @@ const EXPECTED = {
 };
 
 describe.skipIf(electron === null)("preview guest recordings", () => {
-  it("records each page's background as the screen shows it", async () => {
+  // oxlint-disable-next-line t3code/no-test-timeout-or-unreasoned-skip -- Starts a real Electron app that a slow CI runner stretches past 15 s; its own 60 s limit must end first to report why.
+  it("records each page's background as the screen shows it", { timeout: 75_000 }, async () => {
     const profile = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "webview-recording-"));
     try {
       const env = { ...process.env };
