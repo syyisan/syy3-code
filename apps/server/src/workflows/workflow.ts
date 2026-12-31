@@ -576,7 +576,9 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
     name: `wait/${name}/open`,
     execute: Effect.gen(function* () {
       const timeout =
-        options.timeout === undefined ? undefined : Duration.fromInputUnsafe(options.timeout);
+        options.timeout === undefined
+          ? undefined
+          : durationOf(`${kind}("${name}")'s timeout`, options.timeout);
       // As with a signal's ttl, a negative infinite timeout has already passed.
       const deadline =
         timeout === undefined || (!Duration.isFinite(timeout) && !Duration.isNegative(timeout))
