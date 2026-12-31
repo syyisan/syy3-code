@@ -314,6 +314,9 @@ it("adds a pasted image's chip after the text being composed beside it is commit
   const target = DraftId.make("intake-composition");
   const store = useComposerDraftStore.getState();
   using _draft = { [Symbol.dispose]: () => store.clearComposerContent(target) };
+  // regression: PR #1268 a composition left open past the Android limit had its text doubled
+  const limit = new AbortController();
+  using _timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
   const compressed = deferred<void>();
   compression.prepare.mockReset().mockImplementation(async (file: File) => {
     await compressed.promise;
@@ -325,6 +328,7 @@ it("adds a pasted image's chip after the text being composed beside it is commit
     const [draft, setDraft] = useState({ value: prompt, cursor: prompt.length });
     return (
       <ComposerPromptEditorTiptap
+        draftKey={target}
         editorRef={composerEditorRef}
         value={draft.value}
         cursor={draft.cursor}
@@ -399,6 +403,7 @@ it("adds a pasted image's chip after the text being composed beside it is commit
   await act(async () => compressed.resolve());
   await compose("にほんご");
   await vi.waitFor(() => expect(prompt).toBe("abc にほんご"));
+  await act(async () => limit.abort());
   expect(visiblePreparing(target)).toHaveLength(1);
 
   await act(async () => {

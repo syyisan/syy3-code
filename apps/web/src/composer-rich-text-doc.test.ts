@@ -350,6 +350,8 @@ describe("composer rich text document model", () => {
     "@README.md explain this",
     '@"docs/My File.md" and $my-skill please',
     "snake_case stays literal",
+    "@@ -20,3 +20,3 @@\n function cn() {\n-  return a;\n+  return b;\n }",
+    "@@ -1,5 +1,5 @@\n import a;\n\n function f() {\n-  return a;\n+  return b;\n }",
     "unmatched ** stays literal",
     "**bold** then @README.md then *italic*",
   ])("round-trips %s through a real ProseMirror document", (value) => {
@@ -641,6 +643,20 @@ describe("composer rich text document model", () => {
       expect(flatToMarkdown(map, "quoted".length + 1)).toBe("> quoted\n\n".length);
       expect(flatToPm(map, "quoted".length + 1)).toBe(doc.child(0).nodeSize + 1);
     });
+  });
+
+  it("resumes Markdown list separation immediately after a unified diff hunk", () => {
+    const hunk = "@@ -1 +1 @@\n-  before\n+  after";
+    expect(roundTrip(hunk + "\n- item\nprose").value).toBe(hunk + "\n- item\n\nprose");
+  });
+
+  it.each([
+    ["with room for it", "@@ -1,9 +1,9 @@\n fn\n\n- item\n- next", "bulletList"],
+    ["with no old lines", "@@ -0,0 +1,5 @@\n+foo\n\n- item\n- next", "bulletList"],
+    ["straddling the old range", "@@ -1,3 +1,5 @@\n fn\n\n- [ ] run\n- [ ] update", "taskList"],
+  ])("reads a list below a cut-off hunk %s", (_kind, value, type) => {
+    const { content } = buildDocJson(value, () => ({ label: "", description: null }));
+    expect(content.at(-1)).toMatchObject({ type, content: [{}, {}] });
   });
 
   describe("a paragraph after a list", () => {
@@ -1000,6 +1016,43 @@ describe("serializeSelection", () => {
   ])("omits the marker of a parent item whose text is not selected: %j", (value, first, copied) => {
     expect(copy(value, first, "five")).toBe(copied);
   });
+
+  it.each([
+    ["> Alpha\n\nBravo", "\n\nBravo"],
+    ["- [x] Alpha\n- [ ] Bravo", "\n- [ ] Bravo"],
+    ["- Alpha\n  - Bravo", "\n  - Bravo"],
+  ])(
+    "copies no marker of a block whose text ends where the selection starts: %j",
+    (value, copied) => {
+      const doc = ProseMirrorNode.fromJSON(
+        schema,
+        buildDocJson(value, (name) => ({ label: name, description: null })),
+      );
+      let from = -1;
+      doc.descendants((node, pos) => {
+        if (node.isText && node.text === "Alpha") from = pos + node.nodeSize;
+      });
+      expect(serializeSelection(doc, from, doc.content.size - 1)).toBe(copied);
+    },
+  );
+
+  it.each([
+    ["- Alpha\n- Bravo", "- Alpha\n"],
+    ["Alpha\n\n> Bravo", "Alpha\n\n"],
+  ])(
+    "copies no marker of the block the selection only reaches the start of: %j",
+    (value, copied) => {
+      const doc = ProseMirrorNode.fromJSON(
+        schema,
+        buildDocJson(value, (name) => ({ label: name, description: null })),
+      );
+      const starts: number[] = [];
+      doc.descendants((node, pos) => {
+        if (node.isText) starts.push(pos);
+      });
+      expect(serializeSelection(doc, starts[0]!, starts[1]!)).toBe(copied);
+    },
+  );
 });
 
 describe("pasting into a list item or quote", () => {

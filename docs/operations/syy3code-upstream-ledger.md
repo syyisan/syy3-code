@@ -391,6 +391,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1208 0.1.18 の残り、束 E: 添付ファイルの文の取り出し](upstream-ledger/syy3-1208-e.md)
 - [#1208 送信を押したときに、新しいスレッドのワークツリーができている](upstream-ledger/syy3-1208-prewarm.md)
 - [#1210 React の変換ツールの更新](upstream-ledger/syy3-1210.md)
+- [#1175 組 1: 入力欄の編集、貼り付け、カーソル](upstream-ledger/syy3-1175-editor.md)
 - [#1157 削除したスレッドの、端末に残った写しの削除](upstream-ledger/syy3-1157.md)
 - [#1193 ウィンドウを閉じても、トレイに残して動かし続ける](upstream-ledger/syy3-1193.md)
 - [#1143 使う GitHub アカウントをリポジトリごとに選ぶ](upstream-ledger/syy3-1143.md)
