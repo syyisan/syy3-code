@@ -418,9 +418,9 @@ describe("server browser element refs", () => {
     const dialog = new Promise<import("playwright-core").Dialog>((resolve) =>
       page.once("dialog", resolve),
     );
-    await ServerBrowserPage.press(page, { modifiers: ["Control"], key: "Enter" }, 1_000);
+    await ServerBrowserPage.press(page, { modifiers: ["Control"], key: "Enter" });
     await (await dialog).accept();
-    await ServerBrowserPage.press(page, { key: "a" }, 1_000);
+    await ServerBrowserPage.press(page, { key: "a" });
     expect(await page.evaluate("keys")).toEqual([
       ["Control", true],
       ["Enter", true],
