@@ -1,4 +1,4 @@
-# Temporary (run 4): removed before the pull request is final (#1117).
+# Temporary (run 5): removed before the pull request is final (#1117).
 name: tmp mac tests
 
 on:
@@ -74,7 +74,7 @@ jobs:
           set -o pipefail
           failed=()
           # One at a time, so a failure does not hide the packages after it.
-          for manifest in apps/desktop packages/* infra/* scripts oxlint-plugin-t3code; do
+          for manifest in apps/desktop packages/* infra/task-cache scripts oxlint-plugin-t3code; do
             [ -n "$(node -p "require('./$manifest/package.json').scripts?.test ?? ''")" ] || continue
             echo "::group::$manifest"
             (cd "$manifest" && pnpm run test) 2>&1 | tee -a "$RUNNER_TEMP/out/packages.log" || failed+=("$manifest")
