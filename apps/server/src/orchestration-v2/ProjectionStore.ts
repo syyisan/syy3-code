@@ -6707,14 +6707,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                           AND json_extract(task.payload_json, '$.result') IS NULL
                         ELSE 0 END
                   ) OR (
-                    -- The original task still waits for the latest unheld work.
-                    (SELECT status FROM orchestration_v2_projection_runs
-                     WHERE thread_id = child.thread_id
-                       AND NOT (status = 'queued' AND CASE WHEN json_valid(payload_json)
-                         THEN json_extract(payload_json, '$.queueHeld') IS 1
-                         ELSE 0 END)
-                     ORDER BY ordinal DESC LIMIT 1
-                    ) IN ('completed', 'interrupted', 'failed', 'cancelled', 'rolled_back')
+                    (
+                      (SELECT status FROM orchestration_v2_projection_runs
+                       WHERE thread_id = child.thread_id
+                         AND NOT (status = 'queued' AND CASE WHEN json_valid(payload_json)
+                           THEN json_extract(payload_json, '$.queueHeld') IS 1
+                           ELSE 0 END)
+                       ORDER BY ordinal DESC LIMIT 1
+                      ) IN ('completed', 'interrupted', 'failed', 'cancelled', 'rolled_back')
+                      -- A failed run may have left unheld automatic work blocked by a limit.
+                      OR (SELECT status FROM orchestration_v2_projection_runs
+                          WHERE thread_id = child.thread_id AND status <> 'queued'
+                            AND NOT (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NULL)
+                          ORDER BY (completed_at IS NULL) DESC, completed_at DESC, ordinal DESC, run_id DESC
+                          LIMIT 1
+                      ) = 'failed'
+                    )
                     AND NOT EXISTS (
                       SELECT 1 FROM orchestration_v2_projection_context_transfers
                       WHERE source_thread_id = child.thread_id
