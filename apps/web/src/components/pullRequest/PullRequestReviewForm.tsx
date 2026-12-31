@@ -2,16 +2,18 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import type { EnvironmentId, PullRequestRef, PullRequestReviewVerdict } from "@t3tools/contracts";
 import { CheckIcon, MessageSquareIcon, XCircleIcon, XIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { useEffect, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { m } from "~/i18n/messages";
 
+import { useStableCallback } from "~/hooks/useStableCallback";
 import { TextFieldSpeechControls, useTextFieldSpeech } from "~/speech/useTextFieldSpeech";
 import { pullRequestEnvironment } from "~/state/pullRequests";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 
 import { isCommentSubmitShortcut } from "../diffs/commentSubmitShortcut";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
+import { useConfirmSend } from "../translation/ContentTranslation";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { toastManager } from "../ui/toast";
@@ -133,16 +135,50 @@ export function PullRequestReviewForm({
     reportFailure: false,
   });
 
+  const confirmSend = useConfirmSend();
+  const shownHead = useStableCallback(() => headSha);
+  const submittingRef = useRef(false);
+
   const offered = VERDICTS.filter((verdict) => verdicts.includes(verdict.value));
   const selectedVerdict =
     offered.find((verdict) => verdict.value === requestedVerdict) ?? offered[0];
 
   const submit = async (verdict: (typeof VERDICTS)[number], text: string) => {
-    const submittedComments = usePullRequestReviewStore.getState().drafts[reviewKey] ?? [];
-    if (pending || !canSubmit(verdict.value, text, submittedComments.length)) return;
+    const draft = usePullRequestReviewStore.getState().drafts[reviewKey];
+    const submittedComments = draft ?? [];
+    if (
+      pending ||
+      submittingRef.current ||
+      !canSubmit(verdict.value, text, submittedComments.length)
+    )
+      return;
     // Dictation can finish after the draft or the head changed.
     if (commentsFromOtherHeads(submittedComments, headSha).length > 0) return;
     const submittedBody = text;
+    // Dictated text can arrive before the field reports it.
+    setSummary(reviewKey, text);
+    const hasSummary = text.trim().length > 0;
+    const confirmed = await confirmSend({
+      texts: [
+        ...(hasSummary ? [{ label: gt("Review summary"), text }] : []),
+        ...submittedComments.map((comment) => ({
+          label: commentLocation(comment),
+          text: comment.body,
+        })),
+      ],
+      field: textareaRef,
+      isCurrent: () => {
+        const { summaries, drafts } = usePullRequestReviewStore.getState();
+        return (
+          (summaries[reviewKey] ?? "") === text &&
+          drafts[reviewKey] === draft &&
+          shownHead() === headSha
+        );
+      },
+    });
+    if (confirmed === null || submittingRef.current) return;
+    const outgoingComments = hasSummary ? confirmed.slice(1) : confirmed;
+    submittingRef.current = true;
     onPendingChange(true);
     const result = await submitReview({
       environmentId,
@@ -150,10 +186,14 @@ export function PullRequestReviewForm({
         ...reference,
         ...(headSha === undefined ? {} : { expectedHeadSha: headSha }),
         verdict: verdict.value,
-        body: submittedBody,
-        comments: submittedComments,
+        body: hasSummary ? confirmed[0]! : submittedBody,
+        comments: submittedComments.map((comment, index) => ({
+          ...comment,
+          body: outgoingComments[index]!,
+        })),
       },
     });
+    submittingRef.current = false;
     onPendingChange(false);
     if (result._tag === "Failure") {
       const failure = squashAtomCommandFailure(result);

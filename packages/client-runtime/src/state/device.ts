@@ -1,4 +1,4 @@
-import { type DeviceToolVersions, WS_METHODS } from "@t3tools/contracts";
+import { type DeviceSummary, type DeviceToolVersions, WS_METHODS } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
@@ -156,3 +156,14 @@ export const deviceToolUpdateOwnership = msg(
   "This environment's {appName} server chooses device tool versions for itself and its SSH hosts. Update that server to receive newer tool versions; updating only your browser or mobile app does not update a remote server.",
   { appName: APP_NAME },
 );
+
+/** Running devices lead, whatever their platform, so a long stopped list never buries them. */
+export function groupDevices(devices: ReadonlyArray<DeviceSummary>) {
+  const byName = [...devices].sort((a, b) => a.name.localeCompare(b.name));
+  return (["running", "ios", "android"] as const)
+    .map((kind) => ({
+      kind,
+      devices: byName.filter((device) => (device.booted ? "running" : device.platform) === kind),
+    }))
+    .filter((group) => group.devices.length > 0);
+}

@@ -16,6 +16,7 @@ import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { render } from "../../../test/render";
 
 import { HtmlRenderDialog } from "../chat/HtmlRenderDialog";
+import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { BrowserDocumentFrame, HtmlRenderDocument } from "./BrowserDocumentFrame";
 import { PreviewPositionKey } from "./previewPosition";
 
@@ -87,8 +88,41 @@ describe("HtmlRenderDocument", () => {
     await userEvent.keyboard("{Tab}");
     await expect.element(cite).toHaveFocus();
     await userEvent.keyboard("{Enter}");
-    expect(onCite).toHaveBeenCalledWith("Revenue");
+    expect(onCite).toHaveBeenCalledWith("Revenue", undefined);
     await expect.element(cite).not.toBeInTheDocument();
+  });
+
+  it("cites preview text in a reply with a source anchor on that text", async () => {
+    const html = injectHtmlRenderBootstrap(
+      '<!doctype html><html><body style="margin:0"><span style="position:absolute;top:60px;left:40px">Revenue</span></body></html>',
+    );
+    const src = URL.createObjectURL(
+      new Blob([html, HTML_RENDER_SELECTION_SCRIPT], { type: "text/html" }),
+    );
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    const onCite = vi.fn((_text: string, _anchor?: AssistantCitationSourceAnchor) => true);
+    await using screen = await render(
+      <div data-assistant-citation-viewport="" style={{ height: 300 }}>
+        <div className="relative" data-assistant-citation-source="reply" style={{ height: 300 }}>
+          <HtmlRenderDocument src={src} title="Chart" className="block size-full" onCite={onCite} />
+        </div>
+      </div>,
+    );
+    await page.frameLocator(screen.getByTitle("Chart")).getByText("Revenue").dblClick();
+    await screen.getByRole("button", { name: "Cite selection in composer" }).click();
+
+    expect(onCite).toHaveBeenCalledOnce();
+    const [text, anchor] = onCite.mock.calls[0]!;
+    expect(text).toBe("Revenue");
+    expect(anchor?.source.dataset.assistantCitationSource).toBe("reply");
+    expect(anchor?.clickedAt).toBeDefined();
+    const frame = screen.getByTitle("Chart").element().getBoundingClientRect();
+    const quoted = anchor!.range.getBoundingClientRect();
+    expect(Math.round(quoted.left - frame.left)).toBe(40);
+    // The selected glyphs can start a little below the line box, depending on the font.
+    expect(quoted.top - frame.top).toBeGreaterThanOrEqual(60);
+    expect(quoted.top - frame.top).toBeLessThan(70);
+    expect(quoted.width).toBeLessThan(frame.width / 2);
   });
 
   it("keeps the selection toolbar inside the frame wherever the page says the selection is", async () => {
@@ -119,7 +153,7 @@ describe("HtmlRenderDocument", () => {
     window.addEventListener("message", (event) => reported(event.data), {
       signal: listener.signal,
     });
-    const onCite = vi.fn((_text: string) => true);
+    const onCite = vi.fn((_text: string, _anchor?: AssistantCitationSourceAnchor) => true);
     await using screen = await render(
       <div data-testid="scrollport" style={{ height: 300, overflowY: "auto" }}>
         <div className="relative" style={{ height: 600 }}>
@@ -151,7 +185,7 @@ describe("HtmlRenderDocument", () => {
       expect(scrollport.scrollWidth).toBe(scrollport.clientWidth);
       // Citing closes the toolbar, so the next place opens a new one.
       await menu.getByRole("button", { name: "Cite selection in composer" }).click();
-      expect(onCite).toHaveBeenLastCalledWith(`place ${index}`);
+      expect(onCite).toHaveBeenLastCalledWith(`place ${index}`, undefined);
       await expect.element(menu).not.toBeInTheDocument();
     }
     for (const index of invalid.keys()) {
@@ -186,7 +220,65 @@ describe("HtmlRenderDocument", () => {
     };
     await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}");
     await screen.getByRole("button", { name: "Cite selection in composer" }).click();
-    expect(onCite).toHaveBeenCalledWith("Revenue grew");
+    expect(onCite).toHaveBeenCalledWith("Revenue grew", undefined);
+  });
+
+  it("closes the selection toolbar of an inline preview on Escape", async () => {
+    const html = injectHtmlRenderBootstrap(`<!doctype html><html><body><span>Revenue</span><script>
+      addEventListener("keydown", ({ key }) => parent.postMessage({ pressed: key }, "*"));
+    </script></body></html>`);
+    const pressed = vi.fn();
+    const listener = new AbortController();
+    using _listener = { [Symbol.dispose]: () => listener.abort() };
+    window.addEventListener("message", ({ data }) => data?.pressed && pressed(data.pressed), {
+      signal: listener.signal,
+    });
+    const src = URL.createObjectURL(
+      new Blob([html, HTML_RENDER_SELECTION_SCRIPT], { type: "text/html" }),
+    );
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    await using screen = await render(
+      <HtmlRenderDocument src={src} title="Chart" onCite={() => true} />,
+    );
+    await page.frameLocator(screen.getByTitle("Chart")).getByText("Revenue").dblClick();
+    const cite = screen.getByRole("button", { name: "Cite selection in composer" });
+    await expect.element(cite).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() => expect(pressed).toHaveBeenCalledWith("Escape"));
+    await expect.element(cite).not.toBeInTheDocument();
+  });
+
+  it("closes the selection toolbar when the preview scrolls while the toolbar has focus", async () => {
+    const html = injectHtmlRenderBootstrap(
+      `<!doctype html><html><body style="margin:0;height:3000px"><span style="position:absolute;top:100px">Revenue</span><script>
+        addEventListener("message", ({ data }) => data === "scroll" && scrollBy(0, 40));
+        addEventListener("scroll", () => parent.postMessage({ scrolledTo: scrollY }, "*"));
+      </script></body></html>`,
+    );
+    const scrolled = vi.fn();
+    const listener = new AbortController();
+    using _listener = { [Symbol.dispose]: () => listener.abort() };
+    window.addEventListener("message", ({ data }) => data?.scrolledTo && scrolled(), {
+      signal: listener.signal,
+    });
+    const src = URL.createObjectURL(
+      new Blob([html, HTML_RENDER_SELECTION_SCRIPT], { type: "text/html" }),
+    );
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    await using screen = await render(
+      <div style={{ height: 300 }}>
+        <HtmlRenderDocument src={src} title="Chart" onCite={() => true} />
+      </div>,
+    );
+    const frame = screen.getByTitle("Chart");
+    await page.frameLocator(frame).getByText("Revenue").dblClick();
+    const cite = screen.getByRole("button", { name: "Cite selection in composer" });
+    await expect.element(cite).toBeVisible();
+    await userEvent.tab();
+    await expect.element(cite).toHaveFocus();
+    (frame.element() as HTMLIFrameElement).contentWindow?.postMessage("scroll", "*");
+    await vi.waitFor(() => expect(scrolled).toHaveBeenCalled());
+    await expect.element(cite).not.toBeInTheDocument();
   });
 
   it("focuses the fullscreen document and closes on an unhandled Escape", async () => {

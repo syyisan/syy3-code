@@ -3,13 +3,15 @@ import type { ContentTranslationInput, EnvironmentId } from "@t3tools/contracts"
 import { matchProseLanguage } from "@t3tools/shared/proseLanguage";
 import { T, useGT, useLocale } from "gt-react";
 import { LanguagesIcon } from "lucide-react";
-import { createContext, type ReactNode, useContext } from "react";
+import { createContext, type ReactNode, useContext, useRef, useState } from "react";
 
 import { useEnvironmentSettings } from "~/hooks/useSettings";
+import { useStableCallback } from "~/hooks/useStableCallback";
 import { observeIntersection } from "~/lib/observeIntersection";
 import { cn } from "~/lib/utils";
 import {
   contentTranslationEnvironment,
+  originalsReadTranslated,
   requestTranslation,
   showTranslationOriginal,
   type TranslationScope,
@@ -20,9 +22,40 @@ import { useServerConfigs } from "~/state/entities";
 import { useAtomCommand } from "~/state/use-atom-command";
 
 import { Button, InlineButton } from "../ui/button";
-import { readingLanguage } from "./translationLanguages";
+import {
+  type OutgoingMessage,
+  type SendRequest,
+  SendTranslationDialog,
+} from "./SendTranslationDialog";
+import { readingLanguage, writtenLanguage } from "./translationLanguages";
 
 const TranslationContext = createContext<TranslationScope | null>(null);
+
+type ConfirmSend = (message: OutgoingMessage) => Promise<ReadonlyArray<string> | null>;
+const sendAsWritten: ConfirmSend = async ({ texts }) => texts.map(({ text }) => text);
+const ConfirmSendContext = createContext<ConfirmSend>(sendAsWritten);
+
+/**
+ * Asks how to send what the reader of a translation wrote. Resolves with the texts to send, in
+ * order, or with null when nothing may be sent. Call it before locking the draft.
+ */
+export const useConfirmSend = () => useContext(ConfirmSendContext);
+
+const AskingHowToSendContext = createContext(false);
+
+/** The question is open or closing: a popup that holds the draft must not take it for a dismissal. */
+export const useAskingHowToSend = () => useContext(AskingHowToSendContext);
+
+/** The language of those being answered, or null when no translation is being read. */
+function answeringLanguage(scope: TranslationScope, answers: string | undefined): string | null {
+  const originals = originalsReadTranslated(scope);
+  if (originals.length === 0) return null;
+  return (
+    (answers === undefined ? null : writtenLanguage(answers)) ??
+    writtenLanguage(originals.join("\n\n")) ??
+    "en"
+  );
+}
 
 /**
  * Lets the text of one pull request or issue be read in the reader's language. Outside it, and on
@@ -73,9 +106,62 @@ export function ContentTranslationScope({
           translate,
         }
       : null;
+  const [sendRequest, setSendRequest] = useState<SendRequest | null>(null);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [askingHowToSend, setAskingHowToSend] = useState(false);
+  const asking = useRef(false);
+  const requests = useRef(0);
+  const editedTranslations = useRef(new Map<string, string>());
+  const confirmSend = useStableCallback<[OutgoingMessage], ReturnType<ConfirmSend>>(
+    async (message) => {
+      if (scope === null) return sendAsWritten(message);
+      const answerLanguage = answeringLanguage(scope, message.answers);
+      if (
+        answerLanguage === null ||
+        message.texts.every(({ text }) => {
+          const match = matchProseLanguage(text, answerLanguage);
+          return match === "none" || match === "same";
+        })
+      ) {
+        return sendAsWritten(message);
+      }
+      // A second press while the question is open must not send a second time.
+      if (asking.current) return null;
+      asking.current = true;
+      requests.current += 1;
+      const id = requests.current;
+      setDialogOpen(true);
+      setAskingHowToSend(true);
+      const answered = await new Promise<ReadonlyArray<string> | null>((answer) =>
+        setSendRequest({
+          id,
+          message,
+          language: answerLanguage,
+          scope,
+          recall: (to, text) => editedTranslations.current.get(JSON.stringify([to, text])),
+          keep: (to, text, translation) =>
+            void editedTranslations.current.set(JSON.stringify([to, text]), translation),
+          answer,
+        }),
+      );
+      asking.current = false;
+      setDialogOpen(false);
+      return answered;
+    },
+  );
   return (
     <TranslationContext value={scope}>
-      <div className={className}>{children}</div>
+      <ConfirmSendContext value={confirmSend}>
+        <AskingHowToSendContext value={askingHowToSend}>
+          <div className={className}>{children}</div>
+        </AskingHowToSendContext>
+        <SendTranslationDialog
+          request={sendRequest}
+          open={dialogOpen}
+          onClosed={() => setAskingHowToSend(false)}
+          subject={subject}
+        />
+      </ConfirmSendContext>
     </TranslationContext>
   );
 }
