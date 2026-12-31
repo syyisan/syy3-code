@@ -8,6 +8,7 @@ import {
   SCHEDULED_TASK_SEND_MODES,
 } from "@t3tools/client-runtime/scheduled-task-send-mode";
 import { scheduledTaskDestinationRows } from "@t3tools/client-runtime/scheduled-task-destination";
+import type { RebasedDraft } from "@t3tools/client-runtime/scheduled-task-draft-rebase";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { AsyncResult } from "effect/reactivity";
 import {
@@ -1702,7 +1703,9 @@ function ScheduledTaskEditorForm({
     "webhookTasks",
     messages,
   );
-  const [session, setSession] = useState(() => {
+  const [session, setSession] = useState<
+    RebasedDraft<DraftState> & { readonly task: ScheduledTask | null }
+  >(() => {
     const opened: DraftState = task
       ? taskToDraft(task)
       : {
