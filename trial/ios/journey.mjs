@@ -88,8 +88,19 @@ if (!labels(form).some((l) => l.includes("127.0.0.1"))) {
   if (field) {
     agent("press", String(Math.round(field.rect.x + field.rect.width * 0.6)), String(Math.round(field.rect.y + field.rect.height / 2)));
     await delay(2500);
-    agent("type", created.pairUrl);
+    // 1 文字ずつ入るので、URL を丸ごと打つと途中で分けられてしまう。アドレスとコードを別の欄に入れる。
+    const url = new URL(created.pairUrl);
+    const code = new URLSearchParams(url.hash.slice(1)).get("token") ?? url.searchParams.get("token");
+    agent("type", url.origin);
     await delay(2500);
+    const codeField = (snap()?.nodes ?? []).filter((n) => /text-?field/i.test(`${n.type ?? ""} ${n.kind ?? ""}`) && n.rect).toSorted((a, b) => b.rect.y - a.rect.y)[0];
+    console.log("code field:", codeField?.label, "code length:", code?.length);
+    if (codeField && code) {
+      tap(codeField);
+      await delay(2500);
+      agent("type", code);
+      await delay(2500);
+    }
     shot("typed-address");
     current = snap();
   }
