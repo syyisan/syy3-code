@@ -104,6 +104,14 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import * as EventStore from "./EventStore.ts";
+import {
+  makeRun,
+  makeThread,
+  makeTurnItem,
+  runEvent,
+  threadCreatedEvent,
+  turnItemUpdatedEvent,
+} from "./testkit/PersistenceFixtures.ts";
 import * as ProjectionReplay from "./testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { firstQueuePosition } from "./QueuedRunOrder.ts";
@@ -5589,6 +5597,84 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const settled = (yield* orchestrator.getThreadProjection(threadId)).thread;
         assert.equal(settled.settledOverride, "settled");
       }),
+  );
+
+  it.effect("archives an agent's own thread when Stop ends its last subagent", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("archive-after-stop");
+      const run = makeRun(threadId, RunId.make("archive-after-stop"), now, { status: "running" });
+      const item = makeTurnItem(threadId, TurnItemId.make("archive-after-stop"), now, {
+        type: "subagent",
+        runId: run.id,
+        status: "running",
+        subagentId: NodeId.make("archive-after-stop"),
+        origin: "provider_native",
+        driver,
+        providerInstanceId: run.providerInstanceId,
+        childThreadId: null,
+        prompt: "Review the change.",
+        result: null,
+      });
+      yield* eventSink.write({
+        events: [
+          threadCreatedEvent("archive-thread", makeThread(threadId, now)),
+          runEvent("archive-run", "run.created", run),
+          turnItemUpdatedEvent("archive-subagent", item),
+        ],
+      });
+
+      const attempted = yield* Deferred.make<void>();
+      const close = orchestrator.closeThreadIfUnchanged;
+      using _close = vi
+        .spyOn(orchestrator, "closeThreadIfUnchanged")
+        .mockImplementationOnce((input) =>
+          close(input).pipe(Effect.ensuring(Deferred.succeed(attempted, undefined))),
+        );
+      const result = yield* threadManagement.closeThread({
+        action: "archive",
+        threadId,
+        commandId: CommandId.make("archive-after-stop"),
+        byOwnAgent: true,
+      });
+      assert.deepEqual(result, { archivesWhenTurnEnds: true });
+      yield* eventSink.write({
+        events: [
+          runEvent("archive-completed", "run.updated", {
+            ...run,
+            status: "completed",
+            completedAt: now,
+          }),
+        ],
+      });
+      yield* Deferred.await(attempted);
+      assert.isNull((yield* orchestrator.getThreadProjection(threadId)).thread.archivedAt);
+
+      yield* eventSink.write({
+        events: [
+          turnItemUpdatedEvent(
+            "archive-stop-request",
+            makeTurnItem(threadId, TurnItemId.make("archive-stop-request"), now, {
+              type: "run_interrupt_request",
+              runId: run.id,
+              message: "Stopped by user",
+            }),
+          ),
+          turnItemUpdatedEvent("archive-stop", {
+            ...item,
+            status: "interrupted",
+            completedAt: now,
+          }),
+        ],
+      });
+      yield* orchestrator
+        .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "thread.archived" })
+        .pipe(Stream.runHead);
+      assert.isNotNull((yield* orchestrator.getThreadProjection(threadId)).thread.archivedAt);
+    }),
   );
 
   it.effect("retains multiple pull requests and dismissed stack members through rebuilds", () =>
@@ -16073,7 +16159,7 @@ const layerWorkflowAgentThreadsDependencies = Layer.mergeAll(
   Layer.mock(ThreadIssueService.ThreadIssueService)({}),
   Layer.mock(PeerLinks.PeerLinks)({}),
   Layer.mock(PeerMcpClient.PeerMcpClient)({}),
-  Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+  Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
   Layer.mock(ServerEnvironment.ServerEnvironment)({
     getEnvironmentId: Effect.succeed(EnvironmentId.make("workflow-agents")),
   }),
@@ -16081,35 +16167,43 @@ const layerWorkflowAgentThreadsDependencies = Layer.mergeAll(
   ServerSettings.layerTest(),
 );
 
-const layerWorkflowAgentThreads = WorkflowAgentThreads.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(ThreadLaunchService.layer, Layer.succeed(WorkflowForge, unavailableForge)).pipe(
-      Layer.provideMerge(layerWorkflowAgentThreadsDependencies),
+const makeWorkflowAgentThreadsLayer = (
+  dependencies: typeof layerWorkflowAgentThreadsDependencies,
+) =>
+  WorkflowAgentThreads.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        ThreadLaunchService.layer,
+        Layer.succeed(WorkflowForge, unavailableForge),
+      ).pipe(Layer.provideMerge(dependencies)),
     ),
-  ),
-  Layer.provide(
-    Layer.mergeAll(
-      WorktreeSetupTracker.layer,
-      Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({ get: () => Effect.succeed(null) }),
-      Layer.mock(TaskFolders.TaskFolders)({}),
-      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
-        namedProjectsRoot: "/projects",
-        isScratchProject: () => Effect.succeed(false),
-        folderForThread: () => Effect.succeedNone,
-      }),
-      Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({}),
-      Layer.mock(TextGeneration.TextGeneration)({}),
-      Layer.mock(TerminalManager.TerminalManager)({}),
-      CommandReceiptStore.layer,
-      IdAllocator.layer,
-      ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
-      layerCheckpointStoreTest,
-      Layer.mock(GitWorkflow.GitWorkflowService)({
-        currentBranch: () => Effect.succeed(null),
-      }),
-      NodeServices.layer,
+    Layer.provide(
+      Layer.mergeAll(
+        WorktreeSetupTracker.layer,
+        Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({ get: () => Effect.succeed(null) }),
+        Layer.mock(TaskFolders.TaskFolders)({}),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          namedProjectsRoot: "/projects",
+          isScratchProject: () => Effect.succeed(false),
+          folderForThread: () => Effect.succeedNone,
+        }),
+        Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({}),
+        Layer.mock(TextGeneration.TextGeneration)({}),
+        Layer.mock(TerminalManager.TerminalManager)({}),
+        CommandReceiptStore.layer,
+        IdAllocator.layer,
+        ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
+        layerCheckpointStoreTest,
+        Layer.mock(GitWorkflow.GitWorkflowService)({
+          currentBranch: () => Effect.succeed(null),
+        }),
+        NodeServices.layer,
+      ),
     ),
-  ),
+  );
+
+const layerWorkflowAgentThreads = makeWorkflowAgentThreadsLayer(
+  layerWorkflowAgentThreadsDependencies,
 );
 
 it.layer(layerSharedApplicationDataPlaneTest)("workflow agent steps", (it) => {
@@ -16457,6 +16551,72 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent threads", (it) => 
       // A restarted workflow asks again for the same turn.
       assert.deepEqual(yield* agents.result(turn), first);
     }).pipe(Effect.provide(layerWorkflowAgentThreads)),
+  );
+
+  it.effect("starts a step without a model on a visible one when the default is hidden", () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projectId = ProjectId.make("workflow-hidden-default");
+      yield* projects.create({
+        commandId: CommandId.make(`${projectId}:project`),
+        projectId,
+        title: "Workflow hidden default",
+        workspaceRoot: `/tmp/${projectId}`,
+      });
+      const { instanceId } = modelSelection;
+      const turn = yield* Effect.flatMap(WorkflowAgents, (agents) =>
+        agents.start({
+          key: "workflow-hidden-default/step/0",
+          origin: { runId: "workflow-hidden-default", workflow: "hidden", step: "step" },
+          title: "Step",
+          prompt: "Do the step.",
+          outputSchema: undefined,
+          model: undefined,
+          project: projectId,
+          environment: undefined,
+          thread: undefined,
+        }),
+      ).pipe(
+        Effect.provide(
+          makeWorkflowAgentThreadsLayer(
+            Layer.mergeAll(
+              layerWorkflowAgentThreadsDependencies,
+              Layer.mock(ProviderRegistry.ProviderRegistry)({
+                getProviders: Effect.succeed([
+                  {
+                    instanceId,
+                    driver: ProviderDriverKind.make("codex"),
+                    enabled: true,
+                    installed: true,
+                    status: "ready",
+                    version: null,
+                    auth: { status: "authenticated" },
+                    checkedAt: "2026-01-01T00:00:00Z",
+                    models: ["hidden", "shown"].map((slug) => ({
+                      slug,
+                      name: slug,
+                      isCustom: false,
+                      capabilities: null,
+                    })),
+                    slashCommands: [],
+                    skills: [],
+                  },
+                ]),
+              }),
+              ServerSettings.layerTest({
+                defaultModelSelection: { instanceId, model: "hidden" },
+                providerModelPreferences: {
+                  [instanceId]: { hiddenModels: ["hidden"], modelOrder: [] },
+                },
+              }),
+            ),
+          ),
+        ),
+      );
+      const { thread } = yield* orchestrator.getThreadProjection(ThreadId.make(turn.threadId));
+      assert.deepEqual(thread.modelSelection, { instanceId, model: "shown" });
+    }),
   );
 
   it.effect("a step whose thread was deleted was stopped, not cut short", () =>

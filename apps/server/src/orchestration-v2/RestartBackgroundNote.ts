@@ -3,6 +3,7 @@ import {
   isDeliveredProviderTurn,
   latestProviderTurnForAttempt,
   type NodeId,
+  ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2PendingBackgroundTask,
@@ -401,6 +402,14 @@ function awaitedWorkOwners(
     .map((work) => work.runId ?? source.id);
 }
 
+/** The runs whose awaited work a continuation of `source` redoes, or none when `source` has its own. */
+export function otherLostWorkOwners(
+  source: Pick<OrchestrationV2Run, "id" | "restartCancelledBackgroundWork">,
+): ReadonlyArray<RunId> {
+  const owners = awaitedWorkOwners(source);
+  return owners.includes(source.id) ? [] : owners;
+}
+
 /**
  * The runs whose work the continuation of `source` carries on. Lost work is recorded on the
  * thread's latest run, so a completed source can be linked only to restart an earlier run's work.
@@ -451,6 +460,57 @@ export function cancelledBeforeStart(
   run: Pick<OrchestrationV2Run, "status" | "startedAt" | "restartContinuationOfRunId">,
 ): boolean {
   return run.status === "cancelled" && neverStarted(run);
+}
+
+/**
+ * A follow-up another agent's message started on a finished child. The parent tracks it and can
+ * read it, but its result wakes the parent only after the parent opts into wakes. It has no wake
+ * policy: restart recovery turns "settled_only", a blocking wait, into a wake.
+ */
+export function isQuietFollowup(
+  task: Pick<OrchestrationV2Subagent, "id" | "completionWake">,
+  child: Pick<OrchestrationV2AppThread, "forkedFrom">,
+): boolean {
+  return (
+    task.completionWake === undefined &&
+    child.forkedFrom?.type === "node" &&
+    task.id !== child.forkedFrom.nodeId
+  );
+}
+
+/** A message another agent than the parent wrote to a delegated child. */
+export function isPeerMessage(
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    "createdBy" | "senderThreadId" | "linkedSender" | "notification"
+  >,
+  parentThreadId: OrchestrationV2AppThread["id"],
+): boolean {
+  return (
+    message.notification === undefined &&
+    message.createdBy !== "user" &&
+    (message.linkedSender !== undefined ||
+      (message.senderThreadId !== undefined && message.senderThreadId !== parentThreadId))
+  );
+}
+
+/** The parent or the user also wrote into a follow-up's runs, so the parent is owed its result. */
+export function parentJoinedFollowup(
+  messages: ReadonlyArray<
+    Pick<
+      OrchestrationV2ConversationMessage,
+      "role" | "createdBy" | "senderThreadId" | "notification" | "delegatedCompletion"
+    >
+  >,
+  parentThreadId: OrchestrationV2AppThread["id"],
+): boolean {
+  return messages.some(
+    (message) =>
+      message.role === "user" &&
+      message.notification === undefined &&
+      message.delegatedCompletion === undefined &&
+      (message.createdBy === "user" || message.senderThreadId === parentThreadId),
+  );
 }
 
 /** A follow-up task's runs: those tagged with it, and the untagged wakes for subagents they started. */
@@ -640,6 +700,7 @@ const DELEGATED_WAKE_RETRY_DELAYS_MS = [5_000, 30_000];
 /**
  * Backoff before sending a delegated completion wake again, or undefined to let it fail. The whole
  * wake repeats while any of its tasks has a retry left, so a task out of retries is not lost early.
+ * A wake that background work still refuses after its retries waits for that work instead.
  */
 export function delegatedWakeRetryDelayMs(
   run: OrchestrationV2Run,
@@ -655,7 +716,7 @@ export function delegatedWakeRetryDelayMs(
     >;
     readonly turnItems: Parameters<typeof latestRootProviderFailure>[1];
   },
-): number | undefined {
+): number | "after-background-work" | undefined {
   const failure = latestRootProviderFailure(run, projection.turnItems);
   if (
     !delegatedWakeNeverSent(run, projection, failure) ||
@@ -682,7 +743,10 @@ export function delegatedWakeRetryDelayMs(
     const failedStarts = failedWakes.filter((failed) => failed.taskIds.includes(taskId)).length;
     return DELEGATED_WAKE_RETRY_DELAYS_MS[failedStarts - 1] ?? [];
   });
-  return delays.length === 0 ? undefined : Math.max(...delays);
+  if (delays.length > 0) return Math.max(...delays);
+  return failure?.code === ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE
+    ? "after-background-work"
+    : undefined;
 }
 
 export function restartContinuationBlockReason(

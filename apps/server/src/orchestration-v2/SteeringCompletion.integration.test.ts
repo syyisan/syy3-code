@@ -3612,10 +3612,10 @@ it.effect("does not re-deliver a queued delegated wake that Stop dropped", () =>
         accepted.subagents.find((task) => task.id === taskId)?.completionDelivery?.state,
         "delivered",
       );
-      // Stop ends the turn and the provider drops the queued wake unread.
+      // The provider drops the queued wake unread, which leaves it owed until the run ends.
       const wakeDropped = yield* orchestrator.streamDomainEvents.pipe(
         Stream.filter(
-          (event) => event.type === "turn-item.updated" && event.payload.status === "cancelled",
+          (event) => event.type === "turn-item.updated" && event.payload.status === "pending",
         ),
         Stream.take(1),
         Stream.runDrain,
@@ -3654,6 +3654,10 @@ it.effect("does not re-deliver a queued delegated wake that Stop dropped", () =>
         nextGeneration: 2,
         delivery: null,
       });
+      assert.deepEqual(
+        final.turnItems.flatMap((item) => (item.type === "notification" ? [item.status] : [])),
+        ["cancelled"],
+      );
     }).pipe(Effect.provide(layer));
   }),
 );
@@ -8004,6 +8008,144 @@ it.effect.each([
       assert.equal(
         after.runs.find((run) => run.userMessageId === launchNoticeId)?.status,
         "queued",
+      );
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect.each([
+  { before: "nothing else" },
+  { before: "the provider dropping it" },
+  { before: "Stop" },
+])("resends an accepted result unread at a restart once, unless stopped ($before)", ({ before }) =>
+  Effect.gen(function* () {
+    const stopped = before === "Stop";
+    const harness = yield* launchNoticeHarness(
+      `delegated-restart-receipt-${before.replaceAll(" ", "-")}`,
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+      const threadId = yield* harness.startFirstTurn;
+      const first = harness.started[0]!;
+      const messageId = MessageId.make("message:unread-result");
+      const taskId = NodeId.make("task:unread-result");
+      const parentRun = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      const at = { threadId, runId: first.runId, occurredAt: now };
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            ...at,
+            id: EventId.make("event:unread-result:cohort"),
+            type: "run.updated",
+            payload: {
+              ...parentRun,
+              delegatedCompletion: {
+                disposition: "open",
+                nextGeneration: 2,
+                delivery: { generation: 1, messageId, taskIds: [taskId] },
+              },
+            },
+          },
+          {
+            ...at,
+            id: EventId.make("event:unread-result:task"),
+            type: "subagent.updated",
+            nodeId: taskId,
+            payload: {
+              id: taskId,
+              threadId,
+              runId: first.runId,
+              parentNodeId: first.rootNodeId,
+              origin: "app_owned",
+              createdBy: "agent",
+              driver,
+              providerInstanceId: instanceId,
+              providerThreadId: null,
+              childThreadId: null,
+              nativeTaskRef: null,
+              prompt: "Review the change",
+              title: "Review",
+              model: null,
+              completionWake: "always",
+              completionDelivery: { state: "claimed", observedByRunId: null },
+              status: "completed",
+              result: "done",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          },
+        ],
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("unread-result"),
+        threadId,
+        messageId,
+        text: "Delegated task completed",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        delegatedCompletion: { parentRunId: first.runId, generation: 1, taskIds: [taskId] },
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      yield* worker.drain();
+      assert.deepEqual(harness.requeuedIfUnread, [true]);
+      const accepted = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(accepted.subagents[0]?.completionDelivery?.state, "delivered");
+
+      if (before === "the provider dropping it") {
+        // The event for a later message proves the ingestor has handled the drop.
+        const handled = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter((event) => event.type === "provider-turn.updated"),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* Queue.offer(harness.events, {
+          type: "steer.updated",
+          driver,
+          threadId,
+          runId: first.runId,
+          messageId,
+          status: "cancelled",
+        });
+        yield* Queue.offer(harness.events, {
+          type: "provider_turn.updated",
+          driver,
+          providerTurn: accepted.providerTurns[0]!,
+        });
+        yield* Fiber.join(handled);
+      }
+      if (stopped) {
+        yield* orchestrator.dispatch({
+          type: "run.interrupt",
+          commandId: CommandId.make("stop"),
+          threadId,
+          runId: first.runId,
+        });
+      }
+
+      for (let restart = 0; restart < 2; restart += 1) {
+        yield* recovery.reconcile("startup");
+        yield* orchestrator.recoverDelegatedTasks;
+      }
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      const cohort = after.runs.find((run) => run.id === first.runId)?.delegatedCompletion;
+      if (stopped) {
+        assert.isNull(cohort?.delivery ?? null);
+      } else {
+        assert.equal(cohort?.delivery?.generation, 2);
+        assert.deepEqual(cohort?.delivery?.taskIds, [taskId]);
+      }
+      // Nothing stays pending for a later restart to find.
+      assert.deepEqual(
+        after.turnItems.flatMap((item) => (item.type === "notification" ? [item.status] : [])),
+        [stopped ? "cancelled" : "interrupted"],
       );
     }).pipe(Effect.provide(harness.layer));
   }),

@@ -508,7 +508,11 @@ function wakeRetryDelay(input: {
   readonly turns?: ReadonlyArray<{ readonly attempt: string; readonly promptDropped?: true }>;
   readonly extraAttempts?: ReadonlyArray<string>;
   readonly laterRuns?: ReadonlyArray<OrchestrationV2Run>;
-  readonly failure?: { readonly class?: string; readonly promptUnsent?: true };
+  readonly failure?: {
+    readonly class?: string;
+    readonly code?: string;
+    readonly promptUnsent?: true;
+  };
 }) {
   const runs = input.taskIds.map((_, index) =>
     run(index + 2, codexThread, {
@@ -553,6 +557,15 @@ function wakeRetryDelay(input: {
 }
 
 const started = DateTime.makeUnsafe("2026-12-19T00:00:00.000Z");
+
+it("holds a wake that background work still refuses after its timed retries", () => {
+  const failure = { code: "background_work_running" };
+  assert.equal(wakeRetryDelay({ taskIds: [[taskA]], failure }), 5_000);
+  assert.equal(
+    wakeRetryDelay({ taskIds: [[taskA], [taskA], [taskA]], failure }),
+    "after-background-work",
+  );
+});
 
 it("retries a wake that never reached the provider twice, then lets it fail", () => {
   assert.equal(wakeRetryDelay({ taskIds: [[taskA]] }), 5_000);

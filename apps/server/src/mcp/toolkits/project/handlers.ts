@@ -13,6 +13,7 @@ import {
   type RunId,
   type ServerProvider,
   T3_PROJECT_FILE_NAME,
+  trimAsciiWhitespace,
 } from "@t3tools/contracts";
 import { onlySwitchedOff } from "@t3tools/shared/agentTools";
 import * as Effect from "effect/Effect";
@@ -41,6 +42,7 @@ import { projectFileLeadsToForeignShare } from "../../../workspace/foreignShareL
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as DateTime from "effect/DateTime";
+import { replaceHiddenModel } from "@t3tools/shared/listedModels";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import {
   resolveProjectFileBackedSetting,
@@ -203,6 +205,8 @@ const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(functio
       cwd: workspaceRoot,
       // Not peeled: a branch whose tip object is missing still resolves, so only an unborn HEAD exits 1.
       args: ["rev-parse", "--verify", "--quiet", "HEAD"],
+      // NON_REPOSITORY_FATAL reads English.
+      env: { LANGUAGE: "C" },
       allowNonZeroExit: true,
       timeoutMs: 5_000,
     })
@@ -222,7 +226,7 @@ const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(functio
     })
     .pipe(Effect.orElseSucceed(() => null));
   if (head?.exitCode === 1) return undefined;
-  const branch = head?.exitCode === 0 ? head.stdout.trim() : "";
+  const branch = head?.exitCode === 0 ? trimAsciiWhitespace(head.stdout) : "";
   if (branch.length === 0) return yield* unreadable;
   return { type: "worktree" as const, baseRef: branch };
 });
@@ -582,12 +586,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 if (optionCatalogModel === undefined) {
                   yield* OrchestrationMcp.requireAdvertisedModel(provider, model);
                 }
-                // A task delegated over a link takes this environment's saved options, as a local one does.
                 const savedOptions =
-                  requestedSelection.options === undefined &&
-                  linkOrigin !== undefined &&
-                  input.delegatedFrom !== undefined &&
-                  projectSettings !== undefined
+                  requestedSelection.options === undefined && projectSettings !== undefined
                     ? OrchestrationMcp.savedModelOptions(projectSettings, provider, model)
                     : undefined;
                 if (savedOptions !== undefined)
@@ -665,18 +665,29 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             // project's effective defaults, as the composer does. Its mode stays
             // within the ceiling it was approved with.
             const projectDefaults = caller === undefined ? projectSettings : undefined;
+            const models = projectDefaults && {
+              settings: projectDefaults,
+              providers: yield* ProviderRegistry.ProviderRegistry.pipe(
+                Effect.flatMap((registry) => registry.getProviders),
+              ),
+            };
             const modelSelection =
               launchedModel ??
               validatedModelSelection ??
               caller?.modelSelection ??
-              (projectDefaults
+              (models
                 ? resolveNewThreadModelSelection({
-                    defaultSelection: projectDefaults.defaultModelSelection,
-                    fallbackSelection: projectDefaults.fallbackModelSelection,
-                    providers: yield* ProviderRegistry.ProviderRegistry.pipe(
-                      Effect.flatMap((registry) => registry.getProviders),
+                    defaultSelection: replaceHiddenModel(
+                      models,
+                      projectId,
+                      models.settings.defaultModelSelection,
                     ),
-                    settings: projectDefaults,
+                    fallbackSelection: replaceHiddenModel(
+                      models,
+                      projectId,
+                      models.settings.fallbackModelSelection,
+                    ),
+                    ...models,
                     projectId,
                     now: DateTime.toEpochMillis(yield* DateTime.now),
                   }).selection

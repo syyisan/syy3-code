@@ -59,7 +59,10 @@ import {
   delegatedTaskReportRuns,
 } from "@t3tools/provider-core/server/subagentProjection";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
-import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  derivePendingBackgroundWork,
+  turnItemUpdateCanEndBackgroundWork,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestUnheldRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -93,7 +96,9 @@ import { DispatchModeLimit, exceededDispatchModeLimit } from "./DispatchModeLimi
 import { isToolOutputExpired, projectTurnItemForDetail } from "./WireProjection.ts";
 import {
   cancelledBeforeStart,
+  isRestartNoteSource,
   neverStarted,
+  otherLostWorkOwners,
   restartContinuedRunIds,
 } from "./RestartBackgroundNote.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
@@ -1491,6 +1496,44 @@ const make = Effect.gen(function* () {
     // Work counts from the run that answers, so sends queued after it are left out.
     let anchorRun = selectedRun;
     const untilDelegatedWorkSettled = input.untilDelegatedWorkSettled === true;
+    const owesOutput = (run: OrchestrationV2Run) =>
+      input.untilOutput === true &&
+      run.status === "completed" &&
+      run.outputSchema !== undefined &&
+      run.output === undefined;
+    // A restart links the rerun of an earlier run's lost work to the thread's latest run, so only
+    // the rerun's source tells whose result it owes. It answers once it has ended with that result.
+    const rerunWithOutput = Effect.fnUntraced(function* (followed: ReadonlySet<RunId>) {
+      const { runs: reruns } = yield* getProjectThreadRecords(input, ["runs"], {
+        restartContinuationsOnly: true,
+      });
+      for (const rerun of reruns.toReversed()) {
+        if (rerun.output === undefined || !isTerminalRunStatus(rerun.status)) continue;
+        let current = rerun;
+        while (current.restartContinuationOfRunId !== undefined) {
+          const source = (yield* readRunsById([current.restartContinuationOfRunId]))[0];
+          if (source === undefined) break;
+          const owner = yield* lostWorkOwner(source);
+          if (followed.has(owner.id)) return rerun;
+          if (owner.ordinal >= current.ordinal) break;
+          current = owner;
+        }
+      }
+      return undefined;
+    });
+    const readRunsById = (runIds: ReadonlyArray<RunId>) =>
+      getProjectThreadRecords(input, ["runs"], { runIds }).pipe(Effect.map(({ runs }) => runs));
+    // The run whose result a rerun of `source` inherits, as the orchestrator picks it.
+    const lostWorkOwner = Effect.fnUntraced(function* (source: OrchestrationV2Run) {
+      const ownerIds = otherLostWorkOwners(source);
+      if (ownerIds.length === 0) return source;
+      const { providerTurns } = yield* getProjectThreadRecords(input, ["providerTurns"], {
+        providerTurnAttemptIds: source.activeAttemptId === null ? [] : [source.activeAttemptId],
+      });
+      if (!isRestartNoteSource(source, providerTurns)) return source;
+      const owners = yield* readRunsById(ownerIds);
+      return owners.toSorted((a, b) => b.ordinal - a.ordinal)[0] ?? source;
+    });
     const outcome = Effect.fnUntraced(function* (runs: ReadonlyArray<OrchestrationV2Run>) {
       const requestedId = input.runId ?? targetRunId;
       const found = runs.find((candidate) => candidate.id === requestedId);
@@ -1538,6 +1581,10 @@ const make = Effect.gen(function* () {
         followed.add(next.id);
         latest = next;
       }
+      if (input.runId !== undefined && owesOutput(latest)) {
+        latest = (yield* rerunWithOutput(followed)) ?? latest;
+        followed.add(latest.id);
+      }
       const run =
         input.runId === undefined
           ? latest
@@ -1574,15 +1621,10 @@ const make = Effect.gen(function* () {
           return { run, held: true, settled: false, continuedIn };
         }
       }
-      const owesOutput =
-        input.untilOutput === true &&
-        run.status === "completed" &&
-        run.outputSchema !== undefined &&
-        run.output === undefined;
       return {
         run,
         held: false,
-        settled: terminal && !pending && !owesOutput,
+        settled: terminal && !pending && !owesOutput(run),
         continuedIn,
       };
     });
@@ -2157,12 +2199,15 @@ const make = Effect.gen(function* () {
           }),
         );
     });
+    // Work that ends by itself can still owe a follow-up turn, which archiving now would drop.
+    // Stop drops those, so only after it does an ended item leave nothing to wait for.
+    let stopRequested = false;
     yield* Stream.fromEffect(tryAction).pipe(
       Stream.concat(
         Stream.mergeAll(
           // Background work can end without another run, and nothing else archives the thread later.
           (input.action === "archive"
-            ? (["run.updated", "provider-thread.updated"] as const)
+            ? (["run.updated", "provider-thread.updated", "turn-item.updated"] as const)
             : (["run.updated"] as const)
           ).map((eventType) =>
             orchestrator.streamStoredEventsFrom({
@@ -2172,7 +2217,14 @@ const make = Effect.gen(function* () {
             }),
           ),
           { concurrency: "unbounded" },
-        ).pipe(Stream.mapEffect(() => tryAction)),
+        ).pipe(
+          Stream.filter(({ event }) => {
+            if (event.type !== "turn-item.updated") return true;
+            if (event.payload.type === "run_interrupt_request") stopRequested = true;
+            return stopRequested && turnItemUpdateCanEndBackgroundWork(event.payload);
+          }),
+          Stream.mapEffect(() => tryAction),
+        ),
       ),
       Stream.filter((done) => done),
       Stream.runHead,
@@ -2717,13 +2769,23 @@ const make = Effect.gen(function* () {
     );
   };
 
-  const stopDelegatedTasks: ThreadManagementServiceShape["stopDelegatedTasks"] = Effect.fn(
-    "ThreadManagementService.stopDelegatedTasks",
-  )(function* (input) {
+  type StopDelegatedTasksInput = Parameters<ThreadManagementServiceShape["stopDelegatedTasks"]>[0];
+  type StopDelegatedTasksError = Effect.Error<
+    ReturnType<ThreadManagementServiceShape["stopDelegatedTasks"]>
+  >;
+
+  /** Stops the work still running below a thread, and lists the finished remote tasks it passes. */
+  const stopRunningDelegatedTasks: (
+    input: StopDelegatedTasksInput,
+    walk: {
+      readonly failures: Array<StopDelegatedTasksError>;
+      readonly finishedRemoteTasks: Array<StopDelegatedTasksInput & { readonly taskId: NodeId }>;
+    },
+  ) => Effect.Effect<void, StopDelegatedTasksError> = Effect.fn(
+    "ThreadManagementService.stopRunningDelegatedTasks",
+  )(function* (input, walk) {
+    const { failures } = walk;
     const { subagents } = yield* orchestrator.getThreadRecords(input.threadId, ["subagents"]);
-    const failures: Array<
-      Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
-    > = [];
     const activeChildThreadIds = new Set(
       subagents.flatMap((task) =>
         task.origin === "app_owned" &&
@@ -2740,27 +2802,21 @@ const make = Effect.gen(function* () {
         // A task in a linked environment ends here; its follower then stops it there.
         // One with its result keeps it, but its thread there may run follow-up work.
         if (task.remoteChild === undefined) return;
-        const commandId = CommandId.make(`${input.commandId}:stop:${task.id}`);
-        yield* (input.remoteDispatch ?? dispatch)(
-          task.result === null
-            ? {
-                type: "delegated_task.remote.complete",
-                commandId,
-                parentThreadId: input.threadId,
-                taskId: task.id,
-                status: "interrupted",
-                result:
-                  input.reason === undefined
-                    ? "Stopped with its parent."
-                    : `Stopped with its parent: ${input.reason}`,
-              }
-            : {
-                type: "delegated_task.remote.stop",
-                commandId,
-                parentThreadId: input.threadId,
-                taskId: task.id,
-              },
-        ).pipe(
+        if (task.result !== null) {
+          walk.finishedRemoteTasks.push({ ...input, taskId: task.id });
+          return;
+        }
+        yield* (input.remoteDispatch ?? dispatch)({
+          type: "delegated_task.remote.complete",
+          commandId: CommandId.make(`${input.commandId}:stop:${task.id}`),
+          parentThreadId: input.threadId,
+          taskId: task.id,
+          status: "interrupted",
+          result:
+            input.reason === undefined
+              ? "Stopped with its parent."
+              : `Stopped with its parent: ${input.reason}`,
+        }).pipe(
           Effect.catch((error) =>
             Effect.logWarning("Unable to stop a delegated task", {
               parentThreadId: input.threadId,
@@ -2803,12 +2859,15 @@ const make = Effect.gen(function* () {
           });
         }
         if (hasAppOwnedChildren) {
-          yield* stopDelegatedTasks({
-            threadId,
-            commandId: input.commandId,
-            reason: input.reason,
-            stoppedBy: input.stoppedBy,
-          });
+          yield* stopRunningDelegatedTasks(
+            {
+              threadId,
+              commandId: input.commandId,
+              reason: input.reason,
+              stoppedBy: input.stoppedBy,
+            },
+            walk,
+          );
         }
       }).pipe(
         Effect.catch((error) =>
@@ -2834,7 +2893,36 @@ const make = Effect.gen(function* () {
         if (!idleChildThreadIds.has(task.childThreadId!)) yield* stopTask(task);
       }
     }
-    if (failures[0] !== undefined) return yield* failures[0];
+  });
+
+  const stopDelegatedTasks: ThreadManagementServiceShape["stopDelegatedTasks"] = Effect.fn(
+    "ThreadManagementService.stopDelegatedTasks",
+  )(function* (input) {
+    const walk: Parameters<typeof stopRunningDelegatedTasks>[1] = {
+      failures: [],
+      finishedRemoteTasks: [],
+    };
+    yield* stopRunningDelegatedTasks(input, walk);
+    // A coordinator can have thousands of these, enough to use up the time a Stop has, so they
+    // come after everything still running. Each shares its command id with the stop it would get
+    // while running: a retry then replays that one instead of stopping newer work there.
+    for (const { taskId, threadId, commandId, remoteDispatch } of walk.finishedRemoteTasks) {
+      yield* (remoteDispatch ?? dispatch)({
+        type: "delegated_task.remote.stop",
+        commandId: CommandId.make(`${commandId}:stop:${taskId}`),
+        parentThreadId: threadId,
+        taskId,
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Unable to stop a finished remote task", {
+            parentThreadId: threadId,
+            taskId,
+            error,
+          }).pipe(Effect.andThen(Effect.sync(() => walk.failures.push(error)))),
+        ),
+      );
+    }
+    if (walk.failures[0] !== undefined) return yield* walk.failures[0];
   });
 
   return ThreadManagementService.of({

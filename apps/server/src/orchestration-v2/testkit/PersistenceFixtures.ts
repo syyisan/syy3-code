@@ -1,0 +1,176 @@
+import {
+  EventId,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+  type ModelSelection,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
+  type OrchestrationV2TurnItem,
+  ProviderDriverKind,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+
+export const TEST_PROVIDER_INSTANCE_ID = ProviderInstanceId.make("codex");
+export const TEST_PROVIDER_DRIVER = ProviderDriverKind.make("codex");
+const TEST_MODEL_SELECTION = {
+  instanceId: TEST_PROVIDER_INSTANCE_ID,
+  model: "gpt-5.4",
+} satisfies ModelSelection;
+
+export function makeThread(
+  threadId: ThreadId,
+  now: DateTime.Utc,
+  overrides: Partial<OrchestrationV2AppThread> = {},
+): OrchestrationV2AppThread {
+  return {
+    createdBy: "user",
+    creationSource: "web",
+    id: threadId,
+    projectId: ProjectId.make(`project:${threadId}`),
+    title: `Thread ${threadId}`,
+    providerInstanceId: TEST_PROVIDER_INSTANCE_ID,
+    modelSelection: TEST_MODEL_SELECTION,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    activeProviderThreadId: null,
+    lineage: {
+      parentThreadId: null,
+      relationshipToParent: null,
+      rootThreadId: threadId,
+    },
+    forkedFrom: null,
+    createdAt: now,
+    updatedAt: now,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    lastVisitedAt: null,
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
+export function makeRun(
+  threadId: ThreadId,
+  runId: RunId,
+  now: DateTime.Utc,
+  overrides: Partial<OrchestrationV2Run> = {},
+): OrchestrationV2Run {
+  const status = overrides.status ?? "completed";
+  return {
+    id: runId,
+    threadId,
+    ordinal: 1,
+    providerInstanceId: TEST_PROVIDER_INSTANCE_ID,
+    modelSelection: TEST_MODEL_SELECTION,
+    providerThreadId: null,
+    userMessageId: MessageId.make(`message:${runId}`),
+    rootNodeId: null,
+    activeAttemptId: null,
+    status,
+    queuePosition: null,
+    requestedAt: now,
+    startedAt: status === "starting" || status === "queued" ? null : now,
+    completedAt: status === "completed" ? now : null,
+    checkpointId: null,
+    contextHandoffId: null,
+    ...overrides,
+  };
+}
+
+// A fork's provider thread is absent, never null, so its base fields differ.
+type BuiltTurnItem = Exclude<OrchestrationV2TurnItem, { readonly type: "fork" }>;
+type TurnItemOf<Type> = Extract<BuiltTurnItem, { readonly type: Type }>;
+type TurnItemBaseKey = Exclude<keyof OrchestrationV2TurnItem, "type">;
+type TurnItemFields<Item> = Item extends BuiltTurnItem
+  ? Omit<Item, TurnItemBaseKey> & Partial<Pick<Item, TurnItemBaseKey>>
+  : never;
+
+/** Every kind but `fork`. `fields` names the kind and sets what only that kind has. */
+export function makeTurnItem<Type extends BuiltTurnItem["type"]>(
+  threadId: ThreadId,
+  itemId: TurnItemId,
+  now: DateTime.Utc,
+  fields: { readonly type: Type } & TurnItemFields<TurnItemOf<Type>>,
+): TurnItemOf<Type>;
+export function makeTurnItem(
+  threadId: ThreadId,
+  itemId: TurnItemId,
+  now: DateTime.Utc,
+  fields: TurnItemFields<BuiltTurnItem>,
+): BuiltTurnItem {
+  const status = fields.status ?? "completed";
+  return {
+    id: itemId,
+    threadId,
+    runId: null,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status,
+    title: null,
+    startedAt: now,
+    completedAt: status === "running" ? null : now,
+    updatedAt: now,
+    ...fields,
+  };
+}
+
+export function threadCreatedEvent(
+  eventId: string,
+  thread: OrchestrationV2AppThread,
+  occurredAt: DateTime.Utc = thread.createdAt,
+): Extract<OrchestrationV2DomainEvent, { readonly type: "thread.created" }> {
+  return {
+    id: EventId.make(eventId),
+    type: "thread.created",
+    threadId: thread.id,
+    providerInstanceId: thread.providerInstanceId,
+    occurredAt,
+    payload: thread,
+  };
+}
+
+export function runEvent(
+  eventId: string,
+  type: "run.created" | "run.updated",
+  run: OrchestrationV2Run,
+  occurredAt: DateTime.Utc = run.requestedAt,
+): Extract<OrchestrationV2DomainEvent, { readonly type: "run.created" | "run.updated" }> {
+  return {
+    id: EventId.make(eventId),
+    type,
+    threadId: run.threadId,
+    runId: run.id,
+    ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+    providerInstanceId: run.providerInstanceId,
+    occurredAt,
+    payload: run,
+  };
+}
+
+export function turnItemUpdatedEvent(
+  eventId: string,
+  item: OrchestrationV2TurnItem,
+  occurredAt: DateTime.Utc = item.updatedAt,
+): Extract<OrchestrationV2DomainEvent, { readonly type: "turn-item.updated" }> {
+  return {
+    id: EventId.make(eventId),
+    type: "turn-item.updated",
+    threadId: item.threadId,
+    ...(item.runId === null ? {} : { runId: item.runId }),
+    ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+    occurredAt,
+    payload: item,
+  };
+}
