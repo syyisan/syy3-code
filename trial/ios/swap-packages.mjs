@@ -12,8 +12,11 @@ for (const name of fs.readdirSync(path.join(fork, "packages"))) {
     filter: (source) => path.basename(source) !== "node_modules",
   });
 }
-// フォークの provider-cursor が、インストールの時に使う。
-fs.cpSync(path.join(fork, "scripts/patch-cursor-sdk.ts"), path.join(upstream, "scripts/patch-cursor-sdk.ts"));
+// 上流と違う版の SDK に当てる後処理を外す。型検査と束ねには要らない。
+const cursor = path.join(upstream, "packages/provider-cursor/package.json");
+const manifest = JSON.parse(fs.readFileSync(cursor, "utf8"));
+delete manifest.scripts?.postinstall;
+fs.writeFileSync(cursor, JSON.stringify(manifest, null, 2));
 // 上流の catalog にない版だけを足す。両方にある物は上流の版を使う。
 const catalog = (file) => {
   const lines = fs.readFileSync(file, "utf8").split("\n");

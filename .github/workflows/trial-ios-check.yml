@@ -30,10 +30,8 @@ jobs:
           # 今の上流のアプリ + フォークの部品
           - { app: mobile, packages: fork, at: now, sha: ccb36da29a00c5a8ae1b4bf7355655cd8b016ee3 }
           - { app: mobile-nitro, packages: fork, at: now, sha: ccb36da29a00c5a8ae1b4bf7355655cd8b016ee3 }
-          - { app: mobile-nitro, packages: upstream, at: now, sha: ccb36da29a00c5a8ae1b4bf7355655cd8b016ee3 }
           # フォークの部品に最も近い時期の上流のアプリ
           - { app: mobile, packages: fork, at: "1125", sha: de3ec238619f1f6f45e46df1e44efeb338792e7c }
-          - { app: mobile, packages: upstream, at: "1125", sha: de3ec238619f1f6f45e46df1e44efeb338792e7c }
           - { app: mobile-nitro, packages: fork, at: "1205", sha: 57685580655809ce1c67c8cf0ae8350fede3188d }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
