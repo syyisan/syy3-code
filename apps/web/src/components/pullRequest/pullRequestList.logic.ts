@@ -50,6 +50,20 @@ export const pullRequestProjectKey = (project: {
   readonly environmentId: EnvironmentId;
 }) => JSON.stringify([project.environmentId, project.id]);
 
+/** One error per project, the later answer's: a continuation skips projects the first page could not read. */
+export const mergePullRequestListErrors = (
+  ...answers: ReadonlyArray<ReadonlyArray<EnvironmentPullRequestError>>
+): ReadonlyArray<EnvironmentPullRequestError> => [
+  ...new Map(
+    answers
+      .flat()
+      .map((error) => [
+        pullRequestProjectKey({ id: error.projectId, environmentId: error.environmentId }),
+        error,
+      ]),
+  ).values(),
+];
+
 /** Projects none of whose rows could be read, each with the reason. */
 export const unavailablePullRequestProjects = (
   errors: ReadonlyArray<EnvironmentPullRequestError>,
