@@ -14,6 +14,7 @@ import {
 import { Cause } from "effect";
 import { compileResolvedKeybindingsConfig, DEFAULT_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { Atom, AsyncResult } from "effect/reactivity";
+import type { GhosttyTheme } from "@t3tools/terminal-ghostty/core";
 import type { GhosttyTerminalSurfaceOptions } from "@t3tools/terminal-ghostty/surface";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../rpc/atomRegistry";
 import { useRightPanelStore } from "../rightPanelStore";
@@ -34,6 +35,7 @@ const fixture = vi.hoisted(() => ({
   pressKey: null as ((event: KeyboardEvent) => boolean) | null,
   writes: [] as Array<{ threadId: string; data: string; expectedPid?: number }>,
   messages: [] as string[],
+  themes: [] as GhosttyTheme[],
   resetSessions: () => {},
   terminalMetadata: (
     _environmentId: EnvironmentId,
@@ -74,6 +76,7 @@ const createFakeSurface = (options: GhosttyTerminalSurfaceOptions): object =>
         if (fixture.emitFocusInput) options.onData("\u001b[I");
       },
       write: (data: string) => fixture.messages.push(data),
+      setTheme: (theme: GhosttyTheme) => fixture.themes.push(theme),
       // The real surface re-reports its measured grid.
       resendSize: () => {
         const size = fixture.reportedSize;
@@ -325,6 +328,7 @@ function setup(originalStatus: "starting" | "running" | "exited" = "exited") {
   fixture.pressKey = null;
   fixture.writes = [];
   fixture.messages = [];
+  fixture.themes = [];
   fixture.surfaceOptions = [];
   fixture.surfaceMounts = [];
   fixture.reportedSize = null;
@@ -416,6 +420,64 @@ it("activates a split pane whose running app stops pointer events for mouse repo
     mount.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
   }
   expect(onActiveTerminalChange.mock.calls).toEqual([["term-1"]]);
+});
+
+function restoreRootAppearance() {
+  const root = document.documentElement;
+  const { className } = root;
+  const style = root.getAttribute("style");
+  return {
+    [Symbol.dispose]: () => {
+      root.className = className;
+      if (style === null) root.removeAttribute("style");
+      else root.setAttribute("style", style);
+    },
+  };
+}
+
+it("repaints a terminal only when a root style change alters its colors", async () => {
+  const { other: threadRef } = setup();
+  using _appearance = restoreRootAppearance();
+  const root = document.documentElement;
+  await using _screen = await render(<Drawer threadRef={threadRef} onCloseTerminal={() => {}} />);
+  await act(async () => {
+    fixture.pendingSurfaces.shift()?.();
+  });
+  // What the model picker does while it is open, one observer callback each.
+  await act(() => void (root.style.overscrollBehavior = "contain"));
+  await act(() => void (root.style.overscrollBehavior = ""));
+  await act(() => root.style.setProperty("--terminal-cursor", "rgb(1, 2, 3)"));
+  await vi.waitFor(() => expect(fixture.themes.at(-1)?.cursor).toEqual({ r: 1, g: 2, b: 3 }));
+  expect(fixture.themes.length, "unchanged terminal colors were repainted").toBe(1);
+
+  // Returning to the theme the terminal opened with is a change too.
+  await act(() => void root.style.removeProperty("--terminal-cursor"));
+  await vi.waitFor(() =>
+    expect(fixture.themes.at(-1)).toEqual(fixture.surfaceOptions.at(-1)!.theme),
+  );
+});
+
+it("applies a theme change made while a terminal loads, then a light/dark switch", async () => {
+  const { other: threadRef } = setup();
+  using _appearance = restoreRootAppearance();
+  const root = document.documentElement;
+  root.style.colorScheme = "light";
+  // With every color set, only the ANSI palette follows the scheme.
+  for (const color of ["background", "foreground", "cursor", "selection-background"]) {
+    root.style.setProperty(`--terminal-${color}`, "#ffffff");
+  }
+  await using _screen = await render(<Drawer threadRef={threadRef} onCloseTerminal={() => {}} />);
+  const initial = fixture.surfaceOptions.at(-1)!.theme;
+
+  root.style.setProperty("--terminal-background", "#000000");
+  await act(async () => {
+    fixture.pendingSurfaces.shift()?.();
+  });
+  const loaded = { ...initial, background: { r: 0, g: 0, b: 0 } };
+  await vi.waitFor(() => expect(fixture.themes.at(-1)).toEqual(loaded));
+
+  await act(() => void (root.style.colorScheme = "dark"));
+  await vi.waitFor(() => expect(fixture.themes.at(-1)?.palette).not.toEqual(loaded.palette));
 });
 
 it("closes an exited terminal on its own thread after navigating to one reusing its ID", async () => {
