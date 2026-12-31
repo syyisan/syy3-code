@@ -7,7 +7,10 @@ import "~/index.css";
 import { render } from "../../../test/render";
 import { DraftId, type ComposerImageAttachment } from "../../composerDraftStore";
 import { getRestingComposerImagePreviewCounts } from "../composerFooterLayout";
-import { ComposerAttachmentMediaRow, ComposerRestingImagePreviews } from "./ComposerAttachmentStrip";
+import {
+  ComposerAttachmentMediaRow,
+  ComposerRestingImagePreviews,
+} from "./ComposerAttachmentStrip";
 
 const visibleLimit = getRestingComposerImagePreviewCounts(Number.MAX_SAFE_INTEGER).visibleCount;
 

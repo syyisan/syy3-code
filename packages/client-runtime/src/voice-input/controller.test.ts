@@ -411,7 +411,7 @@ describe("resolveTranscriptCommit", () => {
       "hello",
       "en-US",
     );
-    expect(result).toMatchObject({ kind: "commit", text: "🤔hello" });
+    expect(result).toMatchObject({ kind: "commit", text: "🤔 hello" });
   });
 
   it("does not insert into a missing draft or another owner's draft", () => {
