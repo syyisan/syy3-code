@@ -538,7 +538,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
       yield* retryLater;
       return false;
     }
-    const present = definitionNames(listed.value);
+    const present = new Set(definitionNames(listed.value));
     // A leading dot keeps a file out on purpose; any other code file left out is a surprise.
     const wasMisnamed = misnamed;
     misnamed = listed.value
@@ -578,7 +578,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
       broken.delete(name);
       pending.set(name, loaded.definitions);
     }
-    for (const name of [...seen.keys(), ...unread].filter((known) => !present.includes(known))) {
+    for (const name of [...seen.keys(), ...unread].filter((known) => !present.has(known))) {
       seen.delete(name);
       unread.delete(name);
       helpers.delete(name);
@@ -635,9 +635,19 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
       yield* report;
       return true;
     }
+    let before: ReadonlyArray<WorkflowDefinition> | undefined;
+    if (lacksFile(next)) {
+      // A vanished file may have moved to one we cannot load yet.
+      const moved = new Set(
+        [...good]
+          .filter(([name]) => !present.has(name))
+          .flatMap(([, definitions]) => definitions.map(({ name }) => name)),
+      );
+      before = [...good.values()].flat().filter(({ name }) => !moved.has(name));
+    }
     const failed = yield* boot(
       gathered(next).flatMap((file) => file.definitions),
-      lacksFile(next) ? [...good.values()].flat() : undefined,
+      before,
     );
     unstarted = failed !== null;
     // Kept pending until an engine runs them, so a retry still checks them against the runs of

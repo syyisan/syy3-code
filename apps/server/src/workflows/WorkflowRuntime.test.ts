@@ -980,6 +980,58 @@ it.effect("clears a deleted workflows folder's schedules at boot without any sav
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("keeps daily cursor aliases across a rename to an unreadable file", () =>
+  Effect.gen(function* () {
+    let unreadable = false;
+    let kept: WorkflowStore.WorkflowStore["Service"] | undefined;
+    const { fileSystem, at, runtime } = yield* setup(
+      (fileSystem) => ({
+        ...fileSystem,
+        readFileString: (file, encoding) =>
+          fileSystem.readFileString(
+            unreadable && file.endsWith("renamed.ts") ? `${file}.none` : file,
+            encoding,
+          ),
+      }),
+      undefined,
+      undefined,
+      Layer.effect(
+        WorkflowStore.WorkflowStore,
+        Effect.tap(WorkflowStore.make, (store) => Effect.sync(() => void (kept = store))),
+      ),
+    );
+    const original = other('T3.daily("09:00")');
+    yield* fileSystem.writeFileString(at("original.ts"), original);
+    yield* Effect.gen(function* () {
+      const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      const workflows = yield* Workflows.Workflows;
+      yield* workflows.sweep;
+      const canonical = "other/daily:09:00:all";
+      const ids = [canonical, "other/daily:9:00:all"];
+      const next = yield* kept!.triggerNext(canonical);
+      assert.isDefined(next);
+      yield* kept!.triggerSet(ids, next!);
+
+      unreadable = true;
+      yield* fileSystem.rename(at("original.ts"), at("renamed.ts"));
+      yield* definitions.save("greet.ts", greet("rescan"));
+      assert.deepStrictEqual((yield* kept!.triggerIds).toSorted(), ids);
+
+      unreadable = false;
+      yield* definitions.save("greet.ts", greet("rescan again"));
+      assert.deepStrictEqual((yield* kept!.triggerIds).toSorted(), ids);
+      assert.strictEqual(yield* kept!.triggerNext(ids), next);
+
+      yield* definitions.remove("renamed.ts");
+      assert.deepStrictEqual(yield* kept!.triggerIds, []);
+    }).pipe(
+      Effect.provide(runtime),
+      Effect.scoped,
+      Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("with no engine up, a change still keeps a version a waiting run needs", () =>
   Effect.gen(function* () {
     const changed = yield* Queue.unbounded<FileSystem.WatchEvent>();
