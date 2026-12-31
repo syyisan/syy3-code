@@ -1897,39 +1897,56 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       return cwd === excluded || isWithinRoot(path, cwd, excluded);
     });
 
+  const refuseRestoreIndex = (cwd: string, detail: string) =>
+    new VcsProcessExitError({
+      operation: "GitVcsDriver.checkpoints.checkRestoreIndex",
+      command: "git restore",
+      cwd,
+      exitCode: 128,
+      detail,
+    });
+
+  const restoreIndexLockPath = Effect.fn("GitVcsDriver.checkpoints.restoreIndexLockPath")(
+    function* (cwd: string) {
+      const physicalCwd = yield* fileSystem
+        .realPath(cwd)
+        .pipe(
+          Effect.mapError((cause) =>
+            refuseRestoreIndex(cwd, `Could not resolve the worktree: ${cause.message}`),
+          ),
+        );
+      const directIndex =
+        (yield* NamedRepository) === null ? yield* resolveDirectIndexPath(physicalCwd) : null;
+      const index =
+        directIndex ??
+        path.resolve(
+          physicalCwd,
+          (yield* execute({
+            operation: "GitVcsDriver.checkpoints.checkRestoreIndex",
+            cwd: physicalCwd,
+            args: ["rev-parse", "--git-path", "index"],
+          })).stdout.replace(/\r?\n$/, ""),
+        );
+      return `${index}.lock`;
+    },
+  );
+
   const checkRestoreIndex = Effect.fn("GitVcsDriver.checkpoints.checkRestoreIndex")(function* (
     cwd: string,
+    lockPath?: string,
   ) {
-    const operation = "GitVcsDriver.checkpoints.checkRestoreIndex";
-    const refused = (detail: string) =>
-      new VcsProcessExitError({ operation, command: "git restore", cwd, exitCode: 128, detail });
-    const physicalCwd = yield* fileSystem
-      .realPath(cwd)
-      .pipe(
-        Effect.mapError((cause) => refused(`Could not resolve the worktree: ${cause.message}`)),
-      );
-    const directIndex =
-      (yield* NamedRepository) === null ? yield* resolveDirectIndexPath(physicalCwd) : null;
-    const index =
-      directIndex ??
-      path.resolve(
-        physicalCwd,
-        (yield* execute({
-          operation,
-          cwd: physicalCwd,
-          args: ["rev-parse", "--git-path", "index"],
-        })).stdout.replace(/\r?\n$/, ""),
-      );
-    const lock = `${index}.lock`;
+    const lock = lockPath ?? (yield* restoreIndexLockPath(cwd));
     const exists = yield* fileSystem.lstat(lock).pipe(
       Effect.as(true),
       Effect.catch((cause) =>
         cause.reason._tag === "NotFound"
           ? Effect.succeed(false)
-          : Effect.fail(refused(`Could not check the Git index lock: ${cause.message}`)),
+          : Effect.fail(
+              refuseRestoreIndex(cwd, `Could not check the Git index lock: ${cause.message}`),
+            ),
       ),
     );
-    if (exists) return yield* refused(VcsProcess.GIT_INDEX_LOCKED_DETAIL);
+    if (exists) return yield* refuseRestoreIndex(cwd, VcsProcess.GIT_INDEX_LOCKED_DETAIL);
   });
 
   const prepareRestoreTree = Effect.fn("GitVcsDriver.checkpoints.prepareRestoreTree")(function* (
@@ -4221,6 +4238,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       // cannot say which ignored files were already there. Unstaged first, new files are left to
       // git clean, which runs under the checkpoint's own ignore rules and spares ignored files.
       const { keepUntracked, unstaged } = prepared;
+      const indexLock = yield* restoreIndexLockPath(input.cwd).pipe(
+        Effect.tap((lock) => checkRestoreIndex(input.cwd, lock)),
+        Effect.tapError(() => Effect.sync(() => input.onPreparationRefused?.())),
+      );
       if (hostPlatform === "win32") {
         yield* removeNewFolderLinks(
           yield* listQuoted(["ls-files", "--cached", `--with-tree=${commitOid}`, "--", ...scope]),
@@ -4481,15 +4502,30 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         if (kept.length > 0) input.onUntrackedKept?.(kept.length);
       } else {
         let env = yield* cleanEnv;
+        // git clean can unlink files even when another command holds the real index lock.
         const clean = (env: NodeJS.ProcessEnv) =>
-          execute({
-            operation,
-            cwd: input.cwd,
-            args: [...longPaths, "clean", "-fd", ...keepDeviceFiles, "--", ...scope],
-            env,
-            allowNonZeroExit: true,
-            onSpawn,
-          });
+          Effect.acquireUseRelease(
+            acquireGitIndexLock(fileSystem, indexLock).pipe(
+              Effect.mapError((cause) =>
+                refuseRestoreIndex(
+                  input.cwd,
+                  cause.reason._tag === "AlreadyExists"
+                    ? VcsProcess.GIT_INDEX_LOCKED_DETAIL
+                    : `Could not lock the Git index: ${cause.message}`,
+                ),
+              ),
+            ),
+            () =>
+              execute({
+                operation,
+                cwd: input.cwd,
+                args: [...longPaths, "clean", "-fd", ...keepDeviceFiles, "--", ...scope],
+                env,
+                allowNonZeroExit: true,
+                onSpawn,
+              }),
+            () => releaseIndexLock(indexLock),
+          );
         // Windows lets clean remove the emptied workspace itself, and reports that on every pass
         // because the folder is recreated. It is not a leftover.
         const removed = /^Removing (?!\.\/$)/m;

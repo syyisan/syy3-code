@@ -71,7 +71,7 @@ interface Options {
   /** The worktrees directory is reached through a symlink. */
   readonly symlinkedWorktrees?: boolean;
   /** The thread works in a plain worktree of the project, with `child` as a submodule. */
-  readonly submodule?: true;
+  readonly submodule?: true | "nested";
 }
 
 /** What the test supplies before the layer is built; the last commit's events land in `committed`. */
@@ -310,12 +310,19 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
   let worktreePath = taskFolder.projectPath;
   if (options.submodule) {
     const allowFile = ["-c", "protocol.file.allow=always"];
-    yield* repository(path.join(tmp, "library"));
-    yield* run(shop, ...allowFile, "submodule", "add", path.join(tmp, "library"), "child");
+    const library = path.join(tmp, "library");
+    yield* repository(library);
+    if (options.submodule === "nested") {
+      const nested = path.join(tmp, "nested");
+      yield* repository(nested);
+      yield* run(library, ...allowFile, "submodule", "add", nested, "inner path");
+      yield* run(library, "commit", "-m", "add nested submodule");
+    }
+    yield* run(shop, ...allowFile, "submodule", "add", library, "child");
     yield* run(shop, "commit", "-m", "add child");
     worktreePath = path.join(tmp, "worktree");
     yield* run(shop, "worktree", "add", "-b", "feature/submodule", worktreePath);
-    yield* run(worktreePath, ...allowFile, "submodule", "update", "--init");
+    yield* run(worktreePath, ...allowFile, "submodule", "update", "--init", "--recursive");
   }
   const folders = {
     shop: worktreePath,
@@ -1502,32 +1509,78 @@ it.live("a plain worktree's rewind restores a submodule its own records missed a
   ),
 );
 
-it.live("a plain worktree's rewind is refused while a submodule it would restore is locked", () =>
+it.live.each(["child", "nested"] as const)(
+  "a plain worktree's rewind is refused while its %s submodule is locked",
+  (locked) =>
+    withThread(
+      { projectIsRepository: true, submodule: locked === "nested" ? "nested" : true },
+      (thread) =>
+        Effect.gen(function* () {
+          const { path, folders, write, read } = thread;
+          const child = path.join(folders.shop, "child");
+          const lockedRepo = locked === "nested" ? path.join(child, "inner path") : child;
+          const files = [path.join(folders.shop, "a.txt"), path.join(lockedRepo, "a.txt")] as const;
+          const edit = (contents: string) =>
+            Effect.forEach(files, (file) => write(file, contents), { discard: true });
+          yield* thread.turn(1, edit("1"));
+          yield* thread.turn(2, edit("2"));
+          const lock = yield* thread.run(lockedRepo, "rev-parse", "--git-path", "index.lock");
+          yield* write(path.resolve(lockedRepo, lock), "");
+
+          yield* thread.rewind(1).pipe(Effect.flip);
+
+          assert.equal(thread.conversationRewinds(), 0);
+          assert.deepEqual(yield* Effect.forEach(files, read), ["2", "2"]);
+          assert.deepEqual((yield* thread.recorded).runs, ["completed", "completed"]);
+
+          // Without a snapshot it is not restored, so its lock is in nobody's way.
+          for (const { ref } of (yield* thread.records).checkpoints) {
+            yield* thread.run(child, "update-ref", "-d", ref);
+          }
+          yield* thread.rewind(1);
+
+          assert.deepEqual(yield* Effect.forEach(files, read), ["1", "2"]);
+        }),
+    ),
+);
+
+it.live("a submodule locked after preflight keeps untracked files when its target is empty", () =>
   withThread({ projectIsRepository: true, submodule: true }, (thread) =>
     Effect.gen(function* () {
-      const { path, folders, write, read } = thread;
+      const { path, folders, write, read, run } = thread;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const parentFile = path.join(folders.shop, "README.md");
       const child = path.join(folders.shop, "child");
-      const files = [path.join(folders.shop, "a.txt"), path.join(child, "a.txt")] as const;
-      const edit = (contents: string) =>
-        Effect.forEach(files, (file) => write(file, contents), { discard: true });
-      yield* thread.turn(1, edit("1"));
-      yield* thread.turn(2, edit("2"));
-      const lock = yield* thread.run(child, "rev-parse", "--git-path", "index.lock");
-      yield* write(path.resolve(child, lock), "");
+      const untracked = path.join(child, "notes.txt");
+      yield* run(child, "rm", "README.md");
+      yield* run(
+        child,
+        "-c",
+        "user.name=Rewind",
+        "-c",
+        "user.email=rewind@example.test",
+        "commit",
+        "-m",
+        "empty checkout",
+      );
+      yield* thread.turn(1, write(parentFile, "first"));
+      yield* thread.turn(
+        2,
+        Effect.andThen(write(parentFile, "second"), write(untracked, "latest edits")),
+      );
+      const lock = path.resolve(child, yield* run(child, "rev-parse", "--git-path", "index.lock"));
+      thread.state.beforeProviderRewind = write(lock, "");
+      const requestId = CommandId.make("command:rewind:late-lock");
 
-      yield* thread.rewind(1).pipe(Effect.flip);
+      yield* thread.rewind(1, requestId);
 
-      assert.equal(thread.conversationRewinds(), 0);
-      assert.deepEqual(yield* Effect.forEach(files, read), ["2", "2"]);
-      assert.deepEqual((yield* thread.recorded).runs, ["completed", "completed"]);
-
-      // Without a snapshot it is not restored, so its lock is in nobody's way.
-      for (const { ref } of (yield* thread.records).checkpoints) {
-        yield* thread.run(child, "update-ref", "-d", ref);
-      }
-      yield* thread.rewind(1);
-
-      assert.deepEqual(yield* Effect.forEach(files, read), ["1", "2"]);
+      assert.equal(thread.conversationRewinds(), 1);
+      assert.equal(yield* read(parentFile), "first");
+      assert.equal(yield* read(untracked), "latest edits");
+      assert.deepEqual((yield* store.getThread(threadId)).rollbackUnrestored, {
+        requestId,
+        repositories: ["child"],
+      });
     }),
   ),
 );
