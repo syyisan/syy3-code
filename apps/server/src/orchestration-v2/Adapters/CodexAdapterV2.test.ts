@@ -16658,6 +16658,94 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  it.effect("ends both nodes before an interrupted child's turn can close the stream", () =>
+    Effect.gen(function* () {
+      const { spawned, rootFinished } = lateChildPrefix();
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: RESUME_SCENARIO,
+          entries: [
+            ...spawned,
+            ...rootFinished,
+            {
+              type: "emit_inbound",
+              label: "child interrupted",
+              frame: {
+                method: "item/completed",
+                params: {
+                  item: {
+                    type: "subAgentActivity",
+                    id: "worker-interrupted",
+                    kind: "interrupted",
+                    agentThreadId: RESUME_CHILD_THREAD,
+                    agentPath: "/root/resume_agent",
+                  },
+                  threadId: RESUME_NATIVE_THREAD,
+                  turnId: RESUME_NATIVE_TURN,
+                  completedAtMs: 1782622444000,
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "child turn interrupted",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: RESUME_CHILD_THREAD,
+                  turn: makeCodexReplayTurn({ id: RESUME_CHILD_TURN_1, status: "interrupted" }),
+                },
+              },
+            },
+          ],
+        }),
+      );
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-codex-late-child-interrupted"),
+          text: RESUME_PROMPT,
+        }),
+      );
+      const turnEnd = () =>
+        harness.events.findIndex(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "interrupted",
+        );
+      yield* harness.until(() => turnEnd() !== -1);
+      const terminal = harness.events[turnEnd()];
+      assert(terminal?.type === "provider_turn.updated");
+      const task = harness
+        .subagentUpdates()
+        .find((event) => event.subagent.status === "interrupted");
+      assert.sameMembers(
+        [
+          ...new Set(
+            harness.events
+              .slice(0, turnEnd())
+              .flatMap((event) =>
+                event.type === "node.updated" && event.node.status === "interrupted"
+                  ? [event.node.id]
+                  : [],
+              ),
+          ),
+        ],
+        [task!.subagent.id, terminal.providerTurn.nodeId],
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   const lateChildPrefix = () => {
     const entries = resumeSubagentTranscript.entries;
     const labelIndex = (label: string) =>
