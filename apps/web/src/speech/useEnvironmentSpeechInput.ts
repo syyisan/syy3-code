@@ -272,6 +272,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     () => () => {
       startRequestRef.current += 1;
     },
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new connection runs the cleanup, which drops requests made over the old one
     [prepared],
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the global indicator this draft is on screen
