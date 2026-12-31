@@ -318,7 +318,12 @@ it.effect("finds the runs with an open question of a kind, alone or with another
       yield* ask("other-kind", "a", '{"kind":"input"}');
       yield* ask("plain-wait", "a", null);
       const answer = { expired: false, value: 1 };
-      assert.isTrue(yield* store.waitSignalled("answered", "a", "answered-a", answer, "s1"));
+      assert.isTrue(
+        yield* store.waitSignalled("answered", "a", "answered-a", answer, {
+          id: "s1",
+          unlessKept: false,
+        }),
+      );
 
       const found = (filter: Parameters<typeof store.runsWhere>[0]) =>
         store
@@ -506,12 +511,25 @@ it.effect("one buffered signal goes to one wait, and a claimed wait keeps what w
       });
       assert.isUndefined(yield* store.mailNext([{ workflow: "gate", channel: "ready:x" }]));
 
-      yield* store.mailPut({
+      const s1 = {
         signalId: "s1",
         address: { workflow: "gate", channel: "ready" },
         valueJson: '"yes"',
         expiresAt: "2999-01-01T00:00:00.000Z",
-      });
+      };
+      assert.isTrue(yield* store.mailPut(s1));
+      // Sent again while it is kept, it is the same signal: where it goes and what it says stay.
+      assert.isFalse(
+        yield* store.mailPut({
+          ...s1,
+          address: { workflow: "gate", channel: "elsewhere" },
+          valueJson: '"no"',
+        }),
+      );
+      assert.deepStrictEqual(
+        [(yield* store.mailKept("s1"))?.address, (yield* store.mailKept("s1"))?.valueJson],
+        [s1.address, s1.valueJson],
+      );
       // A wait on a channel takes the oldest signal, sent to the channel or straight to the wait.
       yield* store.mailPut({
         signalId: "later",
@@ -528,28 +546,28 @@ it.effect("one buffered signal goes to one wait, and a claimed wait keeps what w
         ["s1", { workflow: "gate", channel: "ready" }],
       );
       const woke = { expired: false, value: "yes" };
-      assert.equal(yield* store.mailDeliver("s1", "r1", "go", "token-r1", woke), "delivered");
+      assert.equal(yield* store.mailDeliver(s1, "r1", "go", "token-r1", woke), "delivered");
       // The second wait finds the signal gone and stays open for the next one.
-      assert.equal(yield* store.mailDeliver("s1", "r2", "go", "token-r2", woke), "gone");
+      assert.equal(yield* store.mailDeliver(s1, "r2", "go", "token-r2", woke), "gone");
       assert.isDefined(yield* store.waitAt({ runId: "r2", wait: "go" }));
       assert.isTrue(yield* store.signalSeen("s1"));
       // Nor can the id, sent again straight to that wait, claim it: one id wakes one wait.
-      assert.isFalse(yield* store.waitSignalled("r2", "go", "token-r2", woke, "s1"));
+      assert.isFalse(
+        yield* store.waitSignalled("r2", "go", "token-r2", woke, { id: "s1", unlessKept: false }),
+      );
       assert.isDefined(yield* store.waitAt({ runId: "r2", wait: "go" }));
       // And a kept copy of an id that already woke a wait straight wakes none: the two sends of a
       // retry that overlapped, one buffered and one delivered.
-      yield* store.mailPut({
-        signalId: "s1",
-        address: { workflow: "gate", channel: "ready" },
-        valueJson: '"yes"',
-        expiresAt: "2999-01-01T00:00:00.000Z",
-      });
-      assert.equal(yield* store.mailDeliver("s1", "r2", "go", "token-r2", woke), "gone");
+      yield* store.mailPut(s1);
+      assert.equal(yield* store.mailDeliver(s1, "r2", "go", "token-r2", woke), "gone");
       assert.isDefined(yield* store.waitAt({ runId: "r2", wait: "go" }));
       // It is dropped, so a wait looking through its mail is not handed it again.
       assert.isUndefined(yield* store.mailNext([{ workflow: "gate", channel: "ready" }]));
       // A wait that is already claimed takes no second wake.
-      assert.equal(yield* store.mailDeliver("other", "r1", "go", "token-r1", woke), "claimed");
+      assert.equal(
+        yield* store.mailDeliver({ ...s1, signalId: "other" }, "r1", "go", "token-r1", woke),
+        "claimed",
+      );
 
       // Its wake is redone once the claim has gone unanswered for a while.
       assert.deepStrictEqual(yield* store.waitsToWake, []);
@@ -563,13 +581,14 @@ it.effect("one buffered signal goes to one wait, and a claimed wait keeps what w
       // An id is remembered as long as its signal could have been kept, so a sender's retry
       // within a long time to live is still the same signal.
       yield* open("r3");
-      yield* store.mailPut({
+      const long = {
         signalId: "long",
         address: { runId: "r3", wait: "go" },
         valueJson: '"yes"',
         expiresAt: "1970-01-31T00:00:00.000Z",
-      });
-      assert.equal(yield* store.mailDeliver("long", "r3", "go", "token-r3", woke), "delivered");
+      };
+      yield* store.mailPut(long);
+      assert.equal(yield* store.mailDeliver(long, "r3", "go", "token-r3", woke), "delivered");
       yield* TestClock.adjust("10 days");
       yield* store.mailExpire;
       assert.isTrue(yield* store.signalSeen("long"));
@@ -621,7 +640,7 @@ it.effect.each([999, 1000])("buffered mail with a 1s TTL claimed after %i ms", (
       assert.deepStrictEqual(
         {
           next: (yield* store.mailNext([address]))?.signalId,
-          claim: yield* store.mailDeliver(selected!.signalId, "r1", "go", "token", {
+          claim: yield* store.mailDeliver(selected!, "r1", "go", "token", {
             expired: false,
             value: 1,
           }),
@@ -633,6 +652,38 @@ it.effect.each([999, 1000])("buffered mail with a 1s TTL claimed after %i ms", (
         live
           ? { next: "first", claim: "delivered", waitOpen: false, receipt: true, rowPresent: false }
           : { next: "second", claim: "gone", waitOpen: true, receipt: false, rowPresent: true },
+      );
+      if (live) return;
+      // Expired, the id is free before the sweep: kept again, it is another signal, and a wait
+      // still holding the copy that ran out cannot spend this one for what that one said.
+      const elsewhere = { workflow: "gate", channel: "elsewhere" };
+      const again = {
+        signalId: "first",
+        address: elsewhere,
+        valueJson: "3",
+        expiresAt: "1970-01-01T00:00:09.000Z",
+      };
+      assert.isTrue(yield* store.mailPut(again));
+      assert.equal(
+        yield* store.mailDeliver(selected!, "r1", "go", "token", { expired: false, value: 1 }),
+        "gone",
+      );
+      assert.isDefined(yield* store.waitAt({ runId: "r1", wait: "go" }));
+      // Nor can dropping the copy that ran out take this one with it.
+      yield* store.mailDelete(selected!);
+      assert.deepStrictEqual((yield* store.mailKept("first"))?.address, elsewhere);
+      // A straight delivery under the id leaves the wait alone while that copy is the signal.
+      const straight = { expired: false, value: 4 };
+      assert.isFalse(
+        yield* store.waitSignalled("r1", "go", "token", straight, {
+          id: "first",
+          unlessKept: true,
+        }),
+      );
+      assert.isDefined(yield* store.waitAt({ runId: "r1", wait: "go" }));
+      assert.equal(
+        yield* store.mailDeliver(again, "r1", "go", "token", { expired: false, value: 3 }),
+        "delivered",
       );
     }),
   ),
@@ -662,15 +713,16 @@ it.effect("a wait taken by a kept signal is announced to watchers", () =>
         watchJson: null,
         deadline: null,
       });
-      yield* store.mailPut({
+      const kept = {
         signalId: "kept",
         address,
         valueJson: "1",
         expiresAt: "1970-01-02T00:00:00.000Z",
-      });
+      };
+      yield* store.mailPut(kept);
       const changes = yield* PubSub.subscribe(store.changes);
       const woke = { expired: false, value: 1 };
-      assert.equal(yield* store.mailDeliver("kept", "r1", "go", "token", woke), "delivered");
+      assert.equal(yield* store.mailDeliver(kept, "r1", "go", "token", woke), "delivered");
       assert.deepStrictEqual(yield* PubSub.takeUpTo(changes, 1), ["r1"]);
     }).pipe(Effect.scoped),
   ),
@@ -700,19 +752,22 @@ it.effect("a wait that opened again is not claimed by what was meant for its las
         watchJson: null,
         deadline: null,
       });
-      yield* store.mailPut({
+      const kept = {
         signalId: "kept",
         address,
         valueJson: "1",
         expiresAt: "1970-01-02T00:00:00.000Z",
-      });
+      };
+      yield* store.mailPut(kept);
       yield* store.waitReopened("r1", "go", "second");
       const woke = { expired: false, value: 1 };
-      assert.isFalse(yield* store.waitSignalled("r1", "go", "first", woke, "late"));
+      assert.isFalse(
+        yield* store.waitSignalled("r1", "go", "first", woke, { id: "late", unlessKept: false }),
+      );
       assert.isFalse(yield* store.signalSeen("late"));
-      assert.equal(yield* store.mailDeliver("kept", "r1", "go", "first", woke), "claimed");
+      assert.equal(yield* store.mailDeliver(kept, "r1", "go", "first", woke), "claimed");
       assert.equal((yield* store.waitAt(address))?.token, "second");
-      assert.equal(yield* store.mailDeliver("kept", "r1", "go", "second", woke), "delivered");
+      assert.equal(yield* store.mailDeliver(kept, "r1", "go", "second", woke), "delivered");
     }),
   ),
 );
