@@ -127,6 +127,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   secretSourceCheck: Schema.optionalKey(Schema.Boolean),
   /** Checks `ifRevisions` on `projects.writeFile`; other servers drop it and replace any text. */
   fileWriteRevisions: Schema.optionalKey(Schema.Boolean),
+  /** syy3code: serves `content.translate` and the content translation settings. */
+  contentTranslation: Schema.optionalKey(Schema.Boolean),
   /** syy3code: serves the webhookNotifications setting and `server.sendTestNotification`. */
   webhookNotifications: Schema.optionalKey(Schema.Boolean),
   projectWorktreeCleanup: Schema.optionalKey(Schema.Boolean),

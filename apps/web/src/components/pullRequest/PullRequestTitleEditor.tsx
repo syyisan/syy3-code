@@ -12,6 +12,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { toastManager } from "../ui/toast";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { TranslatedText } from "../translation/ContentTranslation";
 import { PullRequestDetailTitleRow } from "./PullRequestDetailLayout";
 import { PullRequestEditButton } from "./PullRequestEditButton";
 import { readableFailure } from "./pullRequestDetail.logic";
@@ -76,17 +77,21 @@ export function PullRequestTitleEditor({
   if (titleDraft === null) {
     return (
       <PullRequestDetailTitleRow className="group gap-1">
-        <SharedTooltipTrigger
-          render={
-            <h1
-              className="line-clamp-2 min-w-0 flex-1 wrap-anywhere text-base font-semibold leading-snug"
-              dir={textDirection(detail.title)}
-            >
-              {detail.title}
-            </h1>
-          }
-          label={detail.title}
-        />
+        <TranslatedText className="flex-1" text={detail.title} format="plain">
+          {(shown) => (
+            <SharedTooltipTrigger
+              render={
+                <h1
+                  className="line-clamp-2 min-w-0 wrap-anywhere text-base font-semibold leading-snug"
+                  dir={textDirection(shown.text)}
+                >
+                  {shown.text}
+                </h1>
+              }
+              label={detail.title}
+            />
+          )}
+        </TranslatedText>
         {canEditPullRequestChangeRequest(detail) ? (
           <PullRequestEditButton
             ref={editButtonRef}

@@ -3,6 +3,7 @@ import { useId, useRef, useState, type ComponentProps } from "react";
 
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
+import { TranslatedText } from "../translation/ContentTranslation";
 import { PullRequestMarkdown } from "./PullRequestMarkdown";
 import { observeResize } from "~/lib/observeResize";
 import { useSavedDisclosure } from "./savedDisclosures";
@@ -11,6 +12,7 @@ export function PullRequestCommentBody({
   className,
   viewKey,
   commentId,
+  text,
   ...props
 }: ComponentProps<typeof PullRequestMarkdown> & { viewKey: string; commentId: string }) {
   const gt = useGT();
@@ -35,7 +37,9 @@ export function PullRequestCommentBody({
             });
           }}
         >
-          <PullRequestMarkdown {...props} />
+          <TranslatedText text={text}>
+            {(shown) => <PullRequestMarkdown {...props} text={shown.text} />}
+          </TranslatedText>
         </div>
         {overflowing && !expanded ? (
           <div

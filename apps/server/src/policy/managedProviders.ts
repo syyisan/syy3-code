@@ -427,6 +427,12 @@ export function makeManagedProviders(
       )
         ? settings.speechPostProcessingModelSelection
         : null,
+      contentTranslationModelSelection: allowedSelection(
+        settings,
+        settings.contentTranslationModelSelection,
+      )
+        ? settings.contentTranslationModelSelection
+        : null,
     };
     cache.set(settings, result);
     return result;

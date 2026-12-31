@@ -10,6 +10,7 @@
     "mcp-tool-use:compare": "node mcp-tool-use/compare-arms.ts",
     "thread-titles": "node --env-file-if-exists=../.env thread-titles/run.ts",
     "pr-content": "node --env-file-if-exists=../.env pr-content/run.ts",
+    "translation": "node --env-file-if-exists=../.env translation/run.ts",
     "voice-cleanup": "node --env-file-if-exists=../.env voice-cleanup/run.ts",
     "local-coding": "node --env-file-if-exists=../.env local-coding/run.ts",
     "test-signal": "node --env-file-if-exists=../.env test-signal/run.ts",

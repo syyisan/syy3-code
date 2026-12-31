@@ -14860,5 +14860,39 @@
     },
     " ist auf dem Server gesetzt und ersetzt das Standardkonto, bis die Variable entfernt wird. Überschreibungen behalten ihr eigenes Konto."
   ],
-  "9063f7cc03abe836": "Einige Pull Requests konnten nicht geladen werden"
+  "9063f7cc03abe836": "Einige Pull Requests konnten nicht geladen werden",
+  "64e3491a7ce31a52": "Übersetzung",
+  "8419f7b221f44fe0": "Aktualisiere {environments}, um Pull Requests und Issues zu übersetzen.",
+  "bcc062de05c300a7": "Sprache der Oberfläche ({language})",
+  "f8a15d2f46bcc8ba": "Übersetzt Pull Requests und Issues beim Öffnen in deine Sprache. Ihr Text geht an den Anbieter des Übersetzungsmodells und verbraucht dort dein Kontingent oder Guthaben. Wenn ausgeschaltet, kannst du Texte weiterhin einzeln übersetzen.",
+  "1e5af276343e88b4": "Automatisch übersetzen",
+  "37c683ae8666ee78": "Text, der schon in dieser Sprache ist, bleibt unverändert.",
+  "df56f57d0e9768c2": "Zielsprache",
+  "618cbfbb837626b4": "Übersetzungsmodell",
+  "f9e5be7664c705b8": "Wenn ausgeschaltet, wird das Modell für Textgenerierung verwendet.",
+  "1d9dbe071cc7505b": "Separates Übersetzungsmodell verwenden",
+  "b021c28979725e58": "Übersetzungsmodell nicht gespeichert",
+  "5cad837a3b026a12": "Für Übersetzungen ist kein großes Modell nötig. Ein kleineres, günstigeres reicht aus.",
+  "7e6db25e3967c57f": "Empfohlen:",
+  "c69f94764ef70660": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ", hoher Aufwand"
+  ],
+  "c16d74eacccc71ca": "Übersetzung von Pull Requests und Issues",
+  "03ac46ee7d5aeecd": "übersetzen pull request pr issue kommentar fremdsprache",
+  "eb2bd882cfcad89c": "übersetzen pull request issue zielsprache sprache",
+  "7ccdbebe1c274154": "übersetzen anbieter modell haiku luna",
+  "3b5e8f7aaf211664": "Übersetzen",
+  "98aa7c9243b16b59": "Übersetzt",
+  "b2cf0703ae8de49f": "Teilweise übersetzt",
+  "7704ea6e64cbe2b1": "Übersetzung fehlgeschlagen.",
+  "2b94f89ae26b7480": "Übersetzung fehlgeschlagen: {detail}",
+  "14dcb154bb508a28": "Original anzeigen",
+  "8e492627734969d4": "Übersetzung anzeigen",
+  "badac898854b98bc": "Wird übersetzt…",
+  "d96d89d4e2d9d916": "Erneut übersetzen"
 }

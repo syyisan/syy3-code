@@ -37,6 +37,7 @@ import {
   visibleBody,
 } from "./pullRequestDetail.logic";
 import { PullRequestActorAvatar, PullRequestActorLabel } from "./pullRequestPresentation";
+import { TranslatedText } from "../translation/ContentTranslation";
 import { PullRequestMarkdown } from "./PullRequestMarkdown";
 import { PullRequestMarkdownEditor } from "./PullRequestMarkdownEditor";
 import { PullRequestReactionBar } from "./PullRequestReactions";
@@ -497,12 +498,16 @@ export function ReviewThreadCard({
                   />
                 ) : (
                   <div className="mt-1 flex items-start gap-1">
-                    <PullRequestMarkdown
-                      className="min-w-0 flex-1 text-sm"
-                      text={comment.body}
-                      cwd={workspaceRoot}
-                      environmentId={environmentId}
-                    />
+                    <TranslatedText className="flex-1" text={comment.body}>
+                      {(shown) => (
+                        <PullRequestMarkdown
+                          className="text-sm"
+                          text={shown.text}
+                          cwd={workspaceRoot}
+                          environmentId={environmentId}
+                        />
+                      )}
+                    </TranslatedText>
                     {canEditComment(comment) ? (
                       <PullRequestEditButton
                         aria-label={gt("Edit comment")}

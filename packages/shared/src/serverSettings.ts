@@ -174,6 +174,7 @@ export function isImplicitTextGenerationSelection(
     settings.sourceControlWriterModelSelection,
     settings.reviewGuideModelSelection,
     settings.speechPostProcessingModelSelection,
+    settings.contentTranslationModelSelection,
     ...Object.values(settings.projectSettingsOverrides).flatMap((overrides) => [
       overrides?.textGenerationModelSelection,
       overrides?.sourceControlWriterModelSelection,
@@ -248,18 +249,30 @@ export function resolveReviewGuideModelSelection(
     : resolveSourceControlWriterModelSelection(settings, providers, projectId);
 }
 
-/** Transcript cleanup follows the text generation model unless its own usable model is set. */
-export function resolveSpeechPostProcessingModelSelection(
+/** Environment-wide text tasks that follow the text generation model unless their own usable model is set. */
+function resolveOwnTextModelSelection(
+  selection: ModelSelection | null,
   settings: ServerSettings,
-  providers?: ReadonlyArray<ServerProvider>,
+  providers: ReadonlyArray<ServerProvider> | undefined,
 ): ModelSelection {
-  const selection = settings.speechPostProcessingModelSelection;
   return selection &&
     isModelSelectionProviderEnabled(settings, selection) &&
     isTextGenerationTargetUsable(settings, providers, selection.instanceId)
     ? selection
     : settings.textGenerationModelSelection;
 }
+
+export const resolveSpeechPostProcessingModelSelection = (
+  settings: ServerSettings,
+  providers?: ReadonlyArray<ServerProvider>,
+): ModelSelection =>
+  resolveOwnTextModelSelection(settings.speechPostProcessingModelSelection, settings, providers);
+
+export const resolveContentTranslationModelSelection = (
+  settings: ServerSettings,
+  providers?: ReadonlyArray<ServerProvider>,
+): ModelSelection =>
+  resolveOwnTextModelSelection(settings.contentTranslationModelSelection, settings, providers);
 
 function shouldReplaceTextGenerationModelSelection(
   patch: ServerSettingsPatch["textGenerationModelSelection"] | undefined,
@@ -920,6 +933,9 @@ export function applyServerSettingsPatch(
       : {}),
     ...(patch.speechPostProcessingModelSelection !== undefined
       ? { speechPostProcessingModelSelection: patch.speechPostProcessingModelSelection }
+      : {}),
+    ...(patch.contentTranslationModelSelection !== undefined
+      ? { contentTranslationModelSelection: patch.contentTranslationModelSelection }
       : {}),
     ...(patch.defaultProjectScripts !== undefined
       ? { defaultProjectScripts: patch.defaultProjectScripts }

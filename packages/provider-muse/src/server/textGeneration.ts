@@ -25,14 +25,17 @@ import { museModelCapabilities, resolveMuseReasoningEffort } from "./modelCatalo
 import { isMuseUsageLimitFailure } from "./usageLimits.ts";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import {
+  CONTENT_TRANSLATION_TIMEOUT,
   generatedThreadTitle,
   investigationUnsupported,
   timeoutResponse,
   TranscriptionPostProcessingOutput,
+  translatedPassages,
 } from "@t3tools/provider-core/server/textGenerationOperations";
 import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
+  buildContentTranslationPrompt,
   buildPrContentPrompt,
   buildThreadTitlePrompt,
 } from "@t3tools/provider-core/server/textGenerationPrompts";
@@ -396,6 +399,20 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
         modelSelection: input.modelSelection,
       });
     });
+  const generateContentTranslation: ProviderTextGeneration["generateContentTranslation"] =
+    Effect.fn("MuseTextGeneration.generateContentTranslation")(function* (input) {
+      const generated = yield* runMuseJson({
+        operation: "generateContentTranslation",
+        ...buildContentTranslationPrompt(input),
+        modelSelection: input.modelSelection,
+      }).pipe(
+        timeoutResponse({
+          operation: "generateContentTranslation",
+          responseTimeout: CONTENT_TRANSLATION_TIMEOUT,
+        }),
+      );
+      return { passages: translatedPassages(input.passages, generated.translations) };
+    });
   const generateReviewGuide: ProviderTextGeneration["generateReviewGuide"] = () =>
     Effect.fail(investigationUnsupported("generateReviewGuide", "Muse Code"));
   return {
@@ -404,6 +421,7 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     generateBranchName,
     generateThreadTitle,
     generateReviewGuide,
+    generateContentTranslation,
     generateTranscriptionPostProcessing,
   } satisfies ProviderTextGeneration;
 });

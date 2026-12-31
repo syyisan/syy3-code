@@ -1731,6 +1731,33 @@ export const SETTINGS_SEARCH_ITEMS = [
     scope: "project-defaults",
   },
   {
+    id: "content-translation",
+    title: msg("Translate automatically"),
+    to: "/settings/source-control",
+    searchTerms: [
+      msg("Translation"),
+      msg("translate pull request pr issue comment foreign language"),
+    ],
+    environmentOnly: true,
+    scope: "environment",
+  },
+  {
+    id: "content-translation-language",
+    title: msg("Translation language"),
+    to: "/settings/source-control",
+    searchTerms: [msg("Translation"), msg("translate pull request issue target language locale")],
+    environmentOnly: true,
+    scope: "environment",
+  },
+  {
+    id: "content-translation-model",
+    title: msg("Translation model"),
+    to: "/settings/source-control",
+    searchTerms: [msg("Translation"), msg("translate provider model haiku luna")],
+    environmentOnly: true,
+    scope: "environment",
+  },
+  {
     id: "project-actions",
     title: msg("Actions"),
     to: "/settings/projects",
