@@ -6913,6 +6913,107 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
+  // regression: upstream issue 66532
+  it.effect("stops holding an MCP startup failure once its thread is no longer loaded", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "mcp-unload-thread";
+      const nativeTurnId = "mcp-unload-turn";
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const open = (threadId: ThreadId) =>
+        sessions.set({
+          environmentId: EnvironmentId.make("test"),
+          threadId,
+          providerSessionId: `provider-session-${threadId}`,
+          providerInstanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer test",
+          browserToolsAvailable: false,
+        });
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "codex-mcp-startup-unload",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "use docs" }),
+            {
+              type: "emit_inbound",
+              label: "mcp-failed",
+              frame: {
+                method: "mcpServer/startupStatus/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  name: "docs",
+                  status: "failed",
+                  error: "MCP client for `docs` failed to start",
+                  failureReason: null,
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "complete",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                },
+              },
+            },
+            {
+              type: "expect_outbound",
+              label: "unsubscribe",
+              frame: { id: 4, method: "thread/unsubscribe", params: { threadId: nativeThreadId } },
+            },
+            {
+              type: "emit_inbound",
+              label: "unsubscribe result",
+              frame: { id: 4, result: { status: "unsubscribed" } },
+            },
+            {
+              type: "emit_inbound",
+              label: "thread closed",
+              frame: { method: "thread/closed", params: { threadId: nativeThreadId } },
+            },
+          ],
+        }),
+      );
+      const sibling = ThreadId.make("thread-codex-mcp-startup-unload-sibling");
+      yield* open(sibling);
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("mcp-unload-attempt"),
+          text: "use docs",
+        }),
+      );
+      yield* harness.firstTerminal;
+      yield* open(harness.threadId);
+      const failuresAfterSiblingReady = sessions
+        .reportStartup(sibling, CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID, "docs", null)
+        .pipe(
+          Effect.andThen(sessions.startupFailures),
+          Effect.map((rows) => rows.map((row) => row.name)),
+        );
+      assert.deepEqual(yield* failuresAfterSiblingReady, ["docs"]);
+      yield* harness.runtime.unloadThread!({
+        providerThread: harness.providerThread,
+        awaitClosed: true,
+      });
+      assert.deepEqual(yield* failuresAfterSiblingReady, []);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect.each([
     { platform: "win32", notices: 1 },
     { platform: "linux", notices: 0 },
