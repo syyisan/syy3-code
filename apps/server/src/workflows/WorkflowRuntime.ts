@@ -561,6 +561,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
       const source = yield* fileSystem.readFileString(file).pipe(Effect.option);
       if (Option.isNone(source)) {
         unread.add(name);
+        if (pending.delete(name)) seen.delete(name);
         continue;
       }
       unread.delete(name);

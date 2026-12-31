@@ -1032,6 +1032,62 @@ it.effect("keeps daily cursor aliases across a rename to an unreadable file", ()
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("keeps a saved schedule when a pending definition becomes unreadable before retry", () =>
+  Effect.gen(function* () {
+    let unreadable = false;
+    let failStart = false;
+    let kept: WorkflowStore.WorkflowStore["Service"] | undefined;
+    const { fileSystem, at, runtime } = yield* setup(
+      (fileSystem) => ({
+        ...fileSystem,
+        readFileString: (file, encoding) =>
+          fileSystem.readFileString(
+            unreadable && file.endsWith("monthly.ts") ? `${file}.none` : file,
+            encoding,
+          ),
+      }),
+      undefined,
+      undefined,
+      Layer.effect(
+        WorkflowStore.WorkflowStore,
+        Effect.suspend(() => {
+          if (failStart) {
+            failStart = false;
+            unreadable = true;
+            return Effect.die(new Error("database temporarily unavailable"));
+          }
+          return Effect.tap(WorkflowStore.make, (store) => Effect.sync(() => void (kept = store)));
+        }),
+      ),
+    );
+    yield* fileSystem.writeFileString(at("monthly.ts"), monthly);
+    yield* Effect.gen(function* () {
+      const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      const workflows = yield* Workflows.Workflows;
+      yield* workflows.sweep;
+      const ids = yield* kept!.triggerIds;
+      assert.lengthOf(ids, 1);
+      failStart = true;
+      const pending = yield* definitions.save(
+        "monthly.ts",
+        monthly.replace('T3.every("30 days")', ""),
+      );
+      assert.include(pending.problems[0]?.message, "The workflow engine did not start");
+
+      yield* definitions.save("greet.ts", greet("rescan"));
+      assert.deepStrictEqual(yield* kept!.triggerIds, ids);
+
+      unreadable = false;
+      yield* definitions.save("greet.ts", greet("rescan again"));
+      assert.isEmpty(yield* kept!.triggerIds);
+    }).pipe(
+      Effect.provide(runtime),
+      Effect.scoped,
+      Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("with no engine up, a change still keeps a version a waiting run needs", () =>
   Effect.gen(function* () {
     const changed = yield* Queue.unbounded<FileSystem.WatchEvent>();
