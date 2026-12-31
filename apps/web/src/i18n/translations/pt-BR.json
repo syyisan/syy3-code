@@ -14858,5 +14858,39 @@
       "v": "v"
     },
     " está definida no servidor, então substitui a conta padrão até ser removida. As substituições mantêm a própria conta."
-  ]
+  ],
+  "64e3491a7ce31a52": "Tradução",
+  "8419f7b221f44fe0": "Atualize {environments} para traduzir pull requests e issues.",
+  "bcc062de05c300a7": "Idioma da interface ({language})",
+  "f8a15d2f46bcc8ba": "Traduz pull requests e issues para o seu idioma ao abri-las. O texto é enviado ao provedor do modelo de tradução e consome seu plano ou seus créditos lá. Quando desativado, você ainda pode traduzir um texto por vez.",
+  "1e5af276343e88b4": "Traduzir automaticamente",
+  "37c683ae8666ee78": "O texto que já está neste idioma não muda.",
+  "df56f57d0e9768c2": "Idioma da tradução",
+  "618cbfbb837626b4": "Modelo de tradução",
+  "f9e5be7664c705b8": "Quando desativado, usa o modelo de geração de texto.",
+  "1d9dbe071cc7505b": "Usar um modelo de tradução separado",
+  "b021c28979725e58": "Modelo de tradução não salvo",
+  "5cad837a3b026a12": "A tradução não precisa de um modelo grande. Um menor e mais barato é suficiente.",
+  "7e6db25e3967c57f": "Recomendados:",
+  "c69f94764ef70660": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ", esforço alto"
+  ],
+  "c16d74eacccc71ca": "Tradução de pull requests e issues",
+  "03ac46ee7d5aeecd": "traduzir pull request pr issue comentário idioma estrangeiro",
+  "eb2bd882cfcad89c": "traduzir pull request issue idioma de destino",
+  "7ccdbebe1c274154": "traduzir provedor modelo haiku luna",
+  "3b5e8f7aaf211664": "Traduzir",
+  "98aa7c9243b16b59": "Traduzido",
+  "b2cf0703ae8de49f": "Traduzido em parte",
+  "7704ea6e64cbe2b1": "Não foi possível traduzir.",
+  "2b94f89ae26b7480": "Não foi possível traduzir: {detail}",
+  "14dcb154bb508a28": "Mostrar original",
+  "8e492627734969d4": "Mostrar tradução",
+  "badac898854b98bc": "Traduzindo…",
+  "d96d89d4e2d9d916": "Traduzir novamente"
 }

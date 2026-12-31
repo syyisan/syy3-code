@@ -14866,5 +14866,39 @@
       "v": "v"
     },
     " är satt på servern, så den ersätter standardkontot tills den tas bort. Åsidosättningar behåller sitt eget konto."
-  ]
+  ],
+  "64e3491a7ce31a52": "Översättning",
+  "8419f7b221f44fe0": "Uppdatera {environments} för att översätta pull requests och ärenden.",
+  "bcc062de05c300a7": "Gränssnittets språk ({language})",
+  "f8a15d2f46bcc8ba": "Översätter pull requests och ärenden till ditt språk när du öppnar dem. Texten skickas till översättningsmodellens leverantör och använder din plan eller dina krediter där. När det är av kan du fortfarande översätta en text i taget.",
+  "1e5af276343e88b4": "Översätt automatiskt",
+  "37c683ae8666ee78": "Text som redan är på det här språket lämnas som den är.",
+  "df56f57d0e9768c2": "Översättningsspråk",
+  "618cbfbb837626b4": "Översättningsmodell",
+  "f9e5be7664c705b8": "När det är av används modellen för textgenerering.",
+  "1d9dbe071cc7505b": "Använd en separat översättningsmodell",
+  "b021c28979725e58": "Översättningsmodellen sparades inte",
+  "5cad837a3b026a12": "Översättning kräver ingen stor modell. En mindre och billigare räcker.",
+  "7e6db25e3967c57f": "Rekommenderas:",
+  "c69f94764ef70660": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ", hög ansträngning"
+  ],
+  "c16d74eacccc71ca": "Översättning av pull requests och ärenden",
+  "03ac46ee7d5aeecd": "översätt pull request pr ärende kommentar främmande språk",
+  "eb2bd882cfcad89c": "översätt pull request ärende målspråk",
+  "7ccdbebe1c274154": "översätt leverantör modell haiku luna",
+  "3b5e8f7aaf211664": "Översätt",
+  "98aa7c9243b16b59": "Översatt",
+  "b2cf0703ae8de49f": "Delvis översatt",
+  "7704ea6e64cbe2b1": "Det gick inte att översätta.",
+  "2b94f89ae26b7480": "Det gick inte att översätta: {detail}",
+  "14dcb154bb508a28": "Visa original",
+  "8e492627734969d4": "Visa översättning",
+  "badac898854b98bc": "Översätter…",
+  "d96d89d4e2d9d916": "Översätt igen"
 }

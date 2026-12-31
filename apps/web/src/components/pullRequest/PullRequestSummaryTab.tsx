@@ -99,6 +99,7 @@ import {
   type DescriptionDraft,
 } from "@t3tools/client-runtime/pull-request-editing";
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
+import { TranslatedText } from "../translation/ContentTranslation";
 import { PullRequestMarkdown } from "./PullRequestMarkdown";
 import { PullRequestCommentBody } from "./PullRequestCommentBody";
 import { PullRequestMoreReplies } from "./PullRequestMoreReplies";
@@ -1140,16 +1141,22 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
             />
           ) : (
             <div className="flex items-start gap-1" data-pr-description>
-              <PullRequestMarkdown
-                className="min-w-0 flex-1"
-                text={
-                  description.trim().length > 0 ? description : gt("_No description provided._")
-                }
-                cwd={detail.workspaceRoot}
-                environmentId={environmentId}
-                threadRef={threadRef}
-                onTaskListChange={canEditDescription ? toggleTask : undefined}
-              />
+              <TranslatedText className="flex-1" text={description}>
+                {(shown) => (
+                  <PullRequestMarkdown
+                    text={
+                      shown.text.trim().length > 0 ? shown.text : gt("_No description provided._")
+                    }
+                    cwd={detail.workspaceRoot}
+                    environmentId={environmentId}
+                    threadRef={threadRef}
+                    // A checkbox's offset is into the original.
+                    onTaskListChange={
+                      canEditDescription && !shown.translated ? toggleTask : undefined
+                    }
+                  />
+                )}
+              </TranslatedText>
               {canEditDescription ? (
                 <PullRequestEditButton
                   aria-label={gt("Edit description")}

@@ -86,6 +86,7 @@ import {
   PullRequestMetaLine,
   PullRequestStateGlyph,
 } from "../pullRequest/pullRequestPresentation";
+import { ContentTranslationScope, TranslatedText } from "../translation/ContentTranslation";
 import { IssueCommentComposer } from "./IssueCommentComposer";
 import { IssueDetailGhost } from "./IssueDetailGhost";
 import { IssueThreadLinks } from "./IssueThreadLinks";
@@ -719,7 +720,11 @@ export function IssueDetailPanel({
     );
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col">
+    <ContentTranslationScope
+      environmentId={environmentId}
+      subject={detail.url}
+      className="relative flex h-full min-h-0 flex-col"
+    >
       <div
         ref={scrollRef}
         onScroll={(event) => {
@@ -835,12 +840,16 @@ export function IssueDetailPanel({
             </form>
           ) : (
             <PullRequestDetailTitleRow className="group mt-1 gap-1">
-              <h2
-                className="min-w-0 flex-1 text-base font-semibold leading-snug"
-                dir={textDirection(detail.title)}
-              >
-                {detail.title}
-              </h2>
+              <TranslatedText className="flex-1" text={detail.title} format="plain">
+                {(shown) => (
+                  <h2
+                    className="text-base font-semibold leading-snug"
+                    dir={textDirection(shown.text)}
+                  >
+                    {shown.text}
+                  </h2>
+                )}
+              </TranslatedText>
               {canEdit ? (
                 <PullRequestEditButton
                   ref={editTitleButtonRef}
@@ -915,14 +924,18 @@ export function IssueDetailPanel({
               />
             ) : (
               <PullRequestMarkdownContext value={markdownContext}>
-                <PullRequestMarkdown
-                  text={
-                    detail.body.trim().length > 0 ? detail.body : gt("_No description provided._")
-                  }
-                  cwd={cwd}
-                  environmentId={environmentId}
-                  threadRef={threadRef}
-                />
+                <TranslatedText text={detail.body}>
+                  {(shown) => (
+                    <PullRequestMarkdown
+                      text={
+                        shown.text.trim().length > 0 ? shown.text : gt("_No description provided._")
+                      }
+                      cwd={cwd}
+                      environmentId={environmentId}
+                      threadRef={threadRef}
+                    />
+                  )}
+                </TranslatedText>
               </PullRequestMarkdownContext>
             )}
             {detail.reactions !== undefined ? (
@@ -1145,6 +1158,6 @@ export function IssueDetailPanel({
           audiences={detail.commentAudiences === true}
         />
       ) : null}
-    </div>
+    </ContentTranslationScope>
   );
 }

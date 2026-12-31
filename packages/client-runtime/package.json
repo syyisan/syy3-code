@@ -507,6 +507,10 @@
       "types": "./src/state/unstartedThreadModel.ts",
       "default": "./src/state/unstartedThreadModel.ts"
     },
+    "./state/content-translation": {
+      "types": "./src/state/contentTranslation.ts",
+      "default": "./src/state/contentTranslation.ts"
+    },
     "./state/issue-trackers": {
       "types": "./src/state/issueTrackers.ts",
       "default": "./src/state/issueTrackers.ts"

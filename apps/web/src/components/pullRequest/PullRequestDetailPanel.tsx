@@ -117,6 +117,7 @@ import {
 } from "./PullRequestDetailActions";
 import { PullRequestBaseBranch } from "./PullRequestBaseBranch";
 import { PullRequestDetailCrumbs } from "./PullRequestDetailCrumbs";
+import { ContentTranslationScope } from "../translation/ContentTranslation";
 import { PullRequestTitleEditor } from "./PullRequestTitleEditor";
 import { PullRequestActivityUnavailableState } from "./PullRequestActivityUnavailableState";
 import { SourceControlAppAccessNotice } from "../SourceControlAppAccessNotice";
@@ -1650,7 +1651,11 @@ export function PullRequestDetailPanel({
   }
 
   return (
-    <div className="relative flex h-full min-h-0 w-full flex-col bg-background">
+    <ContentTranslationScope
+      environmentId={environmentId}
+      subject={detail?.url ?? null}
+      className="relative flex h-full min-h-0 w-full flex-col bg-background"
+    >
       {threadPickerOpen && detail ? (
         <PullRequestThreadLinks
           key={`${environmentId}:${detail.url}`}
@@ -2397,6 +2402,6 @@ export function PullRequestDetailPanel({
           />
         </div>
       ) : null}
-    </div>
+    </ContentTranslationScope>
   );
 }
