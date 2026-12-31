@@ -53,7 +53,16 @@ const parser = unified()
   .use(remarkCjkFriendlyGfmStrikethrough)
   .use(remarkEndAutolinksAtScriptPunctuation);
 
-const parse = (markdown: string): Root => parser.runSync(parser.parse(markdown), markdown) as Root;
+const parse = (markdown: string): Root | null => {
+  try {
+    return parser.runSync(parser.parse(markdown), markdown) as Root;
+  } catch {
+    return null;
+  }
+};
+
+const MAX_INLINE_DEPTH = 64;
+const maxAnswerLength = (unitText: string) => Math.max(unitText.length * 8, 16_000);
 
 const MENTION_AND_REF_PATTERNS = [
   String.raw`(?<![\w@./-])@[A-Za-z0-9][\w-]*(?:/[\w.-]*\w)?`,
@@ -111,7 +120,9 @@ function inlinePieces(
   children: ReadonlyArray<Nodes>,
   from: number,
   to: number,
+  depth = 0,
 ): Piece[] | null {
+  if (depth > MAX_INLINE_DEPTH) return null;
   const pieces: Piece[] = [];
   let cursor = from;
   for (const child of children) {
@@ -130,7 +141,7 @@ function inlinePieces(
     const last = inner.length > 0 ? offsets(inner[inner.length - 1]!) : null;
     if (child.type === "emphasis" || child.type === "strong" || child.type === "delete") {
       if (!first || !last) return null;
-      const nested = inlinePieces(source, inner, first[0], last[1]);
+      const nested = inlinePieces(source, inner, first[0], last[1], depth + 1);
       if (nested === null) return null;
       pieces.push(source.slice(span[0], first[0]), ...nested, source.slice(last[1], span[1]));
       continue;
@@ -141,7 +152,7 @@ function inlinePieces(
         pieces.push(opaque(raw, true));
         continue;
       }
-      const label = inlinePieces(source, inner, first[0], last[1]);
+      const label = inlinePieces(source, inner, first[0], last[1], depth + 1);
       if (label === null) return null;
       if (!label.some((piece) => typeof piece === "string" && /\p{L}/u.test(piece))) {
         pieces.push(opaque(raw));
@@ -331,6 +342,7 @@ const BLOCK_START = /^(?:(\d+)([.)])(?=\s|$)|([#>+*|=~`-]))/;
 
 /** The answer with its placeholders filled in, as lines, or null when it cannot be trusted. */
 function fillPlaceholders(unit: Unit, answer: string): string[] | null {
+  if (answer.length > maxAnswerLength(unit.text)) return null;
   const parts = answer
     .replace(/\r\n?/g, "\n")
     .trim()
@@ -388,8 +400,10 @@ function restoreMarkdown(source: string, unit: Unit, answer: string): string | n
   );
   const restored = safe.join(`\n${unit.continuation ?? ""}`);
   // Read alone, both must be one paragraph that holds the same code, links, images, and tags.
-  const alone = structure(parse(safe.join("\n")));
-  return alone === structure(parse(original.replace(LINE_BREAK, "\n"))) ? restored : null;
+  const parsedSafe = parse(safe.join("\n"));
+  const parsedOriginal = parse(original.replace(LINE_BREAK, "\n"));
+  if (parsedSafe === null || parsedOriginal === null) return null;
+  return structure(parsedSafe) === structure(parsedOriginal) ? restored : null;
 }
 
 const withoutSpace = (text: string) => text.replace(/\s/g, "");
@@ -460,12 +474,18 @@ export function planTranslation(
     );
   }
   const tree = parse(source);
+  if (tree === null) {
+    return { units: [], accepts: () => false, apply: () => null };
+  }
   const before = structure(tree);
   return planUnits(
     source,
     markdownUnits(source, tree),
     (unit, answer) => restoreMarkdown(source, unit, answer),
-    (text) => structure(parse(text)) === before,
+    (text) => {
+      const after = parse(text);
+      return after !== null && structure(after) === before;
+    },
     targetLanguage,
   );
 }

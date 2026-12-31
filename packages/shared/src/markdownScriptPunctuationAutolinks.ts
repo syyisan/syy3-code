@@ -185,15 +185,15 @@ export function remarkEndAutolinksAtScriptPunctuation(this: Processor): Transfor
   return (tree, file) => {
     const source = String(file);
     if (!SCRIPT_PUNCTUATION.test(source)) return;
-    const visit = (node: RootContent) => {
+    const pending: RootContent[] = [...tree.children].reverse();
+    for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
       if (node.type === "paragraph" || node.type === "heading" || node.type === "tableCell") {
         const offsets = scriptPunctuationOffsets(node, source);
         if (offsets.length > 0) reparseAtScriptPunctuation(this, node, source, offsets);
         splitAtScriptPunctuation(node, source);
       } else if ("children" in node) {
-        (node.children as RootContent[]).forEach(visit);
+        pending.push(...([...node.children].reverse() as RootContent[]));
       }
-    };
-    tree.children.forEach(visit);
+    }
   };
 }

@@ -183,6 +183,10 @@ describe("planTranslation", () => {
     expect(
       planTranslation(`${"a_".repeat(50)}${"a".repeat(105)}`, "plain").units.length,
     ).toBeLessThan(2);
+    expect(() => planTranslation(`${"> ".repeat(4_000)}hello，world`, "markdown")).not.toThrow();
+    expect(() => planTranslation(`${"> ".repeat(8_000)}hello world`, "markdown")).not.toThrow();
+    const giant = planTranslation("Hello world", "markdown", "ja");
+    expect(giant.apply(["訳".repeat(20_000)])).toBeNull();
   });
 
   it("refuses an answer that repeats a passage clearly in another language", () => {
