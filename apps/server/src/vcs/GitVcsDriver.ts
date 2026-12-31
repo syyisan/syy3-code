@@ -1897,6 +1897,41 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       return cwd === excluded || isWithinRoot(path, cwd, excluded);
     });
 
+  const checkRestoreIndex = Effect.fn("GitVcsDriver.checkpoints.checkRestoreIndex")(function* (
+    cwd: string,
+  ) {
+    const operation = "GitVcsDriver.checkpoints.checkRestoreIndex";
+    const refused = (detail: string) =>
+      new VcsProcessExitError({ operation, command: "git restore", cwd, exitCode: 128, detail });
+    const physicalCwd = yield* fileSystem
+      .realPath(cwd)
+      .pipe(
+        Effect.mapError((cause) => refused(`Could not resolve the worktree: ${cause.message}`)),
+      );
+    const directIndex =
+      (yield* NamedRepository) === null ? yield* resolveDirectIndexPath(physicalCwd) : null;
+    const index =
+      directIndex ??
+      path.resolve(
+        physicalCwd,
+        (yield* execute({
+          operation,
+          cwd: physicalCwd,
+          args: ["rev-parse", "--git-path", "index"],
+        })).stdout.replace(/\r?\n$/, ""),
+      );
+    const lock = `${index}.lock`;
+    const exists = yield* fileSystem.lstat(lock).pipe(
+      Effect.as(true),
+      Effect.catch((cause) =>
+        cause.reason._tag === "NotFound"
+          ? Effect.succeed(false)
+          : Effect.fail(refused(`Could not check the Git index lock: ${cause.message}`)),
+      ),
+    );
+    if (exists) return yield* refused(VcsProcess.GIT_INDEX_LOCKED_DETAIL);
+  });
+
   const prepareRestoreTree = Effect.fn("GitVcsDriver.checkpoints.prepareRestoreTree")(function* (
     input: Pick<VcsDriver.VcsRestoreCheckpointInput, "cwd" | "excludePaths" | "checkpointRef">,
     commit: string,
@@ -1908,11 +1943,12 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     for (const cwd of yield* listNestedCheckouts(input.cwd)) {
       if (!isRestoreSubmodule(input, cwd)) continue;
       const oid = yield* resolveCheckpointCommit(cwd, input.checkpointRef);
-      if (oid !== null)
-        submodules.set(
-          cwd,
-          yield* prepareRestoreTree({ cwd, checkpointRef: input.checkpointRef }, oid),
-        );
+      if (oid === null) continue;
+      yield* checkRestoreIndex(cwd);
+      submodules.set(
+        cwd,
+        yield* prepareRestoreTree({ cwd, checkpointRef: input.checkpointRef }, oid),
+      );
     }
     return { ...preflight, submodules };
   });
@@ -3849,38 +3885,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       },
     ),
 
-    checkRestoreIndex: Effect.fn("GitVcsDriver.checkpoints.checkRestoreIndex")(function* (cwd) {
-      const operation = "GitVcsDriver.checkpoints.checkRestoreIndex";
-      const refused = (detail: string) =>
-        new VcsProcessExitError({ operation, command: "git restore", cwd, exitCode: 128, detail });
-      const physicalCwd = yield* fileSystem
-        .realPath(cwd)
-        .pipe(
-          Effect.mapError((cause) => refused(`Could not resolve the worktree: ${cause.message}`)),
-        );
-      const directIndex =
-        (yield* NamedRepository) === null ? yield* resolveDirectIndexPath(physicalCwd) : null;
-      const index =
-        directIndex ??
-        path.resolve(
-          physicalCwd,
-          (yield* execute({
-            operation,
-            cwd: physicalCwd,
-            args: ["rev-parse", "--git-path", "index"],
-          })).stdout.replace(/\r?\n$/, ""),
-        );
-      const lock = `${index}.lock`;
-      const exists = yield* fileSystem.lstat(lock).pipe(
-        Effect.as(true),
-        Effect.catch((cause) =>
-          cause.reason._tag === "NotFound"
-            ? Effect.succeed(false)
-            : Effect.fail(refused(`Could not check the Git index lock: ${cause.message}`)),
-        ),
-      );
-      if (exists) return yield* refused(VcsProcess.GIT_INDEX_LOCKED_DETAIL);
-    }),
+    checkRestoreIndex,
 
     prepareRestore: Effect.fn("GitVcsDriver.checkpoints.prepareCheckpointRestore")(
       function* (input) {
