@@ -17,6 +17,10 @@ const state = vi.hoisted(() => ({
 vi.mock("react", () => ({ useCallback: (callback: unknown) => callback }));
 vi.mock("./state/shell", () => ({ shellEnvironment: { openInEditor: "openInEditor" } }));
 vi.mock("./state/use-atom-command", () => ({ useAtomCommand: () => state.run }));
+vi.mock("./state/environments", () => ({
+  readEnvironment: (environmentId: string) =>
+    environmentId === "secondary" ? { label: "Office desktop" } : null,
+}));
 vi.mock("./state/session", () => ({
   readEnvironmentScope: (environmentId: string, scope: string) =>
     scope === AuthOrchestrationOperateScope && state.allowed.has(environmentId),
@@ -50,6 +54,17 @@ it("does not use another environment's grant or change preferences when denied",
   expect(state.run).not.toHaveBeenCalled();
   expect(state.getPreference).not.toHaveBeenCalled();
   expect(state.setPreference).not.toHaveBeenCalled();
+});
+
+it("names the environment when it has no editor", async () => {
+  state.allowed.add(primary).add(secondary);
+  const failure = async (environmentId: EnvironmentId) => {
+    const result = await useOpenInPreferredEditor(environmentId, [])("/work/readme.md");
+    assert(result._tag === "Failure");
+    return (Cause.squash(result.cause) as Error).message;
+  };
+  expect(await failure(secondary)).toContain("Office desktop");
+  expect(await failure(primary)).toContain("primary");
 });
 
 it("checks revocation and regrant when a retained editor callback is invoked", async () => {
