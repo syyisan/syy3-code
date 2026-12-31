@@ -255,15 +255,34 @@ describe("OrchestratorMcpService", () => {
         assert.deepEqual(pending.skippedRepositories, skippedRepositories);
         assert.equal(yield* Ref.get(acknowledgementAttempts), 0);
         hasNestedWork = false;
-        const error = yield* service.taskStatus(scope, taskId).pipe(Effect.flip);
-        assert.equal(error.code, "orchestration_error");
+        const unsent = yield* service.taskStatus(scope, taskId);
+        assert.equal(unsent.summary, "terminal result");
+        assert.equal(yield* Ref.get(acknowledgementAttempts), 0);
+
+        // The first dispatch fails after the response has already been written.
+        const sent = yield* service.taskStatus(
+          { ...scope, afterResponseSent: (work) => work },
+          taskId,
+        );
+        assert.equal(sent.summary, "terminal result");
+        assert.equal(yield* Ref.get(acknowledgementAttempts), 1);
 
         // Completion lands after task selection, before the remaining parent/child reads.
         hasNestedWork = true;
         settleAfterTaskRead = true;
-        const result = yield* service.taskStatus(scope, taskId);
+        const afterSend = yield* Deferred.make<Effect.Effect<void>>();
+        const result = yield* service.taskStatus(
+          {
+            ...scope,
+            afterResponseSent: (work) => Deferred.succeed(afterSend, work).pipe(Effect.asVoid),
+          },
+          taskId,
+        );
         assert.equal(result.status, "completed");
         assert.equal(result.summary, "terminal result");
+        assert.equal(yield* Ref.get(acknowledgementAttempts), 1);
+        const acknowledge = yield* Deferred.await(afterSend);
+        yield* acknowledge;
         assert.equal(result.latestTerminalRunId, childRunId);
         assert.equal(result.latestTerminalStatus, "completed");
         assert.equal(result.resultContextTransferId, resultTransferId);
@@ -362,6 +381,7 @@ describe("OrchestratorMcpService", () => {
       );
       const scope: McpInvocationScope = {
         environmentId: EnvironmentId.make("environment:mcp-restart"),
+        afterResponseSent: (work) => work,
         requestNamespace: "provider-session:mcp-restart",
         thread: {
           threadId: parentThreadId,

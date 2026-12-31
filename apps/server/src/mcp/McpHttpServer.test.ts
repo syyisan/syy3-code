@@ -2,7 +2,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { expect, it } from "@effect/vitest";
-import { NodeHttpServer } from "@effect/platform-node";
+import { NodeHttpServer, NodeHttpServerRequest } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -25,12 +25,20 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import { TestClock } from "effect/testing";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
-import { HttpBody, HttpClient, HttpClientRequest, HttpRouter, HttpServer } from "effect/http";
+import {
+  HttpBody,
+  HttpClient,
+  HttpClientRequest,
+  HttpRouter,
+  HttpServer,
+  HttpServerRequest,
+} from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 
 import * as ProjectService from "../project/ProjectService.ts";
@@ -1622,6 +1630,121 @@ it.effect("answers 2026-07-28 discovery and keeps 2025-06-18 as the initialize f
         result: { protocolVersion: string };
       };
       expect(initialized.result.protocolVersion).toBe("2025-06-18");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("runs work after a written tool reply, never after a cancelled call's empty 200", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const token = "providerTokenWithoutDots";
+      const scope: McpInvocationContext.McpInvocationScope = {
+        environmentId,
+        requestNamespace: "provider-session",
+        thread: {
+          threadId: ThreadId.make("thread-provider"),
+          providerSessionId: "provider-session",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+      };
+      const held = yield* Deferred.make<void>();
+      const written = yield* Deferred.make<void>();
+      const ran: Array<{ hold: boolean; replyWritten: boolean }> = [];
+      const ProbeToolkit = Toolkit.make(
+        Tool.make("probe", {
+          description: "Defers work until its reply is written.",
+          parameters: Schema.Struct({ hold: Schema.Boolean }),
+          success: Schema.Struct({ ok: Schema.Boolean }),
+          dependencies: [McpInvocationContext.McpInvocationContext],
+        }),
+      );
+      const layerServer = McpHttpServer.layerMcpTransport(
+        McpHttpServer.toolkitRegistration(
+          ProbeToolkit,
+          McpToolAccess.toLayer(ProbeToolkit, {
+            probe: McpToolAccess.reads(({ hold }) =>
+              Effect.gen(function* () {
+                const scope = yield* McpInvocationContext.McpInvocationContext;
+                const request = Option.getOrThrow(
+                  yield* Effect.serviceOption(HttpServerRequest.HttpServerRequest),
+                );
+                const reply = NodeHttpServerRequest.toServerResponse(request);
+                yield* scope.afterResponseSent!(
+                  Effect.sync(() => ran.push({ hold, replyWritten: reply.writableFinished })).pipe(
+                    Effect.andThen(Deferred.succeed(written, undefined)),
+                    Effect.asVoid,
+                  ),
+                );
+                if (hold) {
+                  yield* Deferred.succeed(held, undefined);
+                  return yield* Effect.never;
+                }
+                return { ok: true };
+              }),
+            ),
+          }),
+        ),
+      ).pipe(
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(
+          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            resolve: (presented) =>
+              Effect.succeed(
+                presented === token
+                  ? (scope as McpInvocationContext.McpThreadInvocationScope)
+                  : undefined,
+              ),
+          }),
+        ),
+      );
+      yield* HttpRouter.serve(layerServer, {
+        disableListenLog: true,
+        disableLogger: true,
+      }).pipe(Layer.build);
+      const httpClient = yield* HttpClient.HttpClient;
+      const post = (message: object, headers: Record<string, string> = {}) =>
+        httpClient.post("/mcp", {
+          headers: {
+            accept: "application/json, text/event-stream",
+            authorization: `Bearer ${token}`,
+            ...headers,
+          },
+          body: HttpBody.text(JSON.stringify({ jsonrpc: "2.0", ...message }), "application/json"),
+        });
+      const initialize = yield* post({
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "mcp-test", version: "1.0.0" },
+        },
+      });
+      const session = {
+        "mcp-session-id": initialize.headers["mcp-session-id"]!,
+        "mcp-protocol-version": "2025-06-18",
+      };
+      const call = (id: number, hold: boolean) =>
+        post(
+          { id, method: "tools/call", params: { name: "probe", arguments: { hold } } },
+          session,
+        ).pipe(
+          Effect.flatMap((response) =>
+            Effect.map(response.text, (text) => ({ status: response.status, text })),
+          ),
+        );
+
+      const cancelled = yield* call(2, true).pipe(Effect.forkScoped);
+      yield* Deferred.await(held);
+      yield* post({ method: "notifications/cancelled", params: { requestId: 2 } }, session);
+      expect(yield* Fiber.join(cancelled)).toEqual({ status: 200, text: "" });
+
+      expect((yield* call(3, false)).text).toContain('"ok":true');
+      yield* Deferred.await(written);
+      expect(ran).toEqual([{ hold: false, replyWritten: true }]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
