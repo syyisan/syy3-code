@@ -74,6 +74,7 @@ import {
   TOOL_CALL_DENIED_WRITE_TARGET,
 } from "../src/orchestration-v2/testkit/fixtures/tool_call_denied_write/input.ts";
 import { CLAUDE_AUTO_MODE_PROMPT } from "../src/orchestration-v2/testkit/fixtures/claude_auto_mode/input.ts";
+import { CLAUDE_AUTO_MODE_BLOCKED_PROMPTS } from "../src/orchestration-v2/testkit/fixtures/claude_auto_mode_blocked/input.ts";
 import { CLAUDE_AUTO_MODE_UNAVAILABLE_WORKSPACE_FILES } from "../src/orchestration-v2/testkit/fixtures/claude_auto_mode_unavailable/input.ts";
 import {
   validateClaudeReplayRecordingSelection,
@@ -284,6 +285,14 @@ const CLAUDE_RECORDINGS = {
   claude_auto_mode: {
     prompts: [CLAUDE_AUTO_MODE_PROMPT],
     defaultTranscriptFile: "fixtures/claude_auto_mode/claude_transcript.ndjson",
+    queryMode: "streaming",
+    enableTools: true,
+    runtimeMode: "auto",
+  },
+  // Record with ANTHROPIC_BASE_URL at a scripted model whose auto mode check blocks the script.
+  claude_auto_mode_blocked: {
+    prompts: CLAUDE_AUTO_MODE_BLOCKED_PROMPTS,
+    defaultTranscriptFile: "fixtures/claude_auto_mode_blocked/claude_transcript.ndjson",
     queryMode: "streaming",
     enableTools: true,
     runtimeMode: "auto",

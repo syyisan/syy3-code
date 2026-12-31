@@ -100,6 +100,11 @@ its Auto mode off, the permissions menu shows **Auto** as unavailable for that p
 settings do it. A Claude thread that is set to **Auto** anyway, or whose model has no Auto mode,
 asks like **Supervised** and says so once in the thread.
 
+If Claude's review or a command rule blocks an action without asking you, the thread shows what was
+blocked and why. When Claude stops there instead of finding another way, the thread is marked
+**Needs you** and does not settle automatically until you open it. A delegated thread still settles.
+An action refused by your own hook or a file path rule shows only as a failed tool call.
+
 Claude can still ask in **Full access** when its settings disable bypass permissions or require
 approval for an action. Dangerous-removal safety checks in bypass mode reject the command with
 the original warning. Claude can use a safe rewrite when the warning supplies one; otherwise it

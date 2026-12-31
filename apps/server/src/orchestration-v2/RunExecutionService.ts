@@ -1014,6 +1014,9 @@ export const layer: Layer.Layer<
           ...runWithoutDelegatedCompletion,
           status: persistedStatus,
           completedAt,
+          ...(input.terminal.status === "completed" && input.terminal.permissionDenied === true
+            ? { permissionDenied: true as const }
+            : {}),
         };
         const finalizedRootNode: OrchestrationV2ExecutionNode = {
           ...input.rootNode,
