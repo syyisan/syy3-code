@@ -370,6 +370,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#954 組 E: PR・CI・Issue のツールの eval 取り込み](upstream-ledger/syy3-954-e.md)
 - [#954 の組 C: スレッドのツールの説明・引数・返す内容](upstream-ledger/syy3-954-c.md)
 - [#1159 DB の破損行、容量不足、書き込みワーカーの停止からの復旧](upstream-ledger/syy3-1159.md)
+- [#1175 組 4: 添付と音声入力](upstream-ledger/syy3-1175-attachments.md)
 - [#1160 チェックポイント復元と作業ツリー掃除でファイルを守る](upstream-ledger/syy3-1160.md)
 - [#1163 画面クラッシュと入力・設定の消失を防ぐ](upstream-ledger/syy3-1163.md)
 - [#1162 Windows の起動、ファイル監視、スレッド移動とマイク音量](upstream-ledger/1162.md)
@@ -388,15 +389,16 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1208 0.1.18 の残り、束 E: 添付ファイルの文の取り出し](upstream-ledger/syy3-1208-e.md)
 - [#1208 送信を押したときに、新しいスレッドのワークツリーができている](upstream-ledger/syy3-1208-prewarm.md)
 - [#1210 React の変換ツールの更新](upstream-ledger/syy3-1210.md)
+- [#1175 組 1: 入力欄の編集、貼り付け、カーソル](upstream-ledger/syy3-1175-editor.md)
 - [#1157 削除したスレッドの、端末に残った写しの削除](upstream-ledger/syy3-1157.md)
 - [#1193 ウィンドウを閉じても、トレイに残して動かし続ける](upstream-ledger/syy3-1193.md)
 - [#1143 使う GitHub アカウントをリポジトリごとに選ぶ](upstream-ledger/syy3-1143.md)
 - [#1235 編集や設定が消える不具合](upstream-ledger/syy3-1235.md)
 - [#1236 Btrfs・Wayland・Chrome サンドボックスと、サービス使用中のデスクトップの起動](upstream-ledger/syy3-1236.md)
 - [#1172 端末パネルとコマンド出力の不具合と性能](upstream-ledger/syy3-1172-terminal.md)
-- [#1175 組 1: 入力欄の編集、貼り付け、カーソル](upstream-ledger/syy3-1175-editor.md)
-- [#1175 組 4: 添付と音声入力](upstream-ledger/syy3-1175-attachments.md)
+- [#1175 組 3: 返信の引用とコメント欄](upstream-ledger/syy3-1175-citations.md)
 - [#1237 Windows の作業ツリーの大文字・小文字と、後から入れた CLI のサインイン](upstream-ledger/syy3-1237.md)
+- [#1172 内蔵ブラウザーと HTML プレビューの不具合と性能](upstream-ledger/syy3-1172-browser.md)
 
 ## 台帳の書き方
 
