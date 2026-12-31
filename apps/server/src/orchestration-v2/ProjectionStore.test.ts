@@ -769,34 +769,64 @@ it.effect("record reads restrict provider histories to delivery identities", () 
         completedAt: now,
       },
     });
+    const ownedProviderThread: OrchestrationV2ProviderThread = {
+      id: ProviderThreadId.make("provider-thread:owned"),
+      appThreadId: ThreadId.make("thread:delivery-identities:child"),
+      driver,
+      providerInstanceId,
+      providerSessionId: null,
+      ownerNodeId,
+      nativeThreadRef: null,
+      nativeConversationHeadRef: null,
+      lastRunOrdinal: null,
+      handoffIds: [],
+      forkedFrom: null,
+      status: "idle",
+      firstRunOrdinal: 2,
+      createdAt: now,
+      updatedAt: now,
+    };
     yield* store.apply({
       id: EventId.make("event:delivery-identities:owned"),
       type: "provider-thread.updated",
       threadId,
       occurredAt: now,
-      payload: {
-        id: ProviderThreadId.make("provider-thread:owned"),
-        appThreadId: ThreadId.make("thread:delivery-identities:child"),
-        driver,
-        providerInstanceId,
-        providerSessionId: null,
-        ownerNodeId,
-        nativeThreadRef: null,
-        nativeConversationHeadRef: null,
-        lastRunOrdinal: null,
-        handoffIds: [],
-        forkedFrom: null,
-        status: "idle",
-        firstRunOrdinal: 2,
-        createdAt: now,
-        updatedAt: now,
-      },
+      payload: ownedProviderThread,
     });
+    // Step retention can delete a subagent's node, so its record alone must name the owner's thread.
+    for (const [name, owner] of [
+      ["task-owned", threadId],
+      ["foreign-task-owned", ThreadId.make("thread:delivery-identities:other")],
+    ] as const) {
+      const taskId = NodeId.make(`node:delivery-identities:${name}`);
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_subagents
+          (subagent_id, thread_id, parent_node_id, provider, origin, status, updated_at, payload_json)
+        VALUES (${taskId}, ${owner}, ${ownerNodeId}, 'codex', 'provider_native', 'completed', '', '{}')
+      `;
+      yield* store.apply({
+        id: EventId.make(`event:delivery-identities:${name}`),
+        type: "provider-thread.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          ...ownedProviderThread,
+          id: ProviderThreadId.make(`provider-thread:${name}`),
+          ownerNodeId: taskId,
+          firstRunOrdinal: 3,
+        },
+      });
+    }
     assert.deepEqual(
       (yield* store.getThreadRecords(threadId, ["providerThreads"])).providerThreads.map(
         (row) => row.id,
       ),
-      ["provider-thread:history", "provider-thread:selected", "provider-thread:owned"],
+      [
+        "provider-thread:history",
+        "provider-thread:selected",
+        "provider-thread:owned",
+        "provider-thread:task-owned",
+      ],
     );
     // Unselected history must not be decoded, even if its payload is unreadable.
     yield* sql`UPDATE orchestration_v2_projection_provider_threads SET payload_json = '{}'
@@ -1930,12 +1960,20 @@ it.effect("reads a delegated child's recent, unfinished and task runs without it
     const at = (minutes: number) => DateTime.add(first.requestedAt, { minutes: minutes + 60 });
     const id = (ordinal: number) => RunId.make(`run:delegated-child-runs:${ordinal}`);
     const unstartedCancel = { status: "cancelled", startedAt: null } as const;
+    const other = ProviderInstanceId.make("other");
+    const queued = { status: "queued", startedAt: null, completedAt: null } as const;
     for (const [ordinal, patch] of [
       [3, { status: "running", completedAt: null }],
       // Unstarted cancelled runs are outside the window's index: one ends after the floor.
       [4, { ...unstartedCancel, completedAt: at(20) }],
       [5, { ...unstartedCancel, completedAt: at(1) }],
-      ...[2, 6, 7, 8, 9, 10, 11, 12].map((ordinal) => [ordinal, {}] as const),
+      // Only the last execution can block this provider's queue, even outside the window.
+      [6, { providerInstanceId: other }],
+      [7, { providerInstanceId: other, status: "failed" }],
+      [8, { providerInstanceId: other, ...unstartedCancel }],
+      [13, { providerInstanceId: other, ...queued }],
+      [14, { providerInstanceId: ProviderInstanceId.make("unused"), ...queued }],
+      ...[2, 9, 10, 11, 12].map((ordinal) => [ordinal, {}] as const),
     ] as const) {
       yield* store.apply({
         id: EventId.make(`event:delegated-child-runs:${ordinal}`),
@@ -1956,11 +1994,23 @@ it.effect("reads a delegated child's recent, unfinished and task runs without it
       });
     }
     const taskIds = [NodeId.make("node:delegated-child-runs:task:2")];
-    const bounded = yield* store.getDelegatedChildControls(threadId, { taskIds, windowSize: 3 });
+    const { statements, tracer } = traceSqlStatements();
+    const bounded = yield* store
+      .getDelegatedChildControls(threadId, { taskIds, windowSize: 3 })
+      .pipe(Effect.withTracer(tracer));
+    const latest = statements.find((statement) =>
+      statement.includes("provider_instance_id = instance.value"),
+    );
+    const plan = (yield* queryPlan(latest)).join("\n");
+    assert.include(
+      plan,
+      "orchestration_v2_projection_runs_thread_instance_idx (thread_id=? AND provider_instance_id=?)",
+    );
+    assert.notInclude(plan, "TEMP B-TREE");
     assert.equal(bounded.runsFloor?.id, id(11));
     assert.deepEqual(
       bounded.runs.map((run) => run.id),
-      [2, 3, 4, 11, 12].map(id),
+      [2, 3, 4, 7, 11, 12, 13, 14].map(id),
     );
     const whole = yield* store.getDelegatedChildControls(threadId, { taskIds, windowSize: 100 });
     assert.isUndefined(whole.runsFloor);
@@ -3155,6 +3205,8 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
         // A shared session can hold every provider thread of the server: read no row of either table.
         "SEARCH shared USING COVERING INDEX orchestration_v2_projection_provider_threads_session_idx (provider_session_id=?)",
         "USING COVERING INDEX orchestration_v2_projection_subagents_provider_thread_idx (provider_thread_id=? AND thread_id=?)",
+        // The same for the owner of every owned provider thread.
+        "SEARCH owner_task USING COVERING INDEX orchestration_v2_projection_subagents_id_thread_idx (subagent_id=?)",
         ...unsettledTaskSeeks,
       ],
     ],
@@ -12663,6 +12715,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           ...own,
           messageId: "workflow:automatic",
           armedBy: "limit-arm:x",
+        }),
+        automaticAfterRestart: yield* addLimited("automatic-after-restart", {
+          ...own,
+          messageId: "workflow:automatic-after-restart",
+          armedBy: "command:runtime-reconcile:startup:thread:x",
         }),
         chosen: yield* addLimited("chosen", {
           ...own,

@@ -413,6 +413,8 @@ The environment must be running when the reset arrives; it resumes overdue
 continuations after a restart. The setting leaves out a workflow step's turn, which its workflow
 handles itself; choose **Resume at reset** on its thread if you want it to go on. Stopping the thread, sending a new message,
 archiving, or settling it prevents a pending continuation from starting.
+Settling or archiving a thread also stops the automatic continuations of the subagents it started.
+A **Resume at reset** you chose on a subagent yourself still applies.
 If the provider refuses a scheduled resume without giving a new reset time,
 syy3code retries after 2, 5, and 15 minutes, then stops. Choose **Cancel auto-resume** or stop the thread
 to cancel the next retry.

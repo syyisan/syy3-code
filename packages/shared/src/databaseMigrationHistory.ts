@@ -177,6 +177,8 @@ export const migrationManifest = [
   [201, "RunningNativeSubagentIndex"],
   [202, "RefreshMultilineInlineCodeSearchText"],
   [203, "SharedSessionSubagentIndexes"],
+  [204, "SubagentThreadIndex"],
+  [205, "RunInstanceExecutionOrder"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -224,7 +226,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [184, "LatestAuthoredMessageIndex"],
   // A launch_notices table nothing here reads.
   [190, "LaunchNotices"],
-  [191, "SubagentThreadIndex"],
 ]);
 
 // Upstream gave these the id they have here, so finding one in place does not tell whose ledger it is.

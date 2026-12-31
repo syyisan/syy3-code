@@ -1,5 +1,6 @@
 import type * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
+import { LIMIT_RECOVERY_RECONCILE_ID_PREFIX } from "./LimitRecoveryRequest.ts";
 
 /**
  * True for a usage-limited run whose workflow no longer waits for it. The workflow may already do
@@ -42,10 +43,15 @@ export function workflowLetGoOfLimitedRun(sql: SqlClient.SqlClient): Statement.F
     AND NOT (
       json_extract(t.payload_json, '$.limitRecovery.runId') IS r.run_id
       AND json_extract(t.payload_json, '$.limitRecovery.autoResume') IS 1
-      AND ${requestId} IS NOT NULL
-      AND ${requestId} NOT LIKE 'limit-arm:%'
-      AND ${requestId} NOT LIKE 'limit-resume:%'
-      AND ${requestId} NOT LIKE '%:usage-limit-recovery:%'
+      AND COALESCE(
+        json_extract(t.payload_json, '$.limitRecovery.explicitResume'),
+        -- Older servers did not record who asked.
+        ${requestId} IS NOT NULL
+          AND ${requestId} NOT LIKE 'limit-arm:%'
+          AND ${requestId} NOT LIKE 'limit-resume:%'
+          AND ${requestId} NOT LIKE '%:usage-limit-recovery:%'
+          AND ${requestId} NOT LIKE ${`${LIMIT_RECOVERY_RECONCILE_ID_PREFIX}%`}
+      )
     )
   )`;
 }

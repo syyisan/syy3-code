@@ -27,6 +27,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import { MAX_RESENDS, userResendAllowed } from "./RestartResend.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { explicitlyRequested } from "./LimitRecoveryRequest.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { adoptStepTurn } from "../workflows/WorkflowStore.ts";
@@ -736,7 +737,13 @@ export const make = Effect.gen(function* () {
           occurredAt: now,
           payload: {
             ...projection.thread,
-            limitRecovery: { ...limitRecovery, requestId: commandId },
+            limitRecovery: {
+              ...limitRecovery,
+              // A legacy worker ID can also represent a refused explicit retry. Keep its
+              // missing flag so the failed run can disambiguate it at dispatch.
+              ...(explicitlyRequested(limitRecovery) && { explicitResume: true }),
+              requestId: commandId,
+            },
             updatedAt: now,
           },
         });
