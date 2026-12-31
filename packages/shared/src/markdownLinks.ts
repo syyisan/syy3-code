@@ -633,6 +633,28 @@ function collectLineCodeSpans(line: string, spans: string[]) {
   }
 }
 
+const TABLE_DELIMITER_PATTERN = /^\|? *:?-+:? *(?:\| *:?-+:? *)*\|? *$/;
+
+function tableColumnCount(row: string): number {
+  const trimmed = row.trimEnd();
+  let columns = 1;
+  for (const match of trimmed.matchAll(/\\[\\|]|\|/g)) {
+    if (match[0] === "|" && match.index > 0 && match.index < trimmed.length - 1) columns += 1;
+  }
+  return columns;
+}
+
+export function isTableDelimiter(header: string, line: string): boolean {
+  const first = line[0];
+  if (first !== "|" && first !== ":" && first !== "-" && first !== " ") return false;
+  return (
+    header.trimEnd() !== "|" &&
+    (line.includes("|") || line.includes(":")) &&
+    TABLE_DELIMITER_PATTERN.test(line) &&
+    tableColumnCount(line) === tableColumnCount(header)
+  );
+}
+
 // Normalize lone CR without changing offsets or splitting CRLF into two line endings.
 function normalizeLoneCarriageReturns(text: string): string {
   return text.includes("\r") ? text.replace(/\r(?!\n)/g, "\n") : text;
