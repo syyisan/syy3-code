@@ -1510,6 +1510,7 @@ export function applyToProjection(
       return {
         ...base,
         thread:
+          event.cleanup !== true &&
           event.payload.appThreadId === base.thread.id &&
           !isQueuedProviderThreadPlaceholder(event.payload)
             ? {
@@ -3820,6 +3821,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 payload_json = excluded.payload_json
             `;
               if (
+                event.cleanup !== true &&
                 event.payload.appThreadId !== null &&
                 !isQueuedProviderThreadPlaceholder(event.payload)
               ) {
@@ -3835,7 +3837,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   const updatedThread = {
                     ...thread,
                     activeProviderThreadId: event.payload.id,
-                    updatedAt: event.cleanup === true ? thread.updatedAt : event.payload.updatedAt,
+                    updatedAt: event.payload.updatedAt,
                   };
                   const updatedThreadPayloadJson = yield* encodeThreadPayload(updatedThread);
                   yield* sql`

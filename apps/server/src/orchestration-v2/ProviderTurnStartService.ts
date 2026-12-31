@@ -101,7 +101,11 @@ import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { isUnreadSteer } from "./NotificationMailbox.ts";
-import { restartSteerPrompt, steersCoveredByHandoff } from "./restartSteerPrompt.ts";
+import {
+  joinWaitingSteers,
+  restartSteerPrompt,
+  steersCoveredByHandoff,
+} from "./restartSteerPrompt.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -905,6 +909,85 @@ export const layer: Layer.Layer<
         return status === "starting" ? ("switched" as const) : ("settled" as const);
       },
     );
+
+    /** Joined steers stay queued until the provider takes the prompt, so a failed start loses none. */
+    const settleJoinedSteers = Effect.fn("ProviderTurnStartService.settleJoinedSteers")(function* (
+      run: OrchestrationV2Run,
+      steers: Effect.Success<ReturnType<typeof joinWaitingSteers>>["steers"],
+    ) {
+      const { threadId, providerInstanceId } = run;
+      const { runs, attempts, nodes, messages } = yield* projectionStore.getThreadRecords(
+        threadId,
+        ["runs", "attempts", "nodes", "messages"],
+        {
+          runStatuses: ["queued"],
+          attemptIds: steers.flatMap(({ queued }) => queued.activeAttemptId ?? []),
+          nodeIds: steers.flatMap(({ queued }) => queued.rootNodeId ?? []),
+          messageIds: steers.map(({ message }) => message.id),
+        },
+      );
+      const now = yield* DateTime.now;
+      const settled = { status: "cancelled" as const, completedAt: now };
+      const events: Array<OrchestrationV2DomainEvent> = [];
+      for (const steer of steers) {
+        const queued = runs.find(
+          (candidate) =>
+            candidate.id === steer.queued.id && candidate.steerWhenReadyRunId === run.id,
+        );
+        const attempt = attempts.find((candidate) => candidate.id === queued?.activeAttemptId);
+        const node = nodes.find((candidate) => candidate.id === queued?.rootNodeId);
+        // One edited while the prompt was in flight stays queued and is steered in as edited.
+        const message = messages.find(
+          (candidate) =>
+            candidate.id === steer.message.id &&
+            DateTime.Equivalence(candidate.updatedAt, steer.message.updatedAt),
+        );
+        if (!queued || !attempt || !node || !message) continue;
+        const delivered = {
+          ...Struct.omit(message, ["followsThreadSelection"]),
+          runId: run.id,
+          nodeId: run.rootNodeId,
+          updatedAt: now,
+        };
+        const item: OrchestrationV2TurnItem = {
+          ...Struct.omit(delivered, ["role", "streaming", "createdAt"]),
+          id: idAllocator.derive.userTurnItem({ messageId: message.id }),
+          providerThreadId: run.providerThreadId,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          // The write places it after the run's other items.
+          ordinal: 0,
+          status: "completed",
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          type: "user_message",
+          messageId: message.id,
+          inputIntent: "promoted_queued_to_steer",
+        };
+        const cancelled = {
+          ...Struct.omit(queued, ["steerWhenReadyRunId"]),
+          ...settled,
+          queuePosition: null,
+        };
+        for (const update of [
+          { type: "run.updated", runId: queued.id, payload: cancelled },
+          { type: "run-attempt.updated", runId: queued.id, payload: { ...attempt, ...settled } },
+          { type: "node.updated", runId: queued.id, payload: { ...node, ...settled } },
+          { type: "message.updated", runId: run.id, payload: delivered },
+          { type: "turn-item.updated", runId: run.id, payload: item },
+        ] as const)
+          events.push({
+            ...update,
+            id: yield* idAllocator.allocate.event({ threadId }),
+            threadId,
+            providerInstanceId,
+            occurredAt: now,
+          });
+      }
+      if (events.length > 0) yield* eventSink.write({ events });
+    });
 
     /**
      * Moves the provider thread onto a compaction prepared while it worked. A compaction run then
@@ -3782,9 +3865,11 @@ export const layer: Layer.Layer<
           // Like pending history, pending images need a prompt; native resume carries none.
           const prompted = context !== "" || missedAttachments.length > 0;
           // A resume that must be prompted still needs a request, or the agent has nothing to do.
+          // A resume has no text of its own; any other start may have steers joined to it.
+          const ownText = turnInput.resume ? userText : turnInput.message.text;
           const requestText =
-            turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
-          const text = slashCommand ? userText : withInlineContext(context, requestText);
+            turnInput.resume && prompted && ownText === "" ? RESUME_PROMPT : ownText;
+          const text = slashCommand ? ownText : withInlineContext(context, requestText);
           const inlinePrompt = delivery.inlineHandoffs.length > 0 || sideChatContext !== "";
           let offerRecorded = false;
           let promptOutcomeUnknown = false;
@@ -3831,9 +3916,9 @@ export const layer: Layer.Layer<
                       ? {}
                       : { attachments: [...missedAttachments, ...turnInput.message.attachments] }),
                   },
-                  ...(text === userText
+                  ...(text === ownText
                     ? {}
-                    : { inlineContextLength: text.length - userText.length }),
+                    : { inlineContextLength: text.length - ownText.length }),
                   ...(inlinePrompt
                     ? {
                         onPromptOffer,
@@ -4038,6 +4123,25 @@ export const layer: Layer.Layer<
       const deliverySession = carriesPendingContext
         ? makeDeliverySession(session, startWithHandoffs)
         : session;
+      // Read last, so a steer edited or cancelled during startup is not sent as it was.
+      const alone = { steers: [], promptText: userText, attachments: promptAttachments };
+      const prompt =
+        attempt.reason === "initial" &&
+        !manualResume &&
+        run.outputSchema === undefined &&
+        run.restartContinuationOfRunId === undefined
+          ? yield* joinWaitingSteers({
+              run,
+              providerMessage,
+              promptText: userText,
+              attachments: promptAttachments,
+              driver: session.driver,
+            }).pipe(
+              Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore),
+              // The run is already running; left queued, they are steered in once its turn starts.
+              Effect.orElseSucceed(() => alone),
+            )
+          : alone;
       return runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,
@@ -4094,11 +4198,14 @@ export const layer: Layer.Layer<
             }),
           ),
         loadUnsettledWork: runControls.loadUnsettledWork,
+        ...(prompt.steers.length === 0
+          ? {}
+          : { onPromptAccepted: settleJoinedSteers(run, prompt.steers) }),
         loadOpenStreamedSteps: runControls.loadOpenStreamedSteps,
         message: {
           messageId: message.id,
-          text: userText,
-          attachments: promptAttachments,
+          text: prompt.promptText,
+          attachments: prompt.attachments,
           ...(carriedSteerMessageIds.length === 0 ? {} : { carriedSteerMessageIds }),
           createdBy: message.createdBy,
           creationSource: message.creationSource,

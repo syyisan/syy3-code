@@ -7,6 +7,7 @@ import {
   CommandId,
   ProjectId,
   ProviderInstanceId,
+  reportedScheduledRunStatus,
   ScheduledTaskError,
   ScheduledTaskId,
   type ScheduledTaskUpsertInput,
@@ -202,6 +203,7 @@ it.effect(
         { id: "due-huge", next: now, status: "never", scheduleJson: hugeInterval },
         { id: "due-second", next: now, status: "never" },
         { id: "due-third", next: now, status: "never" },
+        { id: "on-without-next", next: null, status: "failed" },
       ]) {
         yield* insertRow(sql, { ...row, enabled: 1 }, now);
       }
@@ -262,7 +264,8 @@ it.effect(
       }>`SELECT task_id, last_run_status, last_run_error, next_run_at, run_count
        FROM scheduled_tasks ORDER BY task_id`;
       const byId = new Map(rows.map((row) => [row.task_id, row]));
-      assert.equal(rows.length, 9);
+      assert.equal(rows.length, 10);
+      assert.isNotNull(byId.get("on-without-next")?.next_run_at);
       assert.equal(byId.get("stuck-valid")?.last_run_status, "failed");
       assert.isNotNull(byId.get("stuck-valid")?.next_run_at);
       assert.equal(byId.get("stuck-corrupt")?.last_run_status, "failed");
@@ -1836,6 +1839,67 @@ it.effect("thread cleanup notifies subscribers and a finishing run cannot recrea
       yield* Fiber.join(run);
       assert.lengthOf((yield* service.list()).tasks, 0);
     }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("deleting the thread a run opened ends that run and keeps the task", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:opened-by-run");
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const { task } = yield* service.upsert({
+        id: ScheduledTaskId.make("task:opens-thread"),
+        title: "Triage",
+        prompt: "Triage new issues",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId: ProjectId.make("project:test"),
+        threadMode: "new_thread",
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      });
+      yield* sql`
+        UPDATE scheduled_tasks
+        SET last_run_status = 'succeeded', pending_outcome_thread_id = ${threadId},
+            pending_outcome_message_id = 'message:opened-by-run'
+        WHERE task_id = ${task.id}
+      `;
+      assert.equal(reportedScheduledRunStatus((yield* service.list()).tasks[0]!), "running");
+
+      yield* service.deleteForThread(threadId);
+
+      const [kept] = (yield* service.list()).tasks;
+      assert.equal(kept?.id, task.id);
+      assert.equal(reportedScheduledRunStatus(kept!), "failed");
+      assert.equal(kept?.lastRunError, "The run was cancelled.");
+    }).pipe(
+      Effect.provide(
+        ScheduledTaskService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              ServerSettings.layerTest(),
+              ManagedPolicy.layerTest(),
+              Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+                isNonGitProject: () => Effect.succeed(false),
+              }),
+              Layer.mock(ThreadManagementService.ThreadManagementService)({
+                getThreadShell: () => Effect.succeed(threadShell(ProjectId.make("project:test"))),
+              }),
+              Layer.mock(SecretRequests.SecretRequests)({}),
+              Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+                namedProjectsRoot: "/projects",
+                isScratchProject: () => Effect.succeed(false),
+              }),
+              NodeCrypto.layer,
+              Scheduler.layer,
+            ),
+          ),
+        ),
+      ),
+    );
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 

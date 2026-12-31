@@ -4653,8 +4653,10 @@ const makeWorkflowClient = Effect.fn("test.makeWorkflowClient")(function* (
               questions: [],
             })
           : Effect.fail(new Workflows.WorkflowRunNotFoundError({ runId })),
-      answer: (runId, name, value, answeredBy) =>
-        Effect.sync(() => calls.push({ answer: [runId, name], value, answeredBy })),
+      answer: (runId, name, value, lookupAnsweredBy) =>
+        Effect.map(lookupAnsweredBy ?? Effect.undefined, (answeredBy) => {
+          calls.push({ answer: [runId, name], value, answeredBy });
+        }),
       resume: (runId) => Effect.sync(() => calls.push({ resume: runId })),
       cancel: (runId, reason) => Effect.sync(() => calls.push({ cancel: runId, reason })),
     }),

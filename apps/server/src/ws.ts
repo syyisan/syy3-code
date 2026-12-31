@@ -2756,26 +2756,24 @@ export const layerWsRpc = (
         [WS_METHODS.workflowsAbout]: (input) =>
           workflows.about(input).pipe(Effect.mapError(toWorkflowRequestError)),
         [WS_METHODS.workflowsAnswer]: (input) =>
-          serverAuth.listClientSessions(currentSessionId).pipe(
-            Effect.map((sessions) =>
-              EnvironmentAuth.clientSessionLabel(
-                sessions.find((session) => session.current)?.client,
+          workflows
+            .answer(
+              input.runId,
+              input.name,
+              {
+                choice: input.choice,
+                ...(input.reason === undefined ? {} : { reason: input.reason }),
+              },
+              serverAuth.listClientSessions(currentSessionId).pipe(
+                Effect.map((sessions) =>
+                  EnvironmentAuth.clientSessionLabel(
+                    sessions.find((session) => session.current)?.client,
+                  ),
+                ),
+                Effect.orElseSucceed(() => EnvironmentAuth.clientSessionLabel(undefined)),
               ),
-            ),
-            Effect.orElseSucceed(() => EnvironmentAuth.clientSessionLabel(undefined)),
-            Effect.flatMap((label) =>
-              workflows.answer(
-                input.runId,
-                input.name,
-                {
-                  choice: input.choice,
-                  ...(input.reason === undefined ? {} : { reason: input.reason }),
-                },
-                label,
-              ),
-            ),
-            Effect.mapError(toWorkflowRequestError),
-          ),
+            )
+            .pipe(Effect.mapError(toWorkflowRequestError)),
         [WS_METHODS.workflowsResume]: (input) =>
           workflows.resume(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
         [WS_METHODS.workflowsCancel]: (input) =>

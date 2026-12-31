@@ -587,6 +587,8 @@ export const OrchestrationV2LimitRecovery = Schema.Struct({
   // A per-thread choice survives settling the parent. Request IDs rotate across retries.
   explicitResume: Schema.optional(Schema.Boolean),
   snooze: Schema.optional(Schema.Boolean),
+  /** Automatic resumes of this run that a server crash cut before the provider accepted them. */
+  crashedResumes: Schema.optional(NonNegativeInt),
 });
 export type OrchestrationV2LimitRecovery = typeof OrchestrationV2LimitRecovery.Type;
 
@@ -2685,7 +2687,8 @@ const OrchestrationV2EventBase = Schema.Struct({
   providerInstanceId: Schema.optional(ProviderInstanceId),
   rawEventId: Schema.optional(RawEventId),
   // Ends runtime state no work is driving (restart recovery, Stop on something stale), or adds
-  // image sizes to a stored item: the records change, the thread's activity time does not.
+  // image sizes to a stored item: the records change, the thread's activity time and active provider thread
+  // do not.
   cleanup: Schema.optional(Schema.Literal(true)),
   occurredAt: Schema.DateTimeUtc,
 });
