@@ -18,7 +18,7 @@ function withoutNewStatics() {
 it("fills in what Safari before 17.4 lacks", async () => {
   using _oldSafari = withoutNewStatics();
   vi.resetModules();
-  await import("./browserPolyfills");
+  await vi.importActual("./browserPolyfills");
 
   const sent = Promise.withResolvers<string>();
   sent.resolve("sent");

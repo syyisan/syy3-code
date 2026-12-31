@@ -407,7 +407,7 @@ it("does not send a picked answer once the question is being dismissed", async (
   );
   await using screen = await render(view(false));
   const option = screen.getByRole("button", { name: /Incremental/ });
-  await act(async () => option.element().click());
+  await act(async () => option.element().dispatchEvent(new MouseEvent("click", { bubbles: true })));
 
   await screen.rerender(view(true));
   await act(async () => vi.advanceTimersByTime(1000));
