@@ -18,11 +18,28 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: server-1, dir: apps/server, args: "--shard 1/4 --fileParallelism --maxWorkers 2" }
-          - { name: server-2, dir: apps/server, args: "--shard 2/4 --fileParallelism --maxWorkers 2" }
-          - { name: server-3, dir: apps/server, args: "--shard 3/4 --fileParallelism --maxWorkers 2" }
-          - { name: server-4, dir: apps/server, args: "--shard 4/4 --fileParallelism --maxWorkers 2" }
+          - {
+              name: server-1,
+              dir: apps/server,
+              args: "--shard 1/4 --fileParallelism --maxWorkers 2",
+            }
+          - {
+              name: server-2,
+              dir: apps/server,
+              args: "--shard 2/4 --fileParallelism --maxWorkers 2",
+            }
+          - {
+              name: server-3,
+              dir: apps/server,
+              args: "--shard 3/4 --fileParallelism --maxWorkers 2",
+            }
+          - {
+              name: server-4,
+              dir: apps/server,
+              args: "--shard 4/4 --fileParallelism --maxWorkers 2",
+            }
           - { name: packages, dir: ".", args: "" }
+          - { name: web, dir: apps/web, args: "--project unit --project browser --maxWorkers 2" }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -54,7 +71,16 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/out"
           set -o pipefail
-          vp run --parallel --concurrency-limit 2 --filter '!t3' --filter '!@t3tools/monorepo' test 2>&1 | tee "$RUNNER_TEMP/out/packages.log"
+          failed=()
+          # One at a time, so a failure does not hide the packages after it.
+          for manifest in apps/desktop packages/* infra/* scripts oxlint-plugin-t3code; do
+            [ -n "$(node -p "require('./$manifest/package.json').scripts?.test ?? ''")" ] || continue
+            echo "::group::$manifest"
+            (cd "$manifest" && pnpm run test) 2>&1 | tee -a "$RUNNER_TEMP/out/packages.log" || failed+=("$manifest")
+            echo "::endgroup::"
+          done
+          echo "failed: ${failed[*]-}"
+          [ ${#failed[@]} -eq 0 ]
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
