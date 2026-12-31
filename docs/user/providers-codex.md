@@ -208,6 +208,10 @@ New threads and delegated tasks start at `model_reasoning_effort` from
 `config.toml` when the model offers that level. Otherwise they use the model's
 own default. A level you choose or save as a default in syy3code wins.
 
+`service_tier` in `config.toml` does not turn on Fast or Ultrafast for a delegated
+task on a different model than its parent. Those speeds need the agent to pick them,
+or you to save them with your default or fallback model.
+
 ## Codex can't run commands on Windows
 
 If commands fail with `helper_unknown_error: setup refresh had errors`, Codex could

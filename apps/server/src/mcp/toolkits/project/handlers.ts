@@ -447,19 +447,19 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                       (settings) => resolveProjectSettings(settings, projectId, project).settings,
                     ),
                   );
+            // The thread runs in this folder, whose own provider config can add models. A limited
+            // link's thread runs without that config, so it has only the environment's models.
+            const cwd =
+              linkOrigin !== undefined && linkOriginIsFenced(linkOrigin)
+                ? undefined
+                : workspaceStrategy?.type === "existing_worktree"
+                  ? workspaceStrategy.worktreePath
+                  : project?.workspaceRoot;
             let validatedModelSelection = input.modelSelection;
             if (!replaying && input.modelSelection !== undefined) {
               const requestedSelection = input.modelSelection;
               const { instanceId, model } = requestedSelection;
               const registry = yield* ProviderRegistry.ProviderRegistry;
-              // The thread runs in this folder, whose own provider config can add models. A limited
-              // link's thread runs without that config, so it has only the environment's models.
-              const cwd =
-                linkOrigin !== undefined && linkOriginIsFenced(linkOrigin)
-                  ? undefined
-                  : workspaceStrategy?.type === "existing_worktree"
-                    ? workspaceStrategy.worktreePath
-                    : project?.workspaceRoot;
               const validateSelection = Effect.fn("mcp.validateLaunchModelSelection")(function* (
                 providers: ReadonlyArray<ServerProvider>,
               ): Effect.fn.Return<ModelSelection, OrchestratorMcpFailure> {
@@ -570,7 +570,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 Effect.flatMap((registry) => registry.getProviders),
               ),
             };
-            const modelSelection =
+            const resolvedSelection =
               launchedModel ??
               validatedModelSelection ??
               caller?.modelSelection ??
@@ -592,12 +592,23 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                   }).selection
                 : null) ??
               undefined;
-            if (modelSelection === undefined)
+            if (resolvedSelection === undefined)
               return yield* new OrchestratorMcpFailure({
                 code: "invalid_request",
                 message:
                   "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
               });
+            // A caller's own selection is inherited as it is, like a delegated task's.
+            const modelSelection =
+              !replaying &&
+              OrchestrationMcp.isAgentCaller(scope) &&
+              (validatedModelSelection !== undefined || caller === undefined)
+                ? OrchestrationMcp.agentStartedSelection(
+                    resolvedSelection,
+                    yield* (yield* ProviderRegistry.ProviderRegistry).getProviders,
+                    cwd,
+                  )
+                : resolvedSelection;
             let startedRuntimeMode =
               projectDefaults !== undefined && input.runtimeMode === undefined
                 ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(

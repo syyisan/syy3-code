@@ -1885,6 +1885,76 @@ const savedFolderProvider = (saved: {
 });
 
 it.effect.each([
+  { caller: "a linked agent", linked: true, tier: [{ id: "serviceTier", value: "default" }] },
+  { caller: "an outside app", linked: false, tier: undefined },
+] as const)(
+  "a launch by $caller that names no tier on a model configured to run Fast",
+  ({ linked, tier }) =>
+    Effect.gen(function* () {
+      const codex = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+      const configuredFast = (slug: string): ServerProvider["models"][number] => ({
+        slug,
+        name: slug,
+        isCustom: false,
+        capabilities: {
+          optionDescriptors: [
+            {
+              id: "serviceTier",
+              label: "Service Tier",
+              type: "select",
+              options: [
+                { id: "default", label: "Standard" },
+                { id: "priority", label: "Fast", isDefault: true },
+              ],
+              currentValue: "priority",
+            },
+          ],
+        },
+      });
+      const { projectId, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched: [],
+        linked,
+        overrideModel: codex,
+        providers: [
+          {
+            ...savedFolderProvider({
+              environment: [configuredFast("gpt-5.4")],
+              folder: [configuredFast("gpt-5.4"), configuredFast("folder-local")],
+            }),
+            instanceId: codex.instanceId,
+            driver: ProviderDriverKind.make("codex"),
+          },
+        ],
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      // The project's default model, and one only the project folder's Codex config has.
+      for (const modelSelection of [undefined, { ...codex, model: "folder-local" }]) {
+        const result = yield* toolkit
+          .handle("t3_thread_launch", {
+            title: "Fix",
+            projectId,
+            ...(modelSelection === undefined ? {} : { modelSelection }),
+          })
+          .pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.map((result) => result.at(-1)?.result),
+            Effect.provide(dependencies),
+          );
+        expect(result).toMatchObject({ modelSelection: modelSelection ?? codex });
+        expect((result as { modelSelection: ModelSelection }).modelSelection.options).toEqual(tier);
+      }
+    }),
+);
+
+it.effect.each([
   { caller: "a client", linked: false, access: "auto", launches: 1 },
   { caller: "a full-access link", linked: true, access: "full-access", launches: 1 },
   { caller: "a limited link", linked: true, access: "auto", launches: 0 },
