@@ -24,7 +24,9 @@ import {
   type UserInputAttachments,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import {
   createAttachmentId,
@@ -42,6 +44,12 @@ import {
   OrchestratorDispatchError,
 } from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import {
+  makeMessage,
+  makeRun,
+  messageUpdatedEvent,
+  runEvent,
+} from "./testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
@@ -788,5 +796,99 @@ it.effect.each(["queued-run.edit", "message.dispatch"] as const)(
         EventId.make("intake:edit-replay:event"),
       ]);
       expect(missing._tag).toBe("AttachmentClaimError");
+    }).pipe(Effect.provide(layerIntakeTest)),
+);
+
+it.effect.each(["edit", "send", "refused send", "stored edit"] as const)(
+  "an interrupted %s leaves only attachment copies a message uses",
+  (kind) =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-cut-off");
+      const commandId = CommandId.make("cut-off");
+      const id = ChatAttachmentId.make(createPendingAttachmentId()!);
+      const upload = {
+        type: "image" as const,
+        id,
+        name: "photo.png",
+        mimeType: "image/png",
+        sizeBytes: 3,
+      };
+      NodeFS.writeFileSync(
+        NodePath.join(config.attachmentsDir, `${id}.png`),
+        new Uint8Array([1, 2, 3]),
+      );
+      const copies = () =>
+        NodeFS.readdirSync(config.attachmentsDir).filter((file) =>
+          file.startsWith("thread-cut-off-"),
+        );
+      yield* Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        yield* sink.write({
+          events: [threadCreatedEvent("cut-off:thread", makeThread(threadId, now), now)],
+        });
+        if (kind === "stored edit") {
+          const run = makeRun(threadId, RunId.make("run-cut-off"), now, { status: "queued" });
+          yield* sink.write({
+            events: [
+              runEvent("cut-off:run", "run.created", run),
+              messageUpdatedEvent(
+                "cut-off:message",
+                makeMessage(threadId, run.userMessageId, now, { role: "user", runId: run.id }),
+                now,
+              ),
+            ],
+          });
+        }
+        if (kind === "refused send") {
+          yield* sink.commitRejectedCommand({
+            commandId,
+            threadId,
+            commandType: "message.dispatch",
+            rejectedAt: now,
+            error: "The original reason.",
+          });
+        }
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const claimed = yield* Deferred.make<void>();
+        const request = yield* dispatchCommand(
+          kind === "edit" || kind === "stored edit"
+            ? {
+                type: "queued-run.edit",
+                commandId,
+                threadId,
+                runId: RunId.make("run-cut-off"),
+                text: "photo",
+                attachments: [upload],
+              }
+            : {
+                type: "message.dispatch",
+                commandId,
+                threadId,
+                messageId: MessageId.make("message-cut-off"),
+                text: "photo",
+                attachments: [upload],
+                dispatchMode: { type: "queue_after_active" },
+                createdBy: "user",
+                creationSource: "web",
+              },
+        ).pipe(
+          Effect.provideService(ThreadManagementService.ThreadManagementService, {
+            ...threads,
+            // Waits like a dispatch behind the thread lock, or loses the result of a stored edit.
+            dispatch: (command) =>
+              (kind === "stored edit" ? threads.dispatch(command) : Effect.void).pipe(
+                Effect.andThen(Deferred.succeed(claimed, undefined)),
+                Effect.andThen(Effect.never),
+              ),
+          }),
+          Effect.forkChild,
+        );
+        yield* Deferred.await(claimed);
+        expect(copies()).toHaveLength(1);
+        yield* Fiber.interrupt(request);
+      }).pipe(Effect.provide(layerReceiptThreads("thread-message-intake-cut-off")));
+      expect(copies()).toHaveLength(kind === "stored edit" ? 1 : 0);
     }).pipe(Effect.provide(layerIntakeTest)),
 );
