@@ -97,9 +97,9 @@ const setup = Effect.fn("setup")(function* (
         ),
     ),
     directory,
-    Effect.succeed(true),
+    WorkflowRuntime.hasStoredWork.pipe(Effect.provide(database), Effect.orDie),
   ).pipe(Effect.provideService(FileSystem.FileSystem, wrap(fileSystem)));
-  return { fileSystem, at, directory, made, runtime: Layer.effectContext(made) };
+  return { fileSystem, at, directory, made, database, runtime: Layer.effectContext(made) };
 });
 
 /**
@@ -958,6 +958,26 @@ it.effect.each(["file", "folder"] as const)(
         }),
       );
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("clears a deleted workflows folder's schedules at boot without any saved runs", () =>
+  Effect.gen(function* () {
+    const { fileSystem, at, directory, database, runtime } = yield* setup();
+    const saved = Effect.flatMap(WorkflowStore.make, (store) => store.triggerIds).pipe(
+      Effect.provide(database),
+    );
+    const sweep = Effect.flatMap(Workflows.Workflows, (workflows) => workflows.sweep).pipe(
+      Effect.provide(runtime),
+      Effect.scoped,
+      Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+    );
+    yield* fileSystem.writeFileString(at("monthly.ts"), monthly);
+    yield* sweep;
+    assert.lengthOf(yield* saved, 1);
+    yield* fileSystem.remove(directory, { recursive: true });
+    yield* sweep;
+    assert.isEmpty(yield* saved);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect("with no engine up, a change still keeps a version a waiting run needs", () =>

@@ -1,7 +1,7 @@
 // Workflows in the running server: every file in one folder defines some, and the folder can
 // change while the server runs. A file that loads replaces what it defined before; one that does
-// not keeps its last good version running. With no definitions there is no engine, unless runs
-// from before are kept: then one with nothing registered serves their history.
+// not keeps its last good version running. With no definitions, the engine serves saved runs and
+// reconciles existing schedules.
 import * as NodeAsyncHooks from "node:async_hooks";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- the CommonJS cache is cleared in the same tick as the import.
 import * as NodeFS from "node:fs";
@@ -42,6 +42,16 @@ import * as Workflows from "./Workflows.ts";
 
 /** A folder of definition files, or one file, in place of the folder in the T3 home. */
 const definitionsOverride = Config.String("T3CODE_WORKFLOWS").pipe(Config.option);
+
+export const hasStoredWork = Effect.flatMap(SqlClient.SqlClient, (sql) =>
+  sql`
+    SELECT 1 WHERE EXISTS (SELECT 1 FROM workflow_runs)
+                OR EXISTS (SELECT 1 FROM workflow_triggers)
+  `.pipe(
+    Effect.map((rows) => rows.length > 0),
+    Effect.orElseSucceed(() => true),
+  ),
+);
 
 // An editor saves in several writes, and a save from here is followed by its own file event.
 const RELOAD_SETTLE = "300 millis";
@@ -331,8 +341,8 @@ const definitionProblems = (
 
 /**
  * `engine` gives the layer that runs a set of definitions. It is asked for only once there is
- * something to run or `kept` says there are runs to read, since the engine's modules are not worth
- * loading for nothing. While a file is missing from them, `before` is what ran last. `where` is the folder of definition files, or one file.
+ * something to run or `kept` says there is saved state to reconcile. While a file is missing
+ * from them, `before` is what ran last. `where` is the folder of definition files, or one file.
  */
 export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   engine: Effect.Effect<
@@ -1095,10 +1105,7 @@ export const layer = Layer.effectContext(
               .pipe(Layer.provide(WorkflowAgentThreads.layer), Layer.provide(forge)),
         ),
         where,
-        sql`SELECT 1 FROM workflow_runs LIMIT 1`.pipe(
-          Effect.map((rows) => rows.length > 0),
-          Effect.orElseSucceed(() => true),
-        ),
+        hasStoredWork.pipe(Effect.provideService(SqlClient.SqlClient, sql)),
       ),
       where,
     );
