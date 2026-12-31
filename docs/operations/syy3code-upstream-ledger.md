@@ -381,6 +381,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [OpenCode の添付読み取りと添付の一括保存](upstream-ledger/syy3-rc6-attachments.md)
 - [#1208 0.1.18 の残り、束 C: 設定の検索、CLI、デスクトップ、ファイル表示](upstream-ledger/syy3-1208-c.md)
 - [#1164 DB の索引、検索の文字、空き領域の回収](upstream-ledger/syy3-1164.md)
+- [#1168 Codex のアダプター](upstream-ledger/syy3-1168-codex.md)
 - [#1208 0.1.18 の残り、束 A: サーバーの読み取り、予約タスクとターン、委譲、Git](upstream-ledger/syy3-1208-a.md)
 - [#1166・#1168 0.1.18 の残り、停止まわり](upstream-ledger/syy3-1166-stop.md)
 - [#1208 0.1.18 の残り、束 B: プロバイダー](upstream-ledger/syy3-1208-b.md)
