@@ -15,20 +15,31 @@ function mentionSearchQueries(query: string): ReadonlyArray<string> {
   return unhyphenated === spaced ? [spaced] : [spaced, unhyphenated];
 }
 
+// Every word must start a word of the model's names. Fuzzy hits would push files out of the `@` menu.
+function everyWordMatcher(words: string): (searchText: string) => boolean {
+  const tokens = words
+    .split(/\s+/u)
+    .map((token) => new RegExp(`(?:^|[^\\p{L}\\p{M}\\p{N}])${escapeRegExp(token)}`, "u"));
+  return (searchText) => tokens.every((token) => token.test(searchText));
+}
+
+/** Tests a match's `searchText` against another query by the rule `rankComposerModelMentions` uses. */
+export function composerModelMentionMatcher(query: string): (searchText: string) => boolean {
+  const matchers = mentionSearchQueries(query).map(everyWordMatcher);
+  return (searchText) => matchers.some((matches) => matches(searchText));
+}
+
 /** Returns the models matching an `@` mention, best first. A bare `@` matches none. */
 export function rankComposerModelMentions<T>(
   candidates: ReadonlyArray<T>,
   query: string,
   toSearchable: (candidate: T) => ModelPickerSearchableModel,
-): T[] {
+): Array<{ readonly candidate: T; readonly searchText: string }> {
   for (const words of mentionSearchQueries(query)) {
-    // Every word must start a word of the model's names. Fuzzy hits would push files out of the `@` menu.
-    const tokens = words
-      .split(/\s+/u)
-      .map((token) => new RegExp(`(?:^|[^\\p{L}\\p{M}\\p{N}])${escapeRegExp(token)}`, "u"));
-    const literal = candidates.filter((candidate) => {
+    const matches = everyWordMatcher(words);
+    const literal = candidates.flatMap((candidate) => {
       const model = toSearchable(candidate);
-      const haystack = foldSearchText(
+      const searchText = foldSearchText(
         [
           model.name,
           model.shortName,
@@ -38,9 +49,11 @@ export function rankComposerModelMentions<T>(
           model.providerDisplayName,
         ].join(" "),
       );
-      return tokens.every((token) => token.test(haystack));
+      return matches(searchText) ? [{ candidate, searchText }] : [];
     });
-    const ranked = rankModelPickerSearch(literal, words, toSearchable);
+    const ranked = rankModelPickerSearch(literal, words, ({ candidate }) =>
+      toSearchable(candidate),
+    );
     if (ranked.length > 0) return ranked.slice(0, COMPOSER_MODEL_MENTION_LIMIT);
   }
   return [];
@@ -60,7 +73,18 @@ export interface ComposerModelMentionOccurrence {
 }
 
 // Instance ids match ProviderInstanceId; model slugs may contain `/`, as in `opencode/anthropic/opus`.
-const MODEL_MENTION_PATTERN = /(?<![^\s,(["'])model:([a-zA-Z][a-zA-Z0-9_-]*)\/([^\s,"']+)/gu;
+const INSTANCE_ID = "([a-zA-Z][a-zA-Z0-9_-]*)";
+// LRM and RLM can precede a mention that runs against the text direction.
+const DIRECTION_MARK = "[\\u200E\\u200F]";
+// A curly quote that opens a mention ends it too, as a straight one does. Elsewhere it may belong to a custom slug.
+// `(?=model:)` keeps the unbounded lookbehinds from running at every character.
+const MODEL_MENTION_PATTERN = new RegExp(
+  `(?=model:)(?:(?<![^\\s,(["'\\u200E\\u200F]${DIRECTION_MARK}*)model:${INSTANCE_ID}\\/([^\\s,"']+)` +
+    `|(?<=“${DIRECTION_MARK}*)model:${INSTANCE_ID}\\/([^\\s,"'”]+)` +
+    `|(?<=‘${DIRECTION_MARK}*)model:${INSTANCE_ID}\\/([^\\s,"'’]+))`,
+  "gu",
+);
+const CURLY_TAIL = /[.;:!?]*(?:’s|[”’])$/u;
 const SENTENCE_PUNCTUATION = ".;:!?";
 const CLOSING_BRACKETS: Readonly<Record<string, string>> = { ")": "(", "]": "[" };
 
@@ -85,14 +109,40 @@ export function collectComposerModelMentions(
   if (!text.includes("model:")) return [];
   const occurrences: ComposerModelMentionOccurrence[] = [];
   for (const match of text.matchAll(MODEL_MENTION_PATTERN)) {
-    const instanceId = match[1]!;
-    const model = trimModelSlug(match[2]!);
+    const instanceId = (match[1] ?? match[3] ?? match[5])!;
+    const model = trimModelSlug((match[2] ?? match[4] ?? match[6])!);
     if (model.length === 0) continue;
     const start = match.index;
     const end = start + "model:".length + instanceId.length + 1 + model.length;
     occurrences.push({ instanceId, model, source: text.slice(start, end), start, end });
   }
   return occurrences;
+}
+
+/**
+ * The slugs a mention may name, longest first: as written, then without each closing curly quote
+ * or `’s` that ends it. Only a catalog can tell `team’s` the model from the possessive of `team`.
+ */
+export function modelMentionSlugCandidates(model: string): ReadonlyArray<string> {
+  const candidates = [model];
+  for (let slug = model; CURLY_TAIL.test(slug);) {
+    slug = slug.replace(CURLY_TAIL, "");
+    if (slug.length === 0) break;
+    candidates.push(slug);
+  }
+  return candidates;
+}
+
+/** `mention` under each of `modelMentionSlugCandidates`; a caller takes the first that is a known model. */
+export function composerModelMentionCandidates(
+  mention: ComposerModelMentionOccurrence,
+): ReadonlyArray<ComposerModelMentionOccurrence> {
+  const slugs = modelMentionSlugCandidates(mention.model);
+  if (slugs.length === 1) return [mention];
+  return slugs.map((model) => {
+    const end = mention.end - (mention.model.length - model.length);
+    return { ...mention, model, source: mention.source.slice(0, end - mention.start), end };
+  });
 }
 
 /** Leaves out mentions in fenced code blocks, where the web composer and sent messages show plain code. */
@@ -116,10 +166,15 @@ export function composerModelMentionsToPlainText(
   let result = "";
   let cursor = 0;
   for (const mention of collectModelMentionsOutsideCodeBlocks(text)) {
-    const label = labelFor(mention.source, mention);
-    if (label === undefined) continue;
-    result += text.slice(cursor, mention.start) + label;
-    cursor = mention.end;
+    const write = (candidate: ComposerModelMentionOccurrence) => {
+      const label = labelFor(candidate.source, candidate);
+      if (label === undefined) return false;
+      result += text.slice(cursor, candidate.start) + label;
+      cursor = candidate.end;
+      return true;
+    };
+    // The shorter candidates are costly to list for a long curly tail, and rarely needed.
+    if (!write(mention)) composerModelMentionCandidates(mention).slice(1).some(write);
   }
   return result + text.slice(cursor);
 }

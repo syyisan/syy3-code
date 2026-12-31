@@ -1,6 +1,7 @@
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import type { ContextMenuSource } from "@t3tools/contracts";
 import { contextMenuSourceOf } from "../../contextMenuSource";
+import { composerModelMentionsToPlainText } from "@t3tools/client-runtime/composer-model-mentions";
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
@@ -44,6 +45,28 @@ import { markdownProseDirection } from "~/textDirection";
 function draftCardHeight(layout: SidebarRowLayout): string {
   const { cardHeight } = arrangeSidebarRow(layout, { folder: false, hasContent: () => true });
   return `max(${cardHeight}, 3.75rem)`;
+}
+
+const HIDDEN_MODEL_PREFIX = "model\u0000:";
+
+/** The first line of an unsent prompt, with its chips as plain text; empty without any text. */
+function draftPromptPreview(
+  prompt: string,
+  labelFor: Parameters<typeof replaceComposerContextReferences>[1],
+): string {
+  const firstLine = (text: string) => text.trim().split("\n", 1)[0] ?? "";
+  // Only the user's own text names models: chip labels hide `model:` from the scan, and quotes expand after it.
+  const prose = replaceComposerContextReferences(prompt, (reference) =>
+    labelFor(reference).replaceAll("model:", HIDDEN_MODEL_PREFIX),
+  );
+  return firstLine(
+    assistantCitationsToPlainText(
+      composerModelMentionsToPlainText(
+        firstLine(composerFileLinksToPlainText(prose)),
+        (_source, { model }) => model,
+      ).replaceAll(HIDDEN_MODEL_PREFIX, "model:"),
+    ),
+  );
 }
 
 const EMPTY_COMPOSER_PARTS = {
@@ -125,20 +148,12 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
   const gt = useGT();
   const resolve = useMessages();
   const terminalLabels = terminalContextDisplayLabels(composer.terminalContexts, resolve);
-  const promptPreview =
-    assistantCitationsToPlainText(
-      composerFileLinksToPlainText(
-        replaceComposerContextReferences(
-          composer.prompt,
-          (occurrence) =>
-            (occurrence.kind === "terminal"
-              ? terminalLabels.get(occurrence.contextId)
-              : undefined) ?? occurrence.label,
-        ),
-      ),
-    )
-      .trim()
-      .split("\n", 1)[0] ?? "";
+  const promptPreview = draftPromptPreview(
+    composer.prompt,
+    (occurrence) =>
+      (occurrence.kind === "terminal" ? terminalLabels.get(occurrence.contextId) : undefined) ??
+      occurrence.label,
+  );
   // images mirrors persistedAttachments once rehydration finishes; before
   // that only the persisted list is populated, hence max not sum.
   const attachmentCount =

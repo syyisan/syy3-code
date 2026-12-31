@@ -97,6 +97,9 @@ it("keeps draft previews current through edits, promotion and removal", async ()
   await act(() => initial.setPrompt(draftId, `${citation}Why per worktree?`));
   await expect.element(row).toHaveAccessibleName(`${quote} Why per worktree?, Unsent draft`);
 
+  await act(() => initial.setPrompt(draftId, "Ask model:codex/gpt-6.1 about it"));
+  await expect.element(row).toHaveAccessibleName("Ask gpt-6.1 about it, Unsent draft");
+
   await act(() => initial.markDraftThreadPromoting(draftId));
   await expect.element(row).not.toBeInTheDocument();
   await act(() => initial.clearDraftThread(draftId));

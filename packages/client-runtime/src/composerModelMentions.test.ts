@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   collectComposerModelMentions,
   collectModelMentionsOutsideCodeBlocks,
+  composerModelMentionCandidates,
   composerModelMentionsToPlainText,
   formatComposerModelMention,
   rankComposerModelMentions,
@@ -33,7 +34,9 @@ const models = [
 ];
 
 function rank(query: string): string[] {
-  return rankComposerModelMentions(models, query, (model) => model).map((model) => model.id);
+  return rankComposerModelMentions(models, query, (model) => model).map(
+    ({ candidate }) => candidate.id,
+  );
 }
 
 describe("rankComposerModelMentions", () => {
@@ -55,8 +58,8 @@ describe("rankComposerModelMentions", () => {
       driverKind: "pi",
       providerDisplayName: "Pi",
     };
-    expect(rankComposerModelMentions([candidate], candidate.slug, (model) => model)).toEqual([
-      candidate,
+    expect(rankComposerModelMentions([candidate], candidate.slug, (model) => model)).toMatchObject([
+      { candidate },
     ]);
   });
 
@@ -67,7 +70,9 @@ describe("rankComposerModelMentions", () => {
       { id: "cyrillic", name: "Х\u0308уз", driverKind: "pi", providerDisplayName: "Pi" },
     ];
     const rankAccented = (query: string) =>
-      rankComposerModelMentions(accented, query, (model) => model).map((model) => model.id);
+      rankComposerModelMentions(accented, query, (model) => model).map(
+        ({ candidate }) => candidate.id,
+      );
     expect(rankAccented("cafe\u0301")).toEqual(["cafe"]);
     expect(rankAccented("уз")).toEqual([]);
   });
@@ -116,6 +121,16 @@ describe("collectComposerModelMentions", () => {
     ["[model:codex/gpt-5.4](https://example.com)", ["codex/gpt-5.4"]],
     ["(model:codex/gpt-5.4)(fast)", ["codex/gpt-5.4"]],
     ["(model:codex/gpt-5.4)[1]", ["codex/gpt-5.4"]],
+    ["\u200Fmodel:codex/gpt-5.4", ["codex/gpt-5.4"]],
+    ["“\u200E\u200Fmodel:codex/gpt-5.4”", ["codex/gpt-5.4"]],
+    ["(\u200Emodel:codex/gpt-5.4)", ["codex/gpt-5.4"]],
+    ["word\u200Emodel:codex/gpt-5.4", []],
+    ["“model:codex/gpt-6.1”", ["codex/gpt-6.1"]],
+    ["‘model:codex/gpt-6.1.’", ["codex/gpt-6.1"]],
+    ["“model:codex/gpt-6.1”和“model:codex/gpt-5.4”", ["codex/gpt-6.1", "codex/gpt-5.4"]],
+    // Outside curly quotes these may be a custom model's own characters, so the catalog decides.
+    ["model:codex/team’s please", ["codex/team’s"]],
+    ["“try model:codex/team” please", ["codex/team”"]],
   ])("bounds the reference in %s", (text, expected) => {
     const { mentions, rescans } = (() => {
       using split = vi.spyOn(String.prototype, "split");
@@ -142,5 +157,51 @@ describe("collectComposerModelMentions", () => {
     expect(composerModelMentionsToPlainText(text, (_source, { model }) => model)).toBe(
       "a\n```\nmodel:codex/b\n```\nc",
     );
+  });
+});
+
+describe("composerModelMentionCandidates", () => {
+  it.each([
+    ["model:codex/team’s please", ["model:codex/team’s", "model:codex/team"]],
+    ["“try model:codex/team.” please", ["model:codex/team.”", "model:codex/team"]],
+    ["“model:codex/team’s”", ["model:codex/team’s", "model:codex/team"]],
+    [
+      "model:codex/team’s” please",
+      ["model:codex/team’s”", "model:codex/team’s", "model:codex/team"],
+    ],
+    ["model:codex/team’-v2 please", ["model:codex/team’-v2"]],
+  ])("offers the mention in %s as written first, then without its curly tail", (text, expected) => {
+    const [mention] = collectComposerModelMentions(text);
+    const candidates = composerModelMentionCandidates(mention!);
+    expect(candidates.map((candidate) => candidate.source)).toEqual(expected);
+    for (const candidate of candidates) {
+      expect(text.slice(candidate.start, candidate.end)).toBe(candidate.source);
+    }
+  });
+});
+
+describe("composerModelMentionsToPlainText", () => {
+  it("prefers a model saved with a curly tail over the shorter model it also reads as", () => {
+    const text = "model:codex/team’s please, “model:codex/team” and model:codex/team” too";
+    const labels = (known: Record<string, string>) =>
+      composerModelMentionsToPlainText(text, (source) => known[source]);
+    expect(labels({ "model:codex/team": "Base" })).toBe("Base’s please, “Base” and Base” too");
+    expect(
+      labels({
+        "model:codex/team": "Base",
+        "model:codex/team’s": "Custom",
+        "model:codex/team”": "Quoted",
+      }),
+    ).toBe("Custom please, “Base” and Quoted too");
+  });
+
+  it("writes known models as their labels and leaves unknown ones raw", () => {
+    const labels = new Map([["model:codex/gpt-6.1", "GPT-6.1"]]);
+    expect(
+      composerModelMentionsToPlainText(
+        "Compare model:codex/gpt-6.1. with model:pi/other",
+        (source) => labels.get(source),
+      ),
+    ).toBe("Compare GPT-6.1. with model:pi/other");
   });
 });
