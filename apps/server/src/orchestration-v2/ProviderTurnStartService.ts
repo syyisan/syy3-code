@@ -3,6 +3,7 @@ import {
   classifyCodexManagedError,
   isCodexRejectedAudioInput,
 } from "../provider/CodexManagedErrors.ts";
+import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
@@ -85,6 +86,7 @@ import {
   handoffBudget,
   attachmentTokenAllowance,
   estimateTextTokens,
+  compactionSinceUsage,
   contextUsageForHandoff,
   historicalMessage,
   latestNativeContextUsage,
@@ -690,6 +692,53 @@ export const layer: Layer.Layer<
                   Effect.succeed({ subagents: [], nodes: [], turnItems: [] }),
               }),
             ),
+        loadOpenStreamedSteps: Effect.fn("ProviderTurnStartService.loadOpenStreamedSteps")(
+          function* (providerTurnId: ProviderTurnId) {
+            const stored = yield* projectionStore.getThreadRecords(
+              input.threadId,
+              ["messages", "nodes", "turnItems"],
+              {
+                messageRunIds: [input.runId],
+                messageRoles: ["assistant"],
+                nodeRunId: input.runId,
+                turnItemRunIds: [input.runId],
+                turnItemTypes: ["assistant_message", "reasoning", "compaction"],
+                turnItemStatuses: ["pending", "running", "waiting"],
+              },
+            );
+            const turnItems = stored.turnItems.filter(
+              (item) => item.providerTurnId === providerTurnId,
+            );
+            const messageIds = new Set(
+              turnItems.flatMap((item) =>
+                item.type === "assistant_message" ? [item.messageId] : [],
+              ),
+            );
+            // Compactions have no node kind of their own: some share the root node, others get a
+            // tool or system node with the same native item.
+            const compactions = new Map(
+              turnItems.flatMap((item) =>
+                item.type === "compaction" && item.nodeId !== null && item.nativeItemRef !== null
+                  ? [[item.nodeId, item.nativeItemRef.nativeId] as const]
+                  : [],
+              ),
+            );
+            return {
+              turnItems,
+              messages: stored.messages.filter(
+                (message) => message.streaming && messageIds.has(message.id),
+              ),
+              nodes: stored.nodes.filter(
+                (node) =>
+                  node.providerTurnId === providerTurnId &&
+                  (node.kind === "assistant_message" ||
+                    node.kind === "reasoning" ||
+                    (node.nativeItemRef !== null &&
+                      compactions.get(node.id) === node.nativeItemRef.nativeId)),
+              ),
+            };
+          },
+        ),
         loadRunInterruptReason: () =>
           projectionStore
             .getThreadRecords(input.threadId, ["turnItems"], {
@@ -2490,18 +2539,43 @@ export const layer: Layer.Layer<
             .map((source) => source.id),
         );
         // Row identity survives recovery; only accepted native input and delivered history occupy the new session.
-        const nativeContextEstimate = Effect.gen(function* () {
+        // A completed /compact rewrote what came before it, so only what follows still counts.
+        const nativeContextEstimate = Effect.fnUntraced(function* (
+          compactedBy: OrchestrationV2Run | undefined,
+        ) {
+          const compactedRunIds = new Set(
+            compactedBy === undefined
+              ? []
+              : projection.runs
+                  .filter((source) => !runRanAfter(source, compactedBy))
+                  .map((source) => source.id),
+          );
+          const nativeHandoffItemIds =
+            compactedBy === undefined
+              ? deliveredItemIds
+              : new Set(
+                  settledHandoffs
+                    .filter(
+                      (handoff) =>
+                        !compactedRunIds.has(handoff.delivery?.runId ?? handoff.targetRunId),
+                    )
+                    .flatMap((handoff) => handoff.delivery?.itemIds ?? []),
+                );
           return sameNativeThread
             ? yield* projectionStore.sumTurnStartHistory(input.threadId, (item) => {
                 const acceptedNatively =
                   item.providerThreadId === providerThread.id &&
                   item.runId !== null &&
+                  !compactedRunIds.has(item.runId) &&
                   (nativeInputRunIds.has(item.runId) ||
                     (legacyInputRunIds.has(item.runId) &&
                       !coveredItemIds.has(item.id) &&
                       !legacyRecoveredRunIds.has(item.runId) &&
                       !rolledBackRunIds.has(item.runId)));
-                if (item.runId === run.id || (!acceptedNatively && !deliveredItemIds.has(item.id)))
+                if (
+                  item.runId === run.id ||
+                  (!acceptedNatively && !nativeHandoffItemIds.has(item.id))
+                )
                   return 0;
                 const text =
                   (acceptedNatively ? undefined : deliveredText.get(item.id)) ??
@@ -2517,10 +2591,6 @@ export const layer: Layer.Layer<
         const modelContextWindow =
           knownModelWindow ??
           (handoffUsage !== null || reuseReportedWindow ? previousUsage?.maxTokens : undefined);
-        const budgetProviderThread = {
-          ...loadedProviderThread,
-          contextUsage: handoffUsage,
-        };
         const missedRuns = projection.runs.filter(
           (source) =>
             source.ordinal < run.ordinal &&
@@ -2542,6 +2612,15 @@ export const layer: Layer.Layer<
           missedRuns,
           missedRunIds,
           budget: Effect.gen(function* () {
+            // Adapters that report usage on the provider thread reset it there when they compact.
+            const compactedBy =
+              handoffUsage === null || measuredContext === undefined
+                ? undefined
+                : compactionSinceUsage(projection, providerThread.id, measuredContext.reportedAt);
+            const budgetProviderThread = {
+              ...loadedProviderThread,
+              contextUsage: compactedBy === undefined ? handoffUsage : null,
+            };
             return handoffBudget({
               tokenCap,
               modelContextWindow,
@@ -2550,7 +2629,7 @@ export const layer: Layer.Layer<
               providerThread: budgetProviderThread,
               nativeContextEstimate:
                 budgetProviderThread.contextUsage?.usedTokens === undefined
-                  ? yield* nativeContextEstimate
+                  ? yield* nativeContextEstimate(compactedBy)
                   : 0,
             });
           }),
@@ -2696,6 +2775,11 @@ export const layer: Layer.Layer<
         const recovery = yield* recoveryHandoff;
         if (recovery === undefined) return { handoff: undefined, turnItem: undefined, events: [] };
         const { handoff, transferId, createdAt } = recovery;
+        // A session no prompt reached has nothing to recover; its stopped messages still go along.
+        const hadConversation =
+          providerThread.forkedFrom !== null ||
+          projection.thread.historyOrigin === "v1_import" ||
+          hasDeliveredTurn;
         const previousRun = projection.runs.findLast(
           (candidate) =>
             candidate.providerThreadId === providerThread.id &&
@@ -2777,7 +2861,7 @@ export const layer: Layer.Layer<
             },
           },
         ];
-        return { handoff, turnItem: handoffTurnItem, events };
+        return { handoff, turnItem: hadConversation ? handoffTurnItem : undefined, events };
       });
       // A fresh session would orphan background work still running on the native thread.
       const hasPendingWork = (thread: OrchestrationV2ProviderThread) =>
@@ -4117,6 +4201,7 @@ export const layer: Layer.Layer<
         ...(prompt.steers.length === 0
           ? {}
           : { onPromptAccepted: settleJoinedSteers(run, prompt.steers) }),
+        loadOpenStreamedSteps: runControls.loadOpenStreamedSteps,
         message: {
           messageId: message.id,
           text: prompt.promptText,

@@ -9,6 +9,7 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
+  type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -85,6 +86,30 @@ export function makeRun(
   };
 }
 
+export function makeMessage(
+  threadId: ThreadId,
+  messageId: MessageId,
+  now: DateTime.Utc,
+  overrides: Partial<OrchestrationV2ThreadProjection["messages"][number]> = {},
+): OrchestrationV2ThreadProjection["messages"][number] {
+  const role = overrides.role ?? "assistant";
+  return {
+    id: messageId,
+    threadId,
+    runId: null,
+    nodeId: null,
+    createdBy: role === "user" ? "user" : "agent",
+    creationSource: role === "user" ? "web" : "provider",
+    role,
+    text: `Message ${messageId}`,
+    streaming: false,
+    attachments: [],
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
 // A fork's provider thread is absent, never null, so its base fields differ.
 type BuiltTurnItem = Exclude<OrchestrationV2TurnItem, { readonly type: "fork" }>;
 type TurnItemOf<Type> = Extract<BuiltTurnItem, { readonly type: Type }>;
@@ -156,6 +181,22 @@ export function runEvent(
     providerInstanceId: run.providerInstanceId,
     occurredAt,
     payload: run,
+  };
+}
+
+export function messageUpdatedEvent(
+  eventId: string,
+  message: OrchestrationV2ThreadProjection["messages"][number],
+  occurredAt: DateTime.Utc = message.updatedAt,
+): Extract<OrchestrationV2DomainEvent, { readonly type: "message.updated" }> {
+  return {
+    id: EventId.make(eventId),
+    type: "message.updated",
+    threadId: message.threadId,
+    ...(message.runId === null ? {} : { runId: message.runId }),
+    ...(message.nodeId === null ? {} : { nodeId: message.nodeId }),
+    occurredAt,
+    payload: message,
   };
 }
 
