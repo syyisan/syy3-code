@@ -19,6 +19,7 @@ import {
 } from "vite-plus/test";
 
 import * as NodeEvents from "node:events";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- A real browser loads its page from this server, outside the Effect runtime.
 import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
 import * as NodeVM from "node:vm";
