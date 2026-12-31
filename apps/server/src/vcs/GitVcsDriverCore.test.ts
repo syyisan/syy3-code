@@ -9570,9 +9570,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       ),
     );
 
-    it.effect(
-      "does not report a touched but unchanged binary file when skipping index refresh",
-      () =>
+    it.effect.each(["skipped", "not saved"] as const)(
+      "does not report a touched but unchanged binary file when the index refresh is %s",
+      (refresh) =>
         Effect.gen(function* () {
           const cwd = yield* makeTmpDir();
           yield* initRepoWithCommit(cwd);
@@ -9584,8 +9584,13 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           yield* git(cwd, ["add", "blob.bin"]);
           yield* git(cwd, ["commit", "-m", "add binary file"]);
 
-          yield* driver.statusDetailsLocal(cwd);
-          yield* TestClock.adjust("1 second");
+          if (refresh === "skipped") {
+            yield* driver.statusDetailsLocal(cwd);
+            yield* TestClock.adjust("1 second");
+          } else {
+            // The refresh would drop the file monitor's data from the index, so it is not saved.
+            yield* git(cwd, ["-c", "core.fsmonitor=false-hook", "update-index", "--fsmonitor"]);
+          }
           yield* fileSystem.utimes(file, 1_600_000_100, 1_600_000_100);
           const status = yield* driver.statusDetailsLocal(cwd);
 

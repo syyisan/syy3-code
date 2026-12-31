@@ -5509,10 +5509,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         : yield* Effect.fromResult(numstatResult);
     const fileStatMap = new Map<string, { insertions: number; deletions: number }>();
     for (const entry of numstatEntries) {
-      // A skipped index refresh can leave a touched-but-unchanged binary file stat-dirty,
-      // making `diff-index --numstat` emit `-\t-` (0/0) for a path `git status` proved clean.
+      // An index refresh that was skipped or not saved can leave a touched-but-unchanged binary
+      // file stat-dirty, making `diff-index --numstat` emit `-\t-` (0/0) for a path `git status`
+      // proved clean.
       if (
-        skippedRefresh &&
         entry.additions === 0 &&
         entry.deletions === 0 &&
         !changedFilesWithoutNumstat.has(entry.path)
