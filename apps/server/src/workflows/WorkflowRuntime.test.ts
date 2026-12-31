@@ -1088,6 +1088,53 @@ it.effect("keeps a saved schedule when a pending definition becomes unreadable b
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("keeps schedules when registering a webhook prevents an engine from starting", () =>
+  Effect.gen(function* () {
+    let beforeFailure: ReadonlyArray<string> | undefined;
+    const { fileSystem, at, database, runtime } = yield* setup(
+      undefined,
+      undefined,
+      undefined,
+      Layer.effect(
+        WorkflowStore.WorkflowStore,
+        Effect.map(WorkflowStore.make, (store) => ({
+          ...store,
+          hookToken: () =>
+            store.triggerIds.pipe(
+              Effect.tap((ids) =>
+                Effect.sync(() => {
+                  beforeFailure ??= ids;
+                }),
+              ),
+              Effect.andThen(Effect.die(new Error("database temporarily unavailable"))),
+            ),
+        })),
+      ),
+    );
+    const saved = Effect.flatMap(WorkflowStore.make, (store) => store.triggerIds).pipe(
+      Effect.provide(database),
+    );
+    yield* fileSystem.writeFileString(at("monthly.ts"), monthly);
+    yield* Effect.gen(function* () {
+      const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      const workflows = yield* Workflows.Workflows;
+      yield* workflows.sweep;
+      const ids = yield* saved;
+      assert.lengthOf(ids, 1);
+      const failed = yield* definitions.save(
+        "monthly.ts",
+        'T3.workflow("monthly", { version: 1, payload: T3.WebhookRequest, triggers: [T3.webhook("in")] }, () => Effect.void);',
+      );
+      assert.include(failed.problems[0]?.message, "The workflow engine did not start");
+      assert.deepStrictEqual(beforeFailure, ids);
+    }).pipe(
+      Effect.provide(runtime),
+      Effect.scoped,
+      Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("with no engine up, a change still keeps a version a waiting run needs", () =>
   Effect.gen(function* () {
     const changed = yield* Queue.unbounded<FileSystem.WatchEvent>();

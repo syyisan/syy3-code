@@ -454,18 +454,6 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         return cursors;
       }),
     );
-  const defined = stateIds(latestDefinitions);
-  // A schedule taken out and put back is new again: its first run is one interval away. While a
-  // file is missing, a saved trigger may be its own, so only what ran before is known to be out.
-  if (before === undefined) {
-    yield* store.triggersKeep(new Set(defined));
-  } else {
-    const out = new Set(stateIds(latestVersions(before)));
-    for (const id of defined) out.delete(id);
-    if (out.size > 0) {
-      yield* store.triggersKeep(new Set(savedTriggers.filter((id) => !out.has(id))));
-    }
-  }
   const scheduleRunKey = (id: string, at: string) => `trigger:${id}:${at}`;
   const scheduleRunSeen = Effect.fnUntraced(function* (
     workflow: string,
@@ -1551,6 +1539,19 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       }));
     }),
   };
+
+  // Once initialization succeeds, a removed trigger can start over if it comes back. While a
+  // file is missing, a saved trigger may belong to it, so only known removals are cleared.
+  const defined = stateIds(latestDefinitions);
+  if (before === undefined) {
+    yield* store.triggersKeep(new Set(defined));
+  } else {
+    const out = new Set(stateIds(latestVersions(before)));
+    for (const id of defined) out.delete(id);
+    if (out.size > 0) {
+      yield* store.triggersKeep(new Set(savedTriggers.filter((id) => !out.has(id))));
+    }
+  }
 
   // Definition-dependent work needs loaded workflows. Pending stops only need the store.
   if (registered.length > 0) yield* repeatSweep(sweep, SWEEP_EVERY);
