@@ -203,7 +203,7 @@ const restartOnFeatureFlagChange = Effect.fn("desktop.restartOnFeatureFlagChange
         if (!(yield* backend.snapshot).desiredRunning) return;
         yield* logBootstrapInfo("restarting backend for changed T3CODE_FEATURE_FLAGS");
         yield* backend.stop();
-        yield* backend.start;
+        if (!(yield* Ref.get(state.quitting))) yield* backend.start;
       }),
     ),
   );

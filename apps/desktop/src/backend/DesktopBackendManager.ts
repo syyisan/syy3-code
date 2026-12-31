@@ -288,6 +288,7 @@ export interface BackendInstanceSpec {
   /** Receives the refused run's WSL fields: a WSL backend's home is the distro's, not the desktop's. */
   readonly onStateDirOwned?: (
     run: Pick<DesktopBackendStartConfig, "runningDistro" | "wslT3Home">,
+    stillCurrent: Effect.Effect<boolean>,
   ) => Effect.Effect<void>;
   /** Reports refusals immediately, as well as repeated crashes and readiness timeouts. */
   readonly onStartupFailure?: (failure: BackendStartupFailure) => Effect.Effect<void>;
@@ -1131,7 +1132,12 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
             );
             // Outside the lock: this waits for the user's answer, and quitting needs the lock to stop.
             if (refusedOwnedHome) {
-              yield* (spec.onStateDirOwned?.(config.value) ?? Effect.void).pipe(Effect.ignore);
+              const stillCurrent = SubscriptionRef.get(state).pipe(
+                Effect.map((latest) => latest.nextRunId === runId + 1 && !latest.desiredRunning),
+              );
+              yield* (spec.onStateDirOwned?.(config.value, stillCurrent) ?? Effect.void).pipe(
+                Effect.ignore,
+              );
             }
           });
 

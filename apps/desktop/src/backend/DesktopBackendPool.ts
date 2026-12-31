@@ -32,6 +32,7 @@ import * as DesktopHomeOwner from "./DesktopHomeOwner.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopLifecycle from "../app/DesktopLifecycle.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
+import * as DesktopShutdown from "../app/DesktopShutdown.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopHostMonitor from "../hostMonitor/DesktopHostMonitor.ts";
@@ -157,8 +158,10 @@ export const layer = Layer.effect(
     const electronApp = yield* ElectronApp.ElectronApp;
     const electronWindow = yield* ElectronWindow.ElectronWindow;
     const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+    const shutdown = yield* DesktopShutdown.DesktopShutdown;
     const appSettings = yield* DesktopAppSettings.DesktopAppSettings;
-    const { primaryBackendStartup, databaseMigrationProgress } = yield* DesktopState.DesktopState;
+    const { primaryBackendStartup, databaseMigrationProgress, quitting } =
+      yield* DesktopState.DesktopState;
     const recovery = yield* makeRecovery;
     // Parent instance scopes to the pool so shutdown runs stop finalizers before the OS kills backends.
     const layerScope = yield* Scope.Scope;
@@ -256,29 +259,44 @@ export const layer = Layer.effect(
       },
     );
 
-    const offerTurnOffLocalEnvironment = Effect.fn("desktop.backendPool.offerTurnOff")(
-      function* () {
-        const mainWindow = Option.getOrUndefined(yield* electronWindow.main);
-        if (mainWindow !== undefined) yield* electronWindow.reveal(mainWindow);
-        const { response } = yield* electronDialog.showMessageBox(
-          DesktopHomeOwner.serviceOwnedHomePrompt(),
-          mainWindow,
-        );
-        if (response !== DesktopHomeOwner.TURN_OFF_LOCAL_ENVIRONMENT_RESPONSE) {
-          yield* electronApp.quit;
-          return;
-        }
-        yield* appSettings.setLocalEnvironmentEnabled(false);
-        yield* lifecycle
-          .relaunch("localEnvironmentEnabled=false")
-          .pipe(Effect.provideContext(lifecycleContext));
-      },
-    );
+    const offerTurnOffLocalEnvironment = Effect.fn("desktop.backendPool.offerTurnOff")(function* (
+      inactive: Effect.Effect<boolean>,
+    ) {
+      const mainWindow = Option.getOrUndefined(yield* electronWindow.main);
+      if (mainWindow !== undefined) yield* electronWindow.reveal(mainWindow);
+      if (yield* inactive) return;
+      const { response } = yield* Effect.acquireUseRelease(
+        Effect.sync(() => new AbortController()),
+        ({ signal }) =>
+          electronDialog.showMessageBox(
+            { ...DesktopHomeOwner.serviceOwnedHomePrompt(), signal },
+            mainWindow,
+          ),
+        (controller) => Effect.sync(() => controller.abort()),
+      );
+      if (yield* inactive) return;
+      if (response !== DesktopHomeOwner.TURN_OFF_LOCAL_ENVIRONMENT_RESPONSE) {
+        yield* electronApp.quit;
+        return;
+      }
+      yield* appSettings.setLocalEnvironmentEnabled(false);
+      if (yield* inactive) return;
+      yield* lifecycle
+        .relaunch("localEnvironmentEnabled=false")
+        .pipe(Effect.provideContext(lifecycleContext));
+    });
 
     const handlePrimaryStateDirOwned = Effect.fn("desktop.backendPool.primaryStateDirOwned")(
       function* (
         run: Pick<DesktopBackendManager.DesktopBackendStartConfig, "runningDistro" | "wslT3Home">,
+        stillCurrent: Effect.Effect<boolean>,
       ) {
+        const inactive = Ref.get(quitting).pipe(
+          Effect.flatMap((closing) =>
+            closing ? Effect.succeed(true) : Effect.map(stillCurrent, (current) => !current),
+          ),
+        );
+        if (yield* inactive) return;
         let message: string;
         if (run.runningDistro !== undefined) {
           // A WSL primary owns the distro's home, so the desktop home's owner record says nothing about it.
@@ -293,7 +311,7 @@ export const layer = Layer.effect(
             owner.value.serviceManaged === true &&
             (yield* DesktopHomeOwner.isHomeOwnershipLocked())
           ) {
-            const answered = yield* offerTurnOffLocalEnvironment().pipe(
+            const answered = yield* offerTurnOffLocalEnvironment(inactive).pipe(
               Effect.as(true),
               Effect.catch((error) =>
                 logBackendPoolWarning("failed to turn off local environment for running service", {
@@ -305,13 +323,18 @@ export const layer = Layer.effect(
           }
           message = DesktopHomeOwner.homeOwnedMessage(owner, environment.baseDir);
         }
+        if (yield* inactive) return;
         yield* electronDialog.showErrorBox(
           m(msg("This {appName} home is unavailable"), { appName: APP_NAME }),
           message,
         );
         yield* electronApp.quit;
       },
-      Effect.provideContext(homeOwnerContext),
+      (effect) =>
+        effect.pipe(
+          Effect.raceFirst(shutdown.awaitRequest),
+          Effect.provideContext(homeOwnerContext),
+        ),
     );
 
     const primary = yield* DesktopBackendManager.makeBackendInstance({

@@ -168,7 +168,11 @@ function layerPool(
     readonly onQuit?: Effect.Effect<void>;
     readonly onRelaunch?: Effect.Effect<void>;
   } = {},
-): Layer.Layer<DesktopBackendPool.DesktopBackendPool | DesktopAppSettings.DesktopAppSettings> {
+): Layer.Layer<
+  | DesktopBackendPool.DesktopBackendPool
+  | DesktopAppSettings.DesktopAppSettings
+  | DesktopShutdown.DesktopShutdown
+> {
   const homeDirectory = options.homeDirectory ?? "/test-home";
   return DesktopBackendPool.layer.pipe(
     Layer.provideMerge(
@@ -560,6 +564,7 @@ describe("DesktopBackendPool", () => {
   it.effect.each([
     { choice: "Turn off and open", locked: true, recordedLate: true, outcome: "relaunch" },
     { choice: "Quit", locked: true, recordedLate: false, outcome: "quit" },
+    { choice: null, locked: true, recordedLate: false, outcome: "shutdown" },
     { choice: null, locked: false, recordedLate: false, outcome: "uninstall advice" },
     { choice: null, locked: true, recordedLate: false, outcome: "upstream owner" },
   ])(
@@ -587,6 +592,7 @@ describe("DesktopBackendPool", () => {
         }
 
         const ownerRead = yield* Deferred.make<void>();
+        const promptShown = yield* Deferred.make<void>();
         const ended = yield* Deferred.make<string>();
         const poolReady = yield* Deferred.make<DesktopBackendPool.DesktopBackendPool["Service"]>();
         yield* Effect.gen(function* () {
@@ -597,6 +603,12 @@ describe("DesktopBackendPool", () => {
             yield* Deferred.await(ownerRead);
             yield* recordOwner;
             yield* TestClock.adjust(Duration.seconds(1));
+          }
+          if (outcome === "shutdown") {
+            yield* Deferred.await(promptShown);
+            yield* (yield* DesktopShutdown.DesktopShutdown).request;
+            yield* TestClock.adjust(Duration.zero);
+            assert.isTrue(yield* Deferred.isDone(ended));
           }
           assert.equal(yield* Deferred.await(ended), outcome);
           const settings = yield* (yield* DesktopAppSettings.DesktopAppSettings).get;
@@ -616,6 +628,12 @@ describe("DesktopBackendPool", () => {
               spawner: exitsWithStateDirOwned,
               onMessageBox: ({ buttons = [] }) =>
                 Effect.gen(function* () {
+                  if (outcome === "shutdown") {
+                    return yield* Deferred.succeed(promptShown, undefined).pipe(
+                      Effect.andThen(Effect.never),
+                      Effect.onInterrupt(() => Deferred.succeed(ended, "shutdown")),
+                    );
+                  }
                   assert.isNotNull(choice);
                   // Quitting stops the backend while the prompt is still open.
                   const pool = yield* Deferred.await(poolReady);
