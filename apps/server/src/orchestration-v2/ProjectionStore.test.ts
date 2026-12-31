@@ -12716,6 +12716,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           messageId: "workflow:automatic",
           armedBy: "limit-arm:x",
         }),
+        automaticAfterRestart: yield* addLimited("automatic-after-restart", {
+          ...own,
+          messageId: "workflow:automatic-after-restart",
+          armedBy: "command:runtime-reconcile:startup:thread:x",
+        }),
         chosen: yield* addLimited("chosen", {
           ...own,
           messageId: "workflow:chosen",
