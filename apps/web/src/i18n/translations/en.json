@@ -14907,5 +14907,19 @@
   "14dcb154bb508a28": "Show original",
   "8e492627734969d4": "Show translation",
   "badac898854b98bc": "Translating…",
-  "d96d89d4e2d9d916": "Translate again"
+  "d96d89d4e2d9d916": "Translate again",
+  "11651145a1c4bb5e": "Comment",
+  "087d21df7870f800": "Reply",
+  "0c63a2831e1b7478": "Nothing was sent",
+  "5891ccef5d4d5851": "What you wrote or where it goes has changed. Check it, then send it again.",
+  "40ba967975aaf879": "Some passages could not be translated.",
+  "28e3c1ccedd2c90a": "The text is too long.",
+  "029951b94b198aef": "Language to send in",
+  "9f268437d7d15d2f": "Translate to {language}",
+  "aa54179bfb8158a7": "Translate before sending?",
+  "4d7aea44a56b6203": "You are reading a translation of this page. Nothing is sent until you choose, and your own text stays in your draft until it is sent.",
+  "3fd8b34aae9fd883": "Language to send in",
+  "b3de225d994e2f0c": "Sent as written",
+  "4515a0361e08b643": "Send as written",
+  "37abd69141b47560": "Send translation"
 }

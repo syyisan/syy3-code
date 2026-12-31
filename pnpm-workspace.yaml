@@ -71,7 +71,7 @@ catalog:
   undici: 8.12.4
   vite: npm:@voidzero-dev/vite-plus-core@8.4.0
   vite-plus: 1.9.0
-  ws: 8.22.0
+  ws: 8.23.4
   yaml: ^2.9.0
   # Markdown pipeline: the server counts find matches with the same parser the
   # web renders with, so both must resolve to one version.
@@ -110,6 +110,7 @@ overrides:
   "@legendapp/list": 3.9.0
   "@pierre/diffs": 1.7.0-beta.4
   dbus-next: 0.10.2
+  playwright-core: 1.64.1
   node-pty: 1.2.0-beta.15
   app-builder-lib: 26.16.1
   electron-updater: 6.8.9
@@ -192,16 +193,20 @@ overrides:
   "semver@^5": 5.7.3
   "semver@^6": 6.3.2
   "semver@^7": 7.8.6
+  # js-yaml: memory exhaustion (GHSA-2xrw-5p2q-h55j). electron-updater ships in the desktop app
+  # and reads the update feed with it.
+  "js-yaml@^4": 4.3.3
   # The rest only run while developing or packaging.
   # plist: DoS in the binary parser, fixed in 5.0.1 and completed in 5.1.2. app-builder-lib pins
   # 3.1.0. The patch restores the default export that @electron/osx-sign imports.
   plist: "catalog:"
-  # ws 7 (React Native tooling): memory exhaustion, GHSA-37g9-w4hg-h9qr.
-  "ws@^7": 7.5.15
+  # ws 7 (React Native tooling): memory exhaustion, GHSA-37g9-w4hg-h9qr, and DoS while
+  # parsing frames, GHSA-8862-65x6-997w and GHSA-25qv-j4h4-x525.
+  "ws@^7": 7.5.16
   # terser: GHSA-6jpm-p5cq-9q44.
   "terser@^5": 5.51.4
   # tar: GHSA-ph3c-p786-j4rp only. The other node-tar fixes need tar 8, a rewritten API that
-  # app-builder-lib and node-gyp 12 do not use yet.
+  # app-builder-lib and node-gyp 12 do not use yet. The server itself uses tar 8.
   "tar@^7": 7.5.24
   # katex: GHSA-238p-pmpm-9mq7. The same version apps/web already uses.
   "micromark-extension-llm-math>katex": 0.18.10
@@ -232,6 +237,8 @@ patchedDependencies:
   # numbers in a thread pop-out.
   "@pierre/diffs@1.7.0-beta.4": patches/@pierre__diffs@1.7.0-beta.4.patch
   dbus-next@0.10.2: patches/dbus-next@0.10.2.patch
+  # Bounds page snapshots inside the page, so a large one is not serialized and sent to be cut.
+  playwright-core@1.64.1: patches/playwright-core@1.64.1.patch
   node-pty@1.2.0-beta.15: patches/node-pty@1.2.0-beta.15.patch
   # Observe the owned host exit independently of descendants retaining its stdio.
   "@muse-code/sdk@1.4.6": patches/@muse-code__sdk@1.4.6.patch
