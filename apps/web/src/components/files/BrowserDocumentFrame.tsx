@@ -1,3 +1,8 @@
+import {
+  frameCitationSourceAnchor,
+  withCiteClick,
+  type AssistantCitationSourceAnchor,
+} from "~/lib/assistantTextSelection";
 import { useAtomValue } from "@effect/atom-react";
 import {
   ASSISTANT_CITATION_MAX_TEXT_LENGTH,
@@ -34,6 +39,7 @@ import {
 } from "@t3tools/shared/keybindings";
 import {
   lazy,
+  type MouseEvent,
   type ReactNode,
   Suspense,
   useContext,
@@ -364,7 +370,9 @@ export function HtmlRenderDocument(props: {
   /** The selected text was cited or taken to a side chat. */
   readonly onSelectionHandled?: () => void;
   readonly onAskInSideChat?: ((text: string) => boolean) | undefined;
-  readonly onCite?: ((text: string) => boolean) | undefined;
+  readonly onCite?:
+    | ((text: string, sourceAnchor?: AssistantCitationSourceAnchor) => boolean)
+    | undefined;
   readonly src: string;
   readonly title: string;
   readonly frameRef?: React.RefObject<HTMLIFrameElement | null>;
@@ -387,13 +395,20 @@ export function HtmlRenderDocument(props: {
   const theme = useHtmlRenderTheme();
   const [selection, setSelection] = useState<ReturnType<typeof readHtmlRenderSelection>>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const selectionAction = (action: ((text: string) => boolean) | undefined) =>
-    action &&
-    (() => {
-      if (!selection || !action(selection.text)) return;
-      setSelection(null);
-      props.onSelectionHandled?.();
-    });
+  const handleSelection = (handled: boolean | undefined) => {
+    if (!handled) return;
+    setSelection(null);
+    props.onSelectionHandled?.();
+  };
+  const cite = (event: MouseEvent<HTMLButtonElement>) => {
+    const frame = frameRef.current;
+    if (!selection || !frame) return;
+    const anchor = frameCitationSourceAnchor(frame, selection);
+    handleSelection(props.onCite?.(selection.text, anchor && withCiteClick(anchor, event)));
+  };
+  const askInSideChat = () => {
+    if (selection) handleSelection(props.onAskInSideChat?.(selection.text));
+  };
   const internalFrameRef = useRef<HTMLIFrameElement>(null);
   const frameRef = props.frameRef ?? internalFrameRef;
   const [src] = useState(
@@ -637,8 +652,8 @@ export function HtmlRenderDocument(props: {
               setSelection(null);
           }}
           tooLong={selection.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH}
-          onCite={selectionAction(props.onCite)}
-          onAskInSideChat={selectionAction(props.onAskInSideChat)}
+          onCite={props.onCite && cite}
+          onAskInSideChat={props.onAskInSideChat && askInSideChat}
           dismiss={() => setSelection(null)}
         />
       ) : null}
