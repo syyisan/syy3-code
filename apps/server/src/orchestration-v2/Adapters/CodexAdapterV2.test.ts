@@ -17151,7 +17151,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  it.effect.each(["activity", "spawn", "activity then spawn"] as const)(
+  it.effect.each(["activity", "activity with model", "spawn", "activity then spawn"] as const)(
     "creates a child from %s without the parent's effort",
     (source) =>
       Effect.gen(function* () {
@@ -17176,7 +17176,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           agentsStates: { [RESUME_CHILD_THREAD]: { status: "completed", message: "finished" } },
         };
         const items =
-          source === "activity" ? [activity] : source === "spawn" ? [spawn] : [activity, spawn];
+          source === "activity"
+            ? [activity]
+            : source === "activity with model"
+              ? [{ ...activity, model: "gpt-6-astra", reasoningEffort: "medium" }]
+              : source === "spawn"
+                ? [spawn]
+                : [activity, spawn];
         const harness = yield* makeCodexReplayHarness(
           makeCodexReplayTranscript({
             scenario: RESUME_SCENARIO,
@@ -17224,9 +17230,12 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const child = yield* Deferred.await(created);
         assert.equal(
           child.modelSelection.options?.find(({ id }) => id === "reasoningEffort")?.value,
-          source === "spawn" ? "high" : undefined,
+          source === "spawn" ? "high" : source === "activity with model" ? "medium" : undefined,
         );
-        if (source !== "activity") {
+        if (source === "activity with model") {
+          assert.equal(child.modelSelection.model, "gpt-6-astra");
+        }
+        if (source === "spawn" || source === "activity then spawn") {
           const task = yield* Deferred.await(completed);
           assert.equal(
             task.modelSelection?.options?.find(({ id }) => id === "reasoningEffort")?.value,
