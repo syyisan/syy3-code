@@ -401,6 +401,14 @@ function awaitedWorkOwners(
     .map((work) => work.runId ?? source.id);
 }
 
+/** The runs whose awaited work a continuation of `source` redoes, or none when `source` has its own. */
+export function otherLostWorkOwners(
+  source: Pick<OrchestrationV2Run, "id" | "restartCancelledBackgroundWork">,
+): ReadonlyArray<RunId> {
+  const owners = awaitedWorkOwners(source);
+  return owners.includes(source.id) ? [] : owners;
+}
+
 /**
  * The runs whose work the continuation of `source` carries on. Lost work is recorded on the
  * thread's latest run, so a completed source can be linked only to restart an earlier run's work.
