@@ -12,7 +12,10 @@ import { type MouseEvent, use, useState } from "react";
 import { type ChatMessage } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
 import { GitForkIcon, ReplyIcon } from "lucide-react";
-import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
+import {
+  captureAssistantMessageOpening,
+  type AssistantCitationSourceAnchor,
+} from "~/lib/assistantTextSelection";
 import { responseContextRecord } from "~/lib/composerContextRecords";
 import { Button } from "../ui/button";
 import { ProposedPlanCard } from "./ProposedPlanCard";
@@ -411,17 +414,20 @@ export function HtmlRenderTimelineRow({
   const messageId = MessageId.make(row.id);
   const selectionAction = (action: typeof ctx.onCiteAssistantText) =>
     threadRef && action
-      ? (text: string) =>
-          action({
-            version: 1,
-            ...threadRef,
-            messageId,
-            text,
-            start: 0,
-            end: text.length,
-            prefix: "",
-            suffix: "",
-          })
+      ? (text: string, sourceAnchor?: AssistantCitationSourceAnchor) =>
+          action(
+            {
+              version: 1,
+              ...threadRef,
+              messageId,
+              text,
+              start: 0,
+              end: text.length,
+              prefix: "",
+              suffix: "",
+            },
+            sourceAnchor,
+          )
       : undefined;
 
   if (ctx.renderHtmlRender) {

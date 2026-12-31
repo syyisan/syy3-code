@@ -366,6 +366,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1104 ファイルそのもののコピーと、起動待ちの秒数の表示](upstream-ledger/syy3-1104.md)
 - [#1116 Windows のデスクトップ更新で変わった部分だけをダウンロードする](upstream-ledger/1116.md)
 - [#1034 コマンド出力を行単位で表示する](upstream-ledger/syy3-1034.md)
+- [#1264 vite-plus 1.12.0](upstream-ledger/syy3-1264.md)
 - [#1150 Windows のファイル差し戻しでジャンクションの参照先を保護する](upstream-ledger/1150.md)
 - [#954 組 E: PR・CI・Issue のツールの eval 取り込み](upstream-ledger/syy3-954-e.md)
 - [#954 の組 C: スレッドのツールの説明・引数・返す内容](upstream-ledger/syy3-954-c.md)
@@ -394,7 +395,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1235 編集や設定が消える不具合](upstream-ledger/syy3-1235.md)
 - [#1236 Btrfs・Wayland・Chrome サンドボックスと、サービス使用中のデスクトップの起動](upstream-ledger/syy3-1236.md)
 - [#1172 端末パネルとコマンド出力の不具合と性能](upstream-ledger/syy3-1172-terminal.md)
-- [#1264 vite-plus 1.12.0](upstream-ledger/syy3-1264.md)
+- [#1175 組 3: 返信の引用とコメント欄](upstream-ledger/syy3-1175-citations.md)
 - [#1237 Windows の作業ツリーの大文字・小文字と、後から入れた CLI のサインイン](upstream-ledger/syy3-1237.md)
 - [#1172 内蔵ブラウザーと HTML プレビューの不具合と性能](upstream-ledger/syy3-1172-browser.md)
 
