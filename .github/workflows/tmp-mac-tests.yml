@@ -1,0 +1,63 @@
+# Temporary: removed before the pull request is final (#1117).
+name: tmp mac tests
+
+on:
+  push:
+    branches: ["fix/issue1117-mac-tests"]
+    paths: [".github/workflows/tmp-mac-tests.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: macos-26
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: server-1, dir: apps/server, args: "--shard 1/4 --fileParallelism --maxWorkers 2" }
+          - { name: server-2, dir: apps/server, args: "--shard 2/4 --fileParallelism --maxWorkers 2" }
+          - { name: server-3, dir: apps/server, args: "--shard 3/4 --fileParallelism --maxWorkers 2" }
+          - { name: server-4, dir: apps/server, args: "--shard 4/4 --fileParallelism --maxWorkers 2" }
+          - { name: packages, dir: ".", args: "" }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+          save-cache: "false"
+      - name: Install Chromium
+        run: |
+          node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+          node apps/web/node_modules/playwright/cli.js install --only-shell chromium
+      - name: Install Electron
+        if: matrix.name == 'packages'
+        run: vp run --filter @t3tools/desktop ensure:electron
+      - name: Test server
+        if: matrix.name != 'packages'
+        working-directory: ${{ matrix.dir }}
+        env:
+          ARGS: ${{ matrix.args }}
+        run: vp test run $ARGS --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/out/${{ matrix.name }}.json"
+      - name: Test packages
+        if: matrix.name == 'packages'
+        env:
+          VITEST_CHROMIUM_GC_DISK_THRESHOLD_GB: "100000"
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          set -o pipefail
+          vp run --parallel --concurrency-limit 2 --filter '!t3' --filter '!@t3tools/monorepo' test 2>&1 | tee "$RUNNER_TEMP/out/packages.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ runner.temp }}/out
+          retention-days: 2
