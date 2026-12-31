@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off -- fixtures use files
 import * as NodePath from "node:path";
+import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import { assert, describe, it } from "@effect/vitest";
 import {
   ClaudeSettings,
@@ -328,6 +329,77 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
   };
 });
 
+const runMcpAppTurn = Effect.fnUntraced(function* (
+  overrides?: FakeClaudeQueryOptions["mcp"],
+  toolName = "mcp__probe_server__show_weather",
+  toolUseResult: unknown = { content: '{"tempC":21}', structuredContent: { tempC: 21 } },
+) {
+  const mcpRequests: Array<unknown> = [];
+  const h = yield* makeClaudeHarness({
+    query: {
+      mcp: {
+        mcpServerStatus: Effect.sync(() => {
+          mcpRequests.push("mcpServerStatus");
+          return [PROBE_SERVER_STATUS];
+        }),
+        readMcpResource: ({ server, uri }) =>
+          Effect.sync(() => {
+            mcpRequests.push({ server, uri });
+            return {
+              contents: [
+                {
+                  uri,
+                  mimeType: "text/html;profile=mcp-app",
+                  text: `<html><body>${server} app</body></html>`,
+                },
+              ],
+            };
+          }),
+        callMcpTool: (call) =>
+          Effect.sync(() => {
+            mcpRequests.push(call);
+            return { content: [{ type: "text", text: "refreshed" }] };
+          }),
+        ...overrides,
+      },
+    },
+  });
+  yield* h.startTurn("Show the weather");
+  yield* h.claude.emitAndWait(F.init({ capabilities: MCP_APP_CAPABILITIES }));
+  yield* h.claude.emitAndWait(
+    F.assistantToolUse({ id: "weather-app-call", name: toolName, input: { city: "Oslo" } }),
+  );
+  yield* h.claude.emitAndWait(
+    F.toolResult({ toolUseId: "weather-app-call", content: '{"tempC":21}' }, { toolUseResult }),
+  );
+  yield* h.finishTurn("Shown");
+  const item = h.harness
+    .eventsOf("turn_item.updated")
+    .flatMap((e) => (e.turnItem.type === "dynamic_tool" ? [e.turnItem] : []))
+    .at(-1)!;
+  assert.equal(item.status, "completed");
+  return { h, item, mcpRequests };
+});
+
+const PROBE_SERVER_STATUS = {
+  name: "probe.server",
+  status: "connected",
+  tools: [
+    { name: "show_weather", _meta: { ui: { resourceUri: "ui://probe/weather.html" } } },
+    {
+      name: "refresh_weather",
+      annotations: { readOnly: true, destructive: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+  ],
+} satisfies ClaudeSdk.McpServerStatus;
+
+const MCP_APP_CAPABILITIES = [
+  "mcp_tool_ui_meta_v1",
+  "mcp_read_resource_v1",
+  "mcp_call_result_not_for_model_v1",
+];
+
 describe("ClaudeAdapterV2 with the fake query runner", () => {
   it.effect.each([
     {
@@ -561,5 +633,29 @@ describe("ClaudeAdapterV2 with the fake query runner", () => {
         assert.equal(statuses.get(recorded), "completed");
         assert.equal(statuses.get(queued), mode === "live" ? "cancelled" : "pending");
       }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("hands an MCP app Claude's images as MCP image blocks", () =>
+    Effect.gen(function* () {
+      const claudeResult = {
+        content: [
+          { type: "image", source: { type: "base64", media_type: "image/webp", data: "UklGRg==" } },
+          { type: "image", source: { type: "url", url: "https://example.test/shot.png" } },
+          { type: "image", data: "iVBORw==", mimeType: "image/png" },
+          { type: "text", text: '{"path":"/"}' },
+        ],
+        structuredContent: { path: "/" },
+      };
+      const { item } = yield* runMcpAppTurn({}, undefined, claudeResult);
+      assert.deepInclude(item.output, {
+        result: {
+          ...claudeResult,
+          content: [
+            { type: "image", data: "UklGRg==", mimeType: "image/webp" },
+            ...claudeResult.content.slice(1),
+          ],
+        },
+      });
+    }).pipe(Effect.provide(layerAdapterTest)),
   );
 });
