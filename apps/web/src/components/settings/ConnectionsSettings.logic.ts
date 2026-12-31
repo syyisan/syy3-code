@@ -13,6 +13,7 @@ import {
 } from "@t3tools/shared/remote";
 import { readHostedPairingRequest } from "../../hostedPairing";
 import { m, type MessageResolver } from "../../i18n/messages";
+import { ipcErrorMessage } from "../../lib/ipcError";
 import { formatDateTimeTimestamp } from "../../timestampFormat";
 import type { ServerClientSessionRecord, ServerPairingLinkRecord } from "~/environments/primary";
 import {
@@ -320,12 +321,7 @@ export function formatDesktopSshConnectionError(
   const fallback = resolve(msg("Failed to connect SSH host."));
   const rawMessage =
     error instanceof Error ? (thrownErrorMessage(error, m) ?? error.message) : fallback;
-  const withoutIpcPrefix = rawMessage.replace(
-    /^Error invoking remote method 'desktop:ensure-ssh-environment':\s*/u,
-    "",
-  );
-  const withoutTaggedErrorPrefix = withoutIpcPrefix.replace(/^Ssh[A-Za-z]+Error:\s*/u, "");
-  return withoutTaggedErrorPrefix.trim() || fallback;
+  return ipcErrorMessage(rawMessage).trim() || fallback;
 }
 
 export function sortDesktopPairingLinks(links: ReadonlyArray<ServerPairingLinkRecord>) {

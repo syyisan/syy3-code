@@ -6,6 +6,7 @@ import {
   applyWslEnableSelection,
   endpointDefaultPreferenceKey,
   formatAccessTimestamp,
+  formatDesktopSshConnectionError,
   isServerNetworkAccessible,
   parseManualDesktopSshTarget,
   pausedTailscaleHttpsTailnet,
@@ -20,6 +21,18 @@ import {
   togglePairingScopeSelection,
 } from "./ConnectionsSettings.logic";
 import { formatDesktopSshTarget } from "./EnvironmentRow";
+
+it("shows an SSH failure without Electron's text, whichever call failed", () => {
+  const shown = (method: string, tag: string) =>
+    formatDesktopSshConnectionError(
+      new Error(`Error invoking remote method '${method}': ${tag}: Host key changed.`),
+    );
+  expect(shown("desktop:ensure-ssh-environment", "SshCommandError")).toBe("Host key changed.");
+  expect(shown("desktop:fetch-ssh-environment-descriptor", "SshHttpBridgeError")).toBe(
+    "Host key changed.",
+  );
+  expect(shown("desktop:ensure-ssh-environment", "NetError")).toBe("Host key changed.");
+});
 
 describe("togglePairingScopeSelection", () => {
   it.each([
