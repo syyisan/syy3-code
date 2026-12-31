@@ -15,6 +15,7 @@ const {
   foregroundWindowMock,
   getAllWindowsMock,
   getFocusedWindowMock,
+  getSwitchValueMock,
   loadWindowsForegroundApiMock,
   shellHostedForegroundMock,
   startWindowsForegroundFocusThreadMock,
@@ -28,6 +29,7 @@ const {
   foregroundWindowMock: vi.fn<() => bigint>(),
   getAllWindowsMock: vi.fn(),
   getFocusedWindowMock: vi.fn(),
+  getSwitchValueMock: vi.fn(),
   loadWindowsForegroundApiMock: vi.fn<() => Promise<{ getForegroundWindow: () => bigint }>>(),
   shellHostedForegroundMock: vi.fn(),
   startWindowsForegroundFocusThreadMock: vi.fn(),
@@ -49,6 +51,7 @@ vi.mock("./WindowsForegroundFocusThread.ts", () => ({
 vi.mock("electron", () => ({
   app: {
     focus: appFocusMock,
+    commandLine: { getSwitchValue: getSwitchValueMock },
   },
   BrowserWindow: Object.assign(browserWindowMock, {
     getAllWindows: getAllWindowsMock,
@@ -133,6 +136,7 @@ describe("ElectronWindow", () => {
     foregroundWindowMock.mockReset().mockReturnValue(0n);
     getAllWindowsMock.mockReset();
     getFocusedWindowMock.mockReset();
+    getSwitchValueMock.mockReset().mockReturnValue("wayland");
     loadWindowsForegroundApiMock
       .mockReset()
       .mockImplementation(() => Promise.resolve({ getForegroundWindow: foregroundWindowMock }));
@@ -182,6 +186,94 @@ describe("ElectronWindow", () => {
       assert.lengthOf(window.getNativeWindowHandle.mock.calls, 1);
       assert.lengthOf(window.getTitle.mock.calls, 0);
     }).pipe(Effect.provide(layerTestFor("win32"))),
+  );
+
+  it.effect.each([
+    {
+      name: "maps a minimized window anew when Wayland refuses to activate it",
+      minimized: true,
+      expected: ["restore", "focus", "hide", "show", "focus"],
+    },
+    {
+      name: "maps a window anew when only the compositor knows it is minimized",
+      fullScreen: true,
+      expected: ["focus", "hide", "show", "fullscreen", "focus"],
+    },
+    {
+      name: "keeps the window when Wayland activates it",
+      minimized: true,
+      activated: true,
+      expected: ["restore", "focus"],
+    },
+    {
+      name: "shows a hidden window once on Wayland",
+      visible: false,
+      expected: ["show", "focus"],
+    },
+    {
+      name: "keeps an unfocused window on X11",
+      ozone: "x11",
+      minimized: true,
+      expected: ["restore", "focus"],
+    },
+  ] as ReadonlyArray<{
+    readonly name: string;
+    readonly ozone?: string;
+    readonly visible?: boolean;
+    readonly minimized?: boolean;
+    readonly fullScreen?: boolean;
+    readonly activated?: boolean;
+    readonly expected: ReadonlyArray<string>;
+  }>)("$name", ({ ozone, visible, minimized, fullScreen, activated, expected }) =>
+    Effect.gen(function* () {
+      getSwitchValueMock.mockReturnValue(ozone ?? "wayland");
+      const calls: Array<string> = [];
+      let focused = false;
+      let shown = visible ?? !minimized;
+      let iconic = minimized ?? false;
+      const listeners = new Set<() => void>();
+      const window = {
+        id: 41,
+        isDestroyed: () => false,
+        isMinimized: () => iconic,
+        isVisible: () => shown,
+        isFocused: () => focused,
+        isFullScreen: () => fullScreen ?? false,
+        restore: () => {
+          iconic = false;
+          shown = true;
+          calls.push("restore");
+        },
+        hide: () => {
+          shown = false;
+          calls.push("hide");
+        },
+        show: () => {
+          shown = true;
+          calls.push("show");
+        },
+        focus: () => calls.push("focus"),
+        setFullScreen: () => calls.push("fullscreen"),
+        once: (_event: string, listener: () => void) => listeners.add(listener),
+        removeListener: (_event: string, listener: () => void) => listeners.delete(listener),
+      };
+      const windows = yield* ElectronWindow.ElectronWindow;
+      const reveal = yield* windows
+        .reveal(window as unknown as Electron.BrowserWindow)
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("100 millis");
+      if (activated) {
+        focused = true;
+        for (const listener of listeners) {
+          listeners.delete(listener);
+          listener();
+        }
+      }
+      yield* TestClock.adjust("400 millis");
+      yield* Fiber.join(reveal);
+      assert.deepEqual(calls, expected);
+      assert.equal(listeners.size, 0);
+    }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("reports which windows were created with a title bar overlay", () =>

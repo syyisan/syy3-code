@@ -158,6 +158,14 @@ export const layerExecutor: Layer.Layer<
           runId,
           willRetry,
           ...(mayStillSend === undefined ? {} : { mayStillSend }),
+          onStopRefused: (turn) =>
+            threads.dispatch({
+              type: "thread.interrupt.unresponsive",
+              commandId: CommandId.make(`${effect.id}:${turn.id}:unresponsive`),
+              threadId: effect.threadId,
+              providerThreadId: turn.providerThreadId,
+              providerTurnId: turn.id,
+            }),
         })
         .pipe(
           Effect.catchCauseIf(

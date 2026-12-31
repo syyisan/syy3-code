@@ -2072,6 +2072,63 @@ it.effect.each([
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect.each([
+  { name: "is flagged while the turn still runs", status: "running" as const, flagged: true },
+  { name: "stays quiet once the turn ended", status: "interrupted" as const, flagged: false },
+])("a Stop refused by a turn that started after it $name", ({ status, flagged }) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make(`thread:refused-stop:${status}`);
+    yield* createWatchingThread(threadId, 6);
+    yield* send(threadId, "work", "start_immediately");
+    yield* orchestrator.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make(`stop:${threadId}`),
+      threadId,
+    });
+    const now = yield* DateTime.now;
+    const stopped = yield* orchestrator.getThreadProjection(threadId);
+    const run = stopped.runs[0]!;
+    assert.equal(run.status, "interrupted");
+    const providerThreadId = run.providerThreadId!;
+    const providerTurnId = ProviderTurnId.make(`provider-turn:${threadId}`);
+    yield* projections.apply({
+      id: EventId.make(`event:${threadId}`),
+      type: "provider-turn.updated",
+      threadId,
+      runId: run.id,
+      providerInstanceId: run.providerInstanceId,
+      occurredAt: now,
+      payload: {
+        id: providerTurnId,
+        providerThreadId,
+        nodeId: run.rootNodeId!,
+        runAttemptId: run.activeAttemptId,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status,
+        startedAt: now,
+        completedAt: status === "running" ? null : now,
+      },
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.interrupt.unresponsive",
+      commandId: CommandId.make(`unresponsive:${threadId}`),
+      threadId,
+      providerThreadId,
+      providerTurnId,
+    });
+    const after = yield* orchestrator.getThreadProjection(threadId);
+    const request = after.turnItems.find((item) => item.type === "run_interrupt_request");
+    assert.equal(
+      request?.type === "run_interrupt_request" && request.unresponsiveAt !== undefined,
+      flagged,
+    );
+    assert.equal(after.runs[0]?.status, "interrupted");
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("an unanswered Stop is flagged until Force stop ends the run with its own reason", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

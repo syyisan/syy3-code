@@ -424,7 +424,10 @@ any missing libraries and system fonts with apt; pages that load without text
 can mean the host has no fonts. It is safe to run again, and each run reloads
 the AppArmor profile: run it again if the browser reports a blocked sandbox on a
 host restored from an image or snapshot, where the profile can be on disk
-without being loaded. Without `sudo`, it only reports what it would change.
+without being loaded. Without `sudo`, it only reports what it would change. Once
+nothing is missing, it starts the browser to check that the sandbox works. If
+the check fails inside an Incus or LXC container, the container's host may be
+the one that blocks it.
 
 The browser runs in Chrome's sandbox by default. Chrome cannot start that sandbox
 as root. If your T3 server runs as root, run it as a nonroot user to keep

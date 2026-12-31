@@ -14,6 +14,7 @@ export interface DesktopWaylandOutputWorkerData {
 
 // An output that shows up within this time lets Chromium continue on Wayland.
 const OUTPUT_GRACE_MS = 3_000;
+const SOCKET_RETRY_MS = 100;
 
 const words = (...values: ReadonlyArray<number>) => Buffer.from(Uint32Array.from(values).buffer);
 // wl_display (object 1): get_registry into object 2, then sync into callback 3.
@@ -25,15 +26,16 @@ const { args, canRestart } = NodeWorkerThreads.workerData as DesktopWaylandOutpu
 
 function report(message: string): void {
   try {
-    NodeFS.writeSync(2, `syy3code cannot start on Wayland: no display is connected. ${message}\n`);
+    NodeFS.writeSync(2, `syy3code cannot start on Wayland: ${message}\n`);
   } catch {
     // A closed stderr must not prevent the restart.
   }
 }
 
 function leaveWayland(): void {
+  const problem = socketFailed ? "the display connection failed" : "no display is connected";
   if (canRestart) {
-    report("Restarting on X11.");
+    report(`${problem}. Restarting on X11.`);
     // The new instance needs this one's profile lock, so bash waits for the pipe to close.
     NodeChildProcess.spawn(
       "bash",
@@ -49,25 +51,43 @@ function leaveWayland(): void {
       { detached: true, stdio: ["pipe", "inherit", "inherit"] },
     );
   } else {
-    report("Connect one, or start with --ozone-platform=x11 if an X server is available.");
+    const hint = socketFailed ? "Start" : "Connect one, or start";
+    report(`${problem}. ${hint} with --ozone-platform=x11 if an X server is available.`);
   }
   // The blocked main thread never handles a softer signal.
   process.kill(process.pid, "SIGKILL");
 }
 
-const socket = NodeNet.connect(
-  NodePath.resolve(process.env.XDG_RUNTIME_DIR ?? "", process.env.WAYLAND_DISPLAY || "wayland-0"),
+const socketPath = NodePath.resolve(
+  process.env.XDG_RUNTIME_DIR ?? "",
+  process.env.WAYLAND_DISPLAY || "wayland-0",
 );
-let received = Buffer.alloc(0);
 let grace: NodeJS.Timeout | undefined;
-socket.on("error", () => clearTimeout(grace));
-socket.on("connect", () => socket.write(LIST_GLOBALS));
-socket.on("data", (chunk) => {
-  received = Buffer.concat([received, chunk]);
-  if (received.includes(OUTPUT_GLOBAL)) {
-    clearTimeout(grace);
-    socket.destroy();
-  } else if (received.includes(LIST_DONE)) {
+let socketFailed = false;
+function connect(): void {
+  const socket = NodeNet.connect(socketPath);
+  let received = Buffer.alloc(0);
+  let hasOutput = false;
+  // Node always emits close after an error.
+  socket.on("error", () => undefined);
+  socket.on("close", () => {
+    if (hasOutput) return;
+    socketFailed = true;
     grace ??= setTimeout(leaveWayland, OUTPUT_GRACE_MS);
-  }
-});
+    setTimeout(connect, SOCKET_RETRY_MS);
+  });
+  socket.on("connect", () => socket.write(LIST_GLOBALS));
+  socket.on("data", (chunk) => {
+    received = Buffer.concat([received, chunk]);
+    if (received.includes(OUTPUT_GLOBAL)) {
+      hasOutput = true;
+      clearTimeout(grace);
+      socket.destroy();
+    } else if (received.includes(LIST_DONE)) {
+      socketFailed = false;
+      grace ??= setTimeout(leaveWayland, OUTPUT_GRACE_MS);
+    }
+  });
+}
+
+connect();

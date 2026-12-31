@@ -13,11 +13,17 @@ const OUTPUT = Buffer.concat([
   Buffer.from("wl_output\0"),
 ]);
 
-async function startUnder(globals: ReadonlyArray<Buffer>) {
+/** Answers with `globals`, or drops the connection when there are none to give. */
+async function startUnder(globals: ReadonlyArray<Buffer> | null, dropFirst = false) {
   const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "wayland-output-"));
   const compositor = NodeNet.createServer((client) => {
     client.on("error", () => undefined);
-    client.once("data", () => client.write(Buffer.concat([...globals, LIST_DONE])));
+    client.once("data", () => {
+      if (globals === null || dropFirst) {
+        dropFirst = false;
+        client.destroy();
+      } else client.write(Buffer.concat([...globals, LIST_DONE]));
+    });
   });
   try {
     await new Promise<void>((resolve) =>
@@ -41,7 +47,7 @@ new Worker(process.argv[1], { workerData: { args: [], canRestart: false } });`,
     const signal = await new Promise((resolve) =>
       child.once("close", (_code, closed) => resolve(closed)),
     );
-    return { signal, reported: stderr.includes("cannot start on Wayland") };
+    return { signal, problem: /cannot start on Wayland: ([^.]+)\./.exec(stderr)?.[1] };
   } finally {
     compositor.close();
     await NodeFSP.rm(directory, { recursive: true });
@@ -49,10 +55,17 @@ new Worker(process.argv[1], { workerData: { args: [], canRestart: false } });`,
 }
 
 it.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
-  "stops a start that Wayland blocks only when no display is connected",
+  "stops a start that Wayland blocks only without a display or a working connection",
   async () => {
-    const [connected, disconnected] = await Promise.all([startUnder([OUTPUT]), startUnder([])]);
-    expect(connected).toEqual({ signal: null, reported: false });
-    expect(disconnected).toEqual({ signal: "SIGKILL", reported: true });
+    const [connected, disconnected, dropped, recovered] = await Promise.all([
+      startUnder([OUTPUT]),
+      startUnder([]),
+      startUnder(null),
+      startUnder([OUTPUT], true),
+    ]);
+    expect(connected).toEqual({ signal: null, problem: undefined });
+    expect(disconnected).toEqual({ signal: "SIGKILL", problem: "no display is connected" });
+    expect(dropped).toEqual({ signal: "SIGKILL", problem: "the display connection failed" });
+    expect(recovered).toEqual({ signal: null, problem: undefined });
   },
 );
