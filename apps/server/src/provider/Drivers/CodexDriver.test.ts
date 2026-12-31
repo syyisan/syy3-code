@@ -1444,6 +1444,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
         const codexHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-helper-update-" });
         const skillHelpers: Array<{ closed: boolean }> = [];
         const homeEvents = yield* Queue.unbounded<FileSystem.WatchEvent>();
+        const watching = yield* Deferred.make<void>();
         const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
             if (ChildProcess.isStandardCommand(command) && command.args.includes("--version")) {
@@ -1547,7 +1548,13 @@ it.layer(layerTest)("CodexDriver", (it) => {
             Effect.provideService(FileSystem.FileSystem, {
               ...fs,
               watch: (directory) =>
-                directory === codexHome ? Stream.fromQueue(homeEvents) : Stream.never,
+                directory === codexHome
+                  ? Stream.unwrap(
+                      Deferred.succeed(watching, undefined).pipe(
+                        Effect.as(Stream.fromQueue(homeEvents)),
+                      ),
+                    )
+                  : Stream.never,
             }),
           );
 
@@ -1562,6 +1569,8 @@ it.layer(layerTest)("CodexDriver", (it) => {
           expect(skillHelpers.map((helper) => helper.closed)).toEqual([true, true]);
 
           yield* instance.snapshotForCwd!(codexHome);
+          // An event sent before the driver watches would reach its debounce after the adjust.
+          yield* Deferred.await(watching);
           // A check still running from startup would be taken for the one a file change starts.
           yield* Stream.merge(
             instance.snapshot.streamChanges,
