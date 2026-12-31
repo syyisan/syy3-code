@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   pictureInPicture: false,
   showEmptyState: false,
   idleServerTab: false,
+  controlsServerTab: false,
   idleDesktopTab: false,
   idleDesktopOverlay: false,
   loading: false,
@@ -223,8 +224,17 @@ vi.mock(import("~/browser/browserViewportActions"), { spy: true });
 // The real surface opens a preview stream to the server; only its box matters here.
 vi.mock(import("~/browser/ServerBrowserSurface"), async (original) => ({
   ...(await original()),
-  ServerBrowserSurface: ((props: { className?: string }) => (
-    <div data-testid="server-browser-surface" className={props.className} />
+  ServerBrowserSurface: ((props: {
+    className?: string;
+    onControl?: (control: { controller: "you" }) => void;
+  }) => (
+    <div
+      ref={(element) => {
+        if (element && mocks.controlsServerTab) props.onControl?.({ controller: "you" });
+      }}
+      data-testid="server-browser-surface"
+      className={props.className}
+    />
   )) as never,
 }));
 
@@ -286,6 +296,7 @@ function setup() {
   mocks.pictureInPicture = false;
   mocks.showEmptyState = false;
   mocks.idleServerTab = false;
+  mocks.controlsServerTab = false;
   mocks.idleDesktopTab = false;
   mocks.idleDesktopOverlay = false;
   mocks.loading = false;
@@ -615,7 +626,7 @@ describe("PreviewView", () => {
     expect(mocks.addImage).not.toHaveBeenCalled();
   });
 
-  it("lets the pointer reach a local server card above an idle server-rendered tab", async () => {
+  it("disables local server cards until the server hands over the tab", async () => {
     setup();
     mocks.idleServerTab = true;
     mocks.servers = [
@@ -631,8 +642,30 @@ describe("PreviewView", () => {
       },
     ];
     await using _screen = await render(<ToastProvider timeout={0}>{view()}</ToastProvider>);
+
+    await expect.element(page.getByRole("button", { name: /localhost:8081/ })).toBeDisabled();
+  });
+
+  it("lets the pointer reach a local server card above an idle server-rendered tab", async () => {
+    setup();
+    mocks.idleServerTab = true;
+    mocks.controlsServerTab = true;
+    mocks.servers = [
+      {
+        host: "localhost",
+        port: 8081,
+        url: "http://localhost:8081/",
+        requestedUrl: "http://localhost:8081/",
+        processName: "python3",
+        pid: 4242,
+        terminal: null,
+        source: "scanner",
+      },
+    ];
+    await using _screen = await render(<ToastProvider timeout={0}>{view()}</ToastProvider>);
     const card = page.getByRole("button", { name: /localhost:8081/ });
     await expect.element(card).toBeVisible();
+    await expect.element(card).toBeEnabled();
 
     const rect = card.element().getBoundingClientRect();
     const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
