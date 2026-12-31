@@ -83,6 +83,9 @@ const themeIdFor = (label: string) => getCustomThemes().find((theme) => theme.la
 const storedHalves = () => JSON.parse(localStorage.getItem(THEME_HALVES_STORAGE_KEY) ?? "null");
 const storedTheme = () => localStorage.getItem("t3code:theme");
 
+// Checking and unpacking the extension takes over the default second on a busy runner.
+const themeWritten = { timeout: 10_000 };
+
 async function installAndUpdate(
   installed: readonly [string, string],
   updated: readonly [string, string],
@@ -91,7 +94,7 @@ async function installAndUpdate(
   await publishExtension(...installed);
   await userEvent.fill(page.getByRole("searchbox", { name: "Search Open VSX themes" }), "demo");
   await page.getByRole("button", { name: "Install Demo" }).click();
-  await vi.waitFor(() => expect(getCustomThemes()).not.toEqual([]));
+  await vi.waitFor(() => expect(getCustomThemes()).not.toEqual([]), themeWritten);
   select();
   refreshTheme();
 
@@ -99,7 +102,7 @@ async function installAndUpdate(
   await publishExtension(...updated);
   await page.getByRole("button", { name: "Update Demo" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Update theme" }).click();
-  await vi.waitFor(() => expect(getCustomThemes()).not.toEqual(before));
+  await vi.waitFor(() => expect(getCustomThemes()).not.toEqual(before), themeWritten);
 }
 
 function isolateSelection() {
