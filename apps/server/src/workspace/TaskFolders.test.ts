@@ -39,6 +39,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { notingCurrentDirectoryLookup } from "../process/currentDirectoryLookup.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { copyEmptyRepository, fixtureGit, writeGitIdentity } from "../vcs/testing/gitFixtures.ts";
 import * as TaskFolders from "./TaskFolders.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import { withWorkspaceLease } from "./workspaceLease.ts";
@@ -114,15 +115,13 @@ const fixture = Effect.gen(function* () {
     yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-task-folders-" }),
   );
   const run = (cwd: string, ...args: ReadonlyArray<string>) =>
-    git
-      .execute({ operation: "task-folders-test", cwd, args })
-      .pipe(Effect.map((result) => result.stdout.trim()));
+    fixtureGit(git, "task-folders-test")(cwd, args).pipe(
+      Effect.map((result) => result.stdout.trim()),
+    );
   const repository = Effect.fnUntraced(function* (relative: string) {
     const folder = path.join(tmp, relative);
     yield* fileSystem.makeDirectory(folder, { recursive: true });
-    yield* run(folder, "init", "-b", "main");
-    yield* run(folder, "config", "user.email", "task-folders@example.test");
-    yield* run(folder, "config", "user.name", "Task folders");
+    copyEmptyRepository(folder);
     yield* fileSystem.writeFileString(path.join(folder, "README.md"), `${relative}\n`);
     yield* run(folder, "add", ".");
     yield* run(folder, "commit", "-m", "initial");
@@ -1694,8 +1693,7 @@ it.live("adopts a layout command's worktree in a reftable repository", (ctx) =>
       const mono = path.join(tmp, "mono");
       yield* fileSystem.makeDirectory(mono, { recursive: true });
       yield* run(mono, "init", "-b", "main", "--ref-format=reftable");
-      yield* run(mono, "config", "user.email", "task-folders@example.test");
-      yield* run(mono, "config", "user.name", "Task folders");
+      writeGitIdentity(mono);
       yield* fileSystem.writeFileString(
         path.join(mono, "t3.json"),
         JSON.stringify({
