@@ -279,9 +279,8 @@ const normalizeCaptureRect = (value: unknown): PreviewAnnotationRect | null => {
   return { x, y, width, height };
 };
 
-// A webview guest's base is transparent. The white base override does not survive a
-// cross-site frame added after load (as chat widgets do) or a debugger reattach, and
-// setting it again only reaches the next document, so captures are flattened instead.
+// PREVIEW_WEBVIEW_PREFERENCES makes a guest's base opaque, but anything on its debugger can still
+// override that (as omitBackground screenshots do), so captures are flattened too.
 const flattenOntoWhite = (image: Electron.NativeImage) => {
   const bitmap = image.toBitmap();
   if (!flattenBitmapOntoWhite(bitmap)) return image;

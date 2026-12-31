@@ -1495,6 +1495,51 @@ describe("recording encoder cursor", () => {
 });
 
 describe("server browser recording encoder", () => {
+  it("records each page's background as the page shows it", async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      for (const [html, expected] of [
+        ["<p>text</p>", [255, 255, 255]],
+        ["<meta name=color-scheme content=dark><p>text</p>", [18, 18, 18]],
+        ["<body style='background:rgba(255,0,0,.5)'><p>text</p>", [255, 127, 127]],
+      ] as const) {
+        const page = await browser.newPage({ viewport: { width: 320, height: 240 } });
+        await page.setContent(`<!doctype html>${html}`);
+        const cdp = await page.context().newCDPSession(page);
+        const frame = new Promise<string>((resolve) =>
+          cdp.once("Page.screencastFrame", ({ data }) => resolve(data)),
+        );
+        await cdp.send("Page.startScreencast", { format: "jpeg", quality: 90 });
+        const encoder = await browser.newPage();
+        await encoder.evaluate(ServerBrowserPage.recordingEncoderScript(30));
+        const color = await encoder.evaluate<number[]>(`(async () => {
+          await __t3Recorder.frame(${JSON.stringify(await frame)}, 320);
+          const { mimeType, count } = await __t3Recorder.stop();
+          const chunks = [];
+          for (let index = 0; index < count; index += 1) {
+            chunks.push(Uint8Array.fromBase64(await __t3Recorder.chunk(index)));
+          }
+          const video = document.createElement("video");
+          video.muted = true;
+          video.src = URL.createObjectURL(new Blob(chunks, { type: mimeType }));
+          const presented = new Promise((resolve) => video.requestVideoFrameCallback(resolve));
+          await video.play();
+          await presented;
+          const context = document.createElement("canvas").getContext("2d");
+          context.drawImage(video, 0, 0);
+          return Array.from(context.getImageData(200, 120, 1, 1).data.subarray(0, 3));
+        })()`);
+        // Video stores color at a lower precision than the page.
+        const error = Math.max(...color.map((value, index) => Math.abs(value - expected[index]!)));
+        expect(error, `${html}: ${color}`).toBeLessThanOrEqual(16);
+        await encoder.close();
+        await page.close();
+      }
+    } finally {
+      await browser.close();
+    }
+  });
+
   it("keeps the chunks under the attachment limit when a recording outgrows it", async () => {
     const browser = await chromium.launch({ headless: true });
     try {
