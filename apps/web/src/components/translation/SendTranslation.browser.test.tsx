@@ -3,6 +3,8 @@ import {
   EnvironmentId,
   IssueTrackerKind,
   ProjectId,
+  type PullRequestDetailView,
+  SourceControlProviderKind,
   TextGenerationError,
 } from "@t3tools/contracts";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
@@ -60,6 +62,7 @@ import { useContentTranslationStore } from "~/state/contentTranslation";
 import { act, render } from "../../../test/render";
 import { IssueCommentComposer } from "../issue/IssueCommentComposer";
 import { ReviewThreadCard } from "../pullRequest/PullRequestReviewAnnotation";
+import { PullRequestComposer } from "../pullRequest/PullRequestComposer";
 import { PullRequestReviewForm } from "../pullRequest/PullRequestReviewForm";
 import {
   pullRequestReviewKey,
@@ -177,7 +180,9 @@ it("sends the edited translation once, and only after it was shown", async () =>
   });
   await expect.element(question(screen)).not.toBeInTheDocument();
   expect(sentBodies()).toEqual([`${ANSWER} Sorry!`]);
-  await expect.element(screen.getByRole("textbox", { name: "Add a comment" })).toHaveValue("");
+  const draft = screen.getByRole("textbox", { name: "Add a comment" });
+  await expect.element(draft).toHaveValue("");
+  await expect.element(draft).toHaveFocus();
 });
 
 it("keeps the draft and the edited translation when the post is refused", async () => {
@@ -218,6 +223,7 @@ it("keeps the draft when translating fails or is given up, and can send it as wr
   await expect.element(question(screen)).not.toBeInTheDocument();
   expect(state.send).not.toHaveBeenCalled();
   await expect.element(draft).toHaveValue(ANSWER_JA);
+  await expect.element(draft).toHaveFocus();
 
   state.translate.mockResolvedValueOnce(refused);
   await screen.getByRole("button", { name: "Comment", exact: true }).click();
@@ -388,9 +394,134 @@ it("offers a conversation's own language for a reply, and keeps the reply when i
   await screen.getByRole("button", { name: "Reply", exact: true }).click();
   const field = screen.getByRole("textbox", { name: "Reply to this conversation" });
   await field.fill(ANSWER_JA);
+  await screen.getByRole("button", { name: "Reply", exact: true }).last().click();
+  await screen.getByRole("button", { name: "Cancel" }).last().click();
+  await expect.element(question(screen)).not.toBeInTheDocument();
+  await expect.element(field).toHaveFocus();
   await userEvent.keyboard("{Control>}{Enter}{/Control}");
   await screen.getByRole("button", { name: "Translate to German" }).click();
   await screen.getByRole("button", { name: "Send translation" }).click();
   await vi.waitFor(() => expect(onReply).toHaveBeenCalledExactlyOnceWith(ANSWER));
   await expect.element(field).toHaveValue(ANSWER_JA);
 });
+
+const detail: PullRequestDetailView = {
+  provider: SourceControlProviderKind.make("github"),
+  projectId: ProjectId.make("project"),
+  projectTitle: "Project",
+  workspaceRoot: "/workspace",
+  repository: "owner/repo",
+  number: 1,
+  title: "Keep the connection",
+  body: QUESTION,
+  url: "https://github.com/owner/repo/pull/1",
+  author: { login: "author", name: null, avatarUrl: null },
+  viewer: "author",
+  state: "open",
+  isDraft: false,
+  mergeability: "mergeable",
+  additions: 1,
+  deletions: 0,
+  changedFiles: 1,
+  headBranch: "feature",
+  baseBranch: "main",
+  createdAt: "2026-09-01T00:00:00Z",
+  updatedAt: "2026-09-01T00:00:00Z",
+  mergedAt: null,
+  closedAt: null,
+  reviewers: [],
+  labels: [],
+  checks: [],
+  comments: [],
+  commentCount: 0,
+  commentsTruncated: false,
+  reviewThreads: [],
+  commits: [],
+  mergeCapabilities: { merge: false, squash: false, rebase: false },
+  capabilities: {
+    diff: true,
+    comment: true,
+    search: true,
+    actions: [],
+    mergeMethods: [],
+    review: { inlineComment: false, reply: false, resolve: false, verdicts: ["comment"] },
+    reviewers: { request: false, listCandidates: false },
+    edit: { changeRequest: true, comment: true },
+  },
+  viewerPermissions: {
+    actions: [],
+    comment: true,
+    resolve: false,
+    verdicts: ["comment"],
+    requestReviewers: false,
+  },
+};
+
+const composerPage = () => (
+  <ContentTranslationScope environmentId={environmentId} subject={detail.url} className="">
+    <input aria-label="Search" />
+    <TranslatedText text={QUESTION}>{({ text }) => <p>{text}</p>}</TranslatedText>
+    <PullRequestComposer
+      environmentId={environmentId}
+      reference={{ projectId: detail.projectId, repository: "owner/repo", number: 1 }}
+      detail={detail}
+      shownHeadSha="head"
+      actionPending={false}
+      onCommentAction={async () => ({ commentPosted: true })}
+      onCommented={() => {}}
+      onReviewSubmitted={() => {}}
+    />
+  </ContentTranslationScope>
+);
+
+it.each([
+  { mode: "Comment", field: "Comment on this pull request", submit: "Comment" },
+  { mode: "Review", field: "Review summary", submit: "Submit review" },
+])(
+  "returns to the open $mode composer when the question is dismissed or the post fails",
+  async ({ mode, field, submit }) => {
+    setup();
+    await using screen = await render(composerPage());
+    await readTranslated(screen);
+    await screen.getByRole("button", { name: "Comment on pull request" }).click();
+    await screen.getByRole("button", { name: mode, exact: true }).first().click();
+    const draft = screen.getByRole("textbox", { name: field });
+    await draft.fill(ANSWER_JA);
+    const ask = async () => {
+      await screen.getByRole("button", { name: submit, exact: true }).last().click();
+      await expect.element(screen.getByText("Translate before sending?")).toBeVisible();
+    };
+    const dismissals = [
+      () => screen.getByRole("button", { name: "Cancel" }).click(),
+      () => userEvent.keyboard("{Escape}"),
+      () => userEvent.click(document.body, { position: { x: 5, y: 5 }, force: true }),
+    ];
+    for (const dismiss of dismissals) {
+      await ask();
+      await dismiss();
+      await expect.element(screen.getByText("Translate before sending?")).not.toBeInTheDocument();
+      await expect.element(draft).toBeVisible();
+      await expect.element(draft).toHaveFocus();
+      await expect.element(draft).toHaveValue(ANSWER_JA);
+    }
+    expect(state.send).not.toHaveBeenCalled();
+
+    const posting = Promise.withResolvers<unknown>();
+    state.send.mockReturnValue(posting.promise);
+    await ask();
+    await screen.getByRole("button", { name: "Send as written" }).click();
+    await vi.waitFor(() => expect(state.send).toHaveBeenCalledOnce());
+    await expect.element(screen.getByText("Translate before sending?")).not.toBeInTheDocument();
+    await expect.element(draft).toBeVisible();
+    await act(async () =>
+      posting.resolve({ _tag: "Failure", cause: Cause.fail(new Error("refused")) }),
+    );
+    await expect.element(draft).toBeVisible();
+    await expect.element(draft).toHaveValue(ANSWER_JA);
+
+    state.send.mockResolvedValue(success(undefined));
+    await ask();
+    await screen.getByRole("button", { name: "Send as written" }).click();
+    await expect.element(draft).not.toBeInTheDocument();
+  },
+);

@@ -1,7 +1,7 @@
 import type { ContentTranslationResult } from "@t3tools/contracts";
 import { matchProseLanguage } from "@t3tools/shared/proseLanguage";
 import { msg, T, useGT, useLocale } from "gt-react";
-import { useId, useRef, useState } from "react";
+import { type RefObject, useId, useRef, useState } from "react";
 
 import { m } from "~/i18n/messages";
 import { translationFailureDetail, type TranslationScope } from "~/state/contentTranslation";
@@ -31,6 +31,8 @@ export interface OutgoingMessage {
   readonly answers?: string;
   /** Whether the draft and where it goes are still what `texts` was taken from. Reads live state. */
   readonly isCurrent: () => boolean;
+  /** Where the text was written, which gets the focus back. */
+  readonly field: RefObject<HTMLTextAreaElement | null>;
 }
 
 export interface SendRequest {
@@ -54,20 +56,34 @@ type Phase =
 
 export function SendTranslationDialog({
   request,
+  open,
+  onClosed,
   subject,
 }: {
+  /** The last request, kept while the dialog closes. */
   readonly request: SendRequest | null;
+  readonly open: boolean;
+  readonly onClosed: () => void;
   /** The page now shown. */
   readonly subject: string | null;
 }) {
   return (
     <Dialog
-      open={request !== null}
-      onOpenChange={(open) => {
-        if (!open) request?.answer(null);
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) request?.answer(null);
+      }}
+      onOpenChangeComplete={(next) => {
+        if (!next) onClosed();
       }}
     >
-      <DialogPopup>
+      <DialogPopup
+        finalFocus={() => {
+          const field = request?.message.field.current ?? null;
+          // A field being sent is disabled: its form takes the focus, or it is left where it is.
+          return (field?.disabled ? field.form : field) ?? false;
+        }}
+      >
         {request === null ? null : (
           <SendTranslationForm
             key={request.id}

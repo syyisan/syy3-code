@@ -80,6 +80,7 @@ export function IssueCommentComposer({
     const sentAudience = latestAudience.current;
     const confirmed = await confirmSend({
       texts: [{ label: gt("Comment", { $context: "noun, one comment" }), text }],
+      field: textareaRef,
       isCurrent: () =>
         usePullRequestReviewStore.getState().commentBodies[draftKey] === text &&
         latestAudience.current === sentAudience,

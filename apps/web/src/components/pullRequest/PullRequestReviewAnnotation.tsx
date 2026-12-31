@@ -353,6 +353,7 @@ export function ReviewThreadCard({
     const confirmed = await confirmSend({
       texts: [{ label: gt("Reply", { $context: "noun, one reply" }), text: trimmed }],
       answers: comments.map((comment) => comment.body).join("\n\n"),
+      field: replyRef,
       isCurrent: () => unsentReplies.get(replyKey)?.text === text,
     });
     if (confirmed === null || sendingRef.current) return;

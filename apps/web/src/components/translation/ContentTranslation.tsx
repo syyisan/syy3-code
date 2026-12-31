@@ -41,6 +41,11 @@ const ConfirmSendContext = createContext<ConfirmSend>(sendAsWritten);
  */
 export const useConfirmSend = () => useContext(ConfirmSendContext);
 
+const AskingHowToSendContext = createContext(false);
+
+/** The question is open or closing: a popup that holds the draft must not take it for a dismissal. */
+export const useAskingHowToSend = () => useContext(AskingHowToSendContext);
+
 /** The language of those being answered, or null when no translation is being read. */
 function answeringLanguage(scope: TranslationScope, answers: string | undefined): string | null {
   const originals = originalsReadTranslated(scope);
@@ -102,6 +107,8 @@ export function ContentTranslationScope({
         }
       : null;
   const [sendRequest, setSendRequest] = useState<SendRequest | null>(null);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [askingHowToSend, setAskingHowToSend] = useState(false);
   const asking = useRef(false);
   const requests = useRef(0);
   const editedTranslations = useRef(new Map<string, string>());
@@ -123,6 +130,8 @@ export function ContentTranslationScope({
       asking.current = true;
       requests.current += 1;
       const id = requests.current;
+      setDialogOpen(true);
+      setAskingHowToSend(true);
       const answered = await new Promise<ReadonlyArray<string> | null>((answer) =>
         setSendRequest({
           id,
@@ -136,15 +145,22 @@ export function ContentTranslationScope({
         }),
       );
       asking.current = false;
-      setSendRequest(null);
+      setDialogOpen(false);
       return answered;
     },
   );
   return (
     <TranslationContext value={scope}>
       <ConfirmSendContext value={confirmSend}>
-        <div className={className}>{children}</div>
-        <SendTranslationDialog request={sendRequest} subject={subject} />
+        <AskingHowToSendContext value={askingHowToSend}>
+          <div className={className}>{children}</div>
+        </AskingHowToSendContext>
+        <SendTranslationDialog
+          request={sendRequest}
+          open={dialogOpen}
+          onClosed={() => setAskingHowToSend(false)}
+          subject={subject}
+        />
       </ConfirmSendContext>
     </TranslationContext>
   );

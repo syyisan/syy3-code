@@ -160,6 +160,7 @@ export function PullRequestReviewForm({
           text: comment.body,
         })),
       ],
+      field: textareaRef,
       isCurrent: () => {
         const { summaries, drafts } = usePullRequestReviewStore.getState();
         return (

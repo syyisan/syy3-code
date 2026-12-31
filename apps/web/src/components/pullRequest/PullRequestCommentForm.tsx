@@ -8,6 +8,7 @@ import { useEffect, useState, type RefObject } from "react";
 
 import { m } from "~/i18n/messages";
 
+import { useStableCallback } from "~/hooks/useStableCallback";
 import { TextFieldSpeechControls, useTextFieldSpeech } from "~/speech/useTextFieldSpeech";
 import { pullRequestEnvironment } from "~/state/pullRequests";
 
@@ -91,6 +92,7 @@ export function PullRequestCommentForm({
     setBody(text);
     const confirmed = await confirmSend({
       texts: [{ label: gt("Comment", { $context: "noun, one comment" }), text: trimmed }],
+      field: textareaRef,
       isCurrent: () => usePullRequestReviewStore.getState().commentBodies[reviewKey] === text,
     });
     if (confirmed === null) return;
@@ -122,8 +124,10 @@ export function PullRequestCommentForm({
     onClose();
     onCommented();
   };
-  const submitAfterDictation = (action: "comment" | "close" | "reopen") =>
-    speech.submitAfterDictation((text) => void submit(action, text));
+  // Stable, so handing it to `inlineConfirm.props` does not count as reading a ref during render.
+  const submitAfterDictation = useStableCallback((action: "comment" | "close" | "reopen") =>
+    speech.submitAfterDictation((text) => void submit(action, text)),
+  );
   const submitDisabled =
     speech.preparing || (body.trim().length === 0 && !speech.blocksSubmission) || locked;
 
