@@ -391,6 +391,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1157 削除したスレッドの、端末に残った写しの削除](upstream-ledger/syy3-1157.md)
 - [#1193 ウィンドウを閉じても、トレイに残して動かし続ける](upstream-ledger/syy3-1193.md)
 - [#1143 使う GitHub アカウントをリポジトリごとに選ぶ](upstream-ledger/syy3-1143.md)
+- [#1235 編集や設定が消える不具合](upstream-ledger/syy3-1235.md)
 
 ## 台帳の書き方
 
