@@ -14,6 +14,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { ComposerSurface } from "../chat/ComposerSurface";
 import { readableFailure } from "../pullRequest/pullRequestDetail.logic";
 import { usePullRequestReviewStore } from "../pullRequest/pullRequestReviewStore";
+import { useConfirmSend } from "../translation/ContentTranslation";
 import { Button } from "../ui/button";
 import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/menu";
 import { Spinner } from "../ui/spinner";
@@ -60,6 +61,7 @@ export function IssueCommentComposer({
   const submitting = usePostingComments((posting) => posting[draftKey] === true);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const comment = useAtomCommand(issueEnvironment.comment, { reportFailure: false });
+  const confirmSend = useConfirmSend();
   const locked = blocked !== null || submitting;
   const speech = useTextFieldSpeech({
     environmentId,
@@ -73,17 +75,25 @@ export function IssueCommentComposer({
 
   const submit = async (text: string) => {
     if (text.trim().length === 0 || locked || usePostingComments.getState()[draftKey]) return;
-    const form = textareaRef.current?.form;
-    if (form?.contains(document.activeElement)) form.focus({ preventScroll: true });
     // Dictated text can arrive before the field reports it.
     setBody(text);
+    const sentAudience = latestAudience.current;
+    const confirmed = await confirmSend({
+      texts: [{ label: gt("Comment", { $context: "noun, one comment" }), text }],
+      isCurrent: () =>
+        usePullRequestReviewStore.getState().commentBodies[draftKey] === text &&
+        latestAudience.current === sentAudience,
+    });
+    if (confirmed === null || usePostingComments.getState()[draftKey]) return;
+    const form = textareaRef.current?.form;
+    if (form?.contains(document.activeElement)) form.focus({ preventScroll: true });
     usePostingComments.setState({ [draftKey]: true });
     const result = await comment({
       environmentId,
       input: {
         ...reference,
-        body: text,
-        ...(audiences ? { audience: latestAudience.current } : {}),
+        body: confirmed[0]!,
+        ...(audiences ? { audience: sentAudience } : {}),
       },
     });
     flushSync(() => {

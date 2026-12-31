@@ -37,7 +37,7 @@ import {
   visibleBody,
 } from "./pullRequestDetail.logic";
 import { PullRequestActorAvatar, PullRequestActorLabel } from "./pullRequestPresentation";
-import { TranslatedText } from "../translation/ContentTranslation";
+import { TranslatedText, useConfirmSend } from "../translation/ContentTranslation";
 import { PullRequestMarkdown } from "./PullRequestMarkdown";
 import { PullRequestMarkdownEditor } from "./PullRequestMarkdownEditor";
 import { PullRequestReactionBar } from "./PullRequestReactions";
@@ -299,6 +299,7 @@ export function ReviewThreadCard({
   const setEdit = (next: UnsentEdit | null) => keepUnsentReply(replyKey, { edit: next });
   const [savingEdit, setSavingEdit] = useState(false);
   const sendingRef = useRef(false);
+  const confirmSend = useConfirmSend();
   const replyRef = useRef<HTMLTextAreaElement>(null);
   // A kept draft reopens its field on remount, while the reader may be typing somewhere else.
   const [justOpened, setJustOpened] = useState<"edit" | "reply" | null>(null);
@@ -347,8 +348,16 @@ export function ReviewThreadCard({
   const send = async (text: string) => {
     const trimmed = trimCommentBody(text);
     if (trimmed.length === 0 || pending || sendingRef.current) return;
+    // Dictated text can arrive before the field reports it.
+    setReply(text);
+    const confirmed = await confirmSend({
+      texts: [{ label: gt("Reply", { $context: "noun, one reply" }), text: trimmed }],
+      answers: comments.map((comment) => comment.body).join("\n\n"),
+      isCurrent: () => unsentReplies.get(replyKey)?.text === text,
+    });
+    if (confirmed === null || sendingRef.current) return;
     sendingRef.current = true;
-    const result = await settlePromise(() => onReply(trimmed));
+    const result = await settlePromise(() => onReply(confirmed[0]!));
     sendingRef.current = false;
     if (result._tag === "Failure") throw squashAtomCommandFailure(result);
     if (!result.value) return;

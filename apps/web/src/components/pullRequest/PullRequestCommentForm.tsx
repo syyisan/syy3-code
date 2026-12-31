@@ -11,6 +11,7 @@ import { m } from "~/i18n/messages";
 import { TextFieldSpeechControls, useTextFieldSpeech } from "~/speech/useTextFieldSpeech";
 import { pullRequestEnvironment } from "~/state/pullRequests";
 
+import { useConfirmSend } from "../translation/ContentTranslation";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { PullRequestGlyph } from "./pullRequestIcons";
@@ -75,6 +76,7 @@ export function PullRequestCommentForm({
   const postComment = useAtomCommand(pullRequestEnvironment.comment, {
     reportFailure: false,
   });
+  const confirmSend = useConfirmSend();
   const inlineConfirm = useInlineActionConfirm(reviewKey);
   const followUpAction = canPerformPullRequestAction(detail, "close")
     ? ("close" as const)
@@ -85,9 +87,17 @@ export function PullRequestCommentForm({
   const submit = async (action: "comment" | "close" | "reopen", text: string) => {
     const trimmed = trimCommentBody(text);
     if (trimmed.length === 0 || submitting !== null || actionPending) return;
+    // Dictated text can arrive before the field reports it.
+    setBody(text);
+    const confirmed = await confirmSend({
+      texts: [{ label: gt("Comment", { $context: "noun, one comment" }), text: trimmed }],
+      isCurrent: () => usePullRequestReviewStore.getState().commentBodies[reviewKey] === text,
+    });
+    if (confirmed === null) return;
+    const outgoing = confirmed[0]!;
     setSubmitting(action);
     if (action !== "comment") {
-      const result = await onCommentAction(trimmed, action);
+      const result = await onCommentAction(outgoing, action);
       if (result.commentPosted) {
         clearCommentBody(reviewKey, text);
         onClose();
@@ -99,7 +109,7 @@ export function PullRequestCommentForm({
       environmentId,
       input: {
         ...reference,
-        body: trimmed,
+        body: outgoing,
       },
     });
     if (result._tag === "Failure") {

@@ -14901,5 +14901,19 @@
   "14dcb154bb508a28": "Visa original",
   "8e492627734969d4": "Visa översättning",
   "badac898854b98bc": "Översätter…",
-  "d96d89d4e2d9d916": "Översätt igen"
+  "d96d89d4e2d9d916": "Översätt igen",
+  "11651145a1c4bb5e": "Kommentar",
+  "087d21df7870f800": "Svar",
+  "0c63a2831e1b7478": "Inget skickades",
+  "5891ccef5d4d5851": "Det du skrev eller vart det ska har ändrats. Kontrollera det och skicka igen.",
+  "40ba967975aaf879": "Vissa stycken kunde inte översättas.",
+  "28e3c1ccedd2c90a": "Texten är för lång.",
+  "029951b94b198aef": "Språk att skicka på",
+  "9f268437d7d15d2f": "Översätt: {language}",
+  "aa54179bfb8158a7": "Översätta innan du skickar?",
+  "4d7aea44a56b6203": "Du läser en översättning av den här sidan. Inget skickas förrän du väljer, och din egen text finns kvar i utkastet tills den har skickats.",
+  "3fd8b34aae9fd883": "Språk att skicka på",
+  "b3de225d994e2f0c": "Skickas som det är",
+  "4515a0361e08b643": "Skicka som det är",
+  "37abd69141b47560": "Skicka översättningen"
 }
