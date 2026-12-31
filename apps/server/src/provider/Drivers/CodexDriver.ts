@@ -77,6 +77,7 @@ import {
 import {
   codexContinuationIdentity,
   codexHomeLaunchArgs,
+  codexSharedConfigChanges,
   materializeCodexShadowHome,
   resolveCodexHomeLayout,
 } from "./CodexHomeLayout.ts";
@@ -517,19 +518,30 @@ export const CodexDriver: ProviderDriver<
         );
 
     // `codex login` and `codex logout` rewrite auth.json outside T3.
+    let authFileChanged = false;
+    const noteAuthFileChange = Effect.sync(() => {
+      authFileChanged = true;
+    });
     // A missing home cannot be watched, so wait for it, watch it, and recheck once that watch
     // is ready: a login written before then produces no event.
-    const authChanges = (
+    const homeFileChanges = (
       recheckWhenReady: boolean,
-    ): Stream.Stream<unknown, PlatformError.PlatformError> =>
+    ): Stream.Stream<void, PlatformError.PlatformError> =>
       Stream.unwrap(
         Effect.gen(function* () {
           const ready = yield* Deferred.make<void>();
           const changes = fileSystem
             .watch(accountKey, { onReady: () => Deferred.doneUnsafe(ready, Exit.void) })
-            .pipe(Stream.filter((event) => pathService.basename(event.path) === "auth.json"));
+            .pipe(
+              Stream.map((event) => pathService.basename(event.path)),
+              Stream.filter((name) => name === "auth.json" || name === "config.toml"),
+              Stream.mapEffect((name) => (name === "auth.json" ? noteAuthFileChange : Effect.void)),
+            );
           return recheckWhenReady
-            ? Stream.merge(changes, Stream.fromEffect(Deferred.await(ready)))
+            ? Stream.merge(
+                changes,
+                Stream.fromEffect(Deferred.await(ready).pipe(Effect.andThen(noteAuthFileChange))),
+              )
             : changes;
         }),
       ).pipe(
@@ -538,7 +550,7 @@ export const CodexDriver: ProviderDriver<
             fileSystem
               .exists(accountKey)
               .pipe(Effect.repeat({ until: Boolean, schedule: Schedule.spaced("1 second") })),
-          ).pipe(Stream.drain, Stream.concat(Stream.suspend(() => authChanges(true)))),
+          ).pipe(Stream.drain, Stream.concat(Stream.suspend(() => homeFileChanges(true)))),
         ),
       );
     // A watch follows the folder it opened, so when the home is replaced, watch the new one.
@@ -548,20 +560,39 @@ export const CodexDriver: ProviderDriver<
       Stream.suspend(() => {
         const replaced = homeWatched;
         homeWatched = true;
-        return authChanges(replaced).pipe(Stream.as(undefined), Stream.ignoreCause({ log: true }));
+        return homeFileChanges(replaced).pipe(Stream.ignoreCause({ log: true }));
       }),
     );
     if (effectiveConfig.enabled) {
+      // A shared config created after overlay setup has no link yet. Only add the
+      // missing file before debouncing both events. Leave local files and live locks alone.
+      const linkSharedConfig = Effect.gen(function* () {
+        const shared = pathService.join(homeLayout.sharedHomePath, "config.toml");
+        const local = pathService.join(accountKey, "config.toml");
+        if ((yield* fileSystem.exists(local)) || !(yield* fileSystem.exists(shared))) return;
+        yield* fileSystem
+          .symlink(shared, local)
+          .pipe(Effect.catchReason("PlatformError", "AlreadyExists", () => Effect.void));
+      }).pipe(Effect.ignoreCause({ log: true }));
+      const changes =
+        homeLayout.mode === "authOverlay"
+          ? Stream.merge(
+              homeChanges,
+              codexSharedConfigChanges(homeLayout).pipe(Stream.tap(() => linkSharedConfig)),
+            )
+          : homeChanges;
       const readLogin = readCodexLoginIdentity(accountKey).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, pathService),
       );
       yield* Effect.gen(function* () {
         const login = yield* Ref.make(yield* readLogin);
-        yield* homeChanges.pipe(
+        yield* changes.pipe(
           Stream.debounce(Duration.millis(250)),
           Stream.runForEach(() =>
             Effect.gen(function* () {
+              const authChanged = authFileChanged;
+              authFileChanged = false;
               const current = yield* readLogin;
               const otherLogin = (yield* Ref.getAndSet(login, current)) !== current;
               if (otherLogin) {
@@ -572,7 +603,8 @@ export const CodexDriver: ProviderDriver<
               }
               const signedIn =
                 otherLogin || (yield* snapshot.getSnapshot).auth.status === "unauthenticated";
-              yield* codexHelper.invalidateAll;
+              // A config edit leaves the warm helper usable; only auth.json replaces it.
+              if (authChanged) yield* codexHelper.invalidateAll;
               // Codex also rewrites the file each time it renews a token, which is not a sign-in.
               yield* snapshot.refresh.pipe(Effect.provideService(AutomaticCheck, !signedIn));
             }).pipe(Effect.ignoreCause({ log: true })),

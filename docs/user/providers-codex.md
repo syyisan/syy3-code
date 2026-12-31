@@ -202,6 +202,12 @@ over to new threads. Custom models do not offer it. If Codex rejects a turn
 because your login lacks the program, switch Cyber Access back to Standard or
 sign in to Codex with an account that has it.
 
+## Choose the default reasoning level
+
+New threads and delegated tasks start at `model_reasoning_effort` from
+`config.toml` when the model offers that level. Otherwise they use the model's
+own default. A level you choose or save as a default in syy3code wins.
+
 ## Codex can't run commands on Windows
 
 If commands fail with `helper_unknown_error: setup refresh had errors`, Codex could
