@@ -228,6 +228,28 @@ it("keeps the draft when translating fails or is given up, and can send it as wr
   await vi.waitFor(() => expect(sentBodies()).toEqual([ANSWER_JA]));
 });
 
+it("does not offer to send a translation that left part of the text in the writer's language", async () => {
+  setup();
+  await using screen = await render(issuePage());
+  await readTranslated(screen);
+  state.translate.mockResolvedValueOnce(
+    success({ _tag: "Translated", text: `${ANSWER}\n\n${LINE_JA}`, complete: false }),
+  );
+  await comment(screen, `${ANSWER_JA}\n\n${LINE_JA}`);
+  await screen.getByRole("button", { name: "Translate to English" }).click();
+  await expect
+    .element(screen.getByText("Could not translate: Some passages could not be translated."))
+    .toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "Send translation" }))
+    .not.toBeInTheDocument();
+  await screen.getByRole("button", { name: "Cancel" }).click();
+  expect(state.send).not.toHaveBeenCalled();
+  await expect
+    .element(screen.getByRole("textbox", { name: "Add a comment" }))
+    .toHaveValue(`${ANSWER_JA}\n\n${LINE_JA}`);
+});
+
 it("sends nothing when the draft or the page changed while the question was open", async () => {
   setup();
   await using screen = await render(issuePage());
