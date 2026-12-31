@@ -2536,6 +2536,8 @@ const make = Effect.gen(function* () {
     taskId: NodeId,
     source: TaskRead,
   ) {
+    // Only the transport can tell us that a status reply was written.
+    if (source === "task_status" && scope.afterResponseSent === undefined) return;
     const parentProjection = yield* loadCallerRecords(scope.thread.threadId, ["runs"]);
     const observingRun = ThreadManagementService.latestActiveRun({
       runs: parentProjection.runs.filter(
@@ -2554,9 +2556,7 @@ const make = Effect.gen(function* () {
       taskId,
       observedByRunId: observingRun?.id ?? null,
     });
-    if (source === "task_status") {
-      // Only the transport can tell us that the reply was written.
-      if (scope.afterResponseSent === undefined) return;
+    if (source === "task_status" && scope.afterResponseSent !== undefined) {
       return yield* scope.afterResponseSent(
         acknowledge.pipe(
           Effect.asVoid,
