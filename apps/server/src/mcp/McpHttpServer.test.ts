@@ -637,7 +637,7 @@ it.effect("names the screenshot destination when saving it fails", () =>
       const snapshot = yield* callSnapshot({ tabId: alternateTabId, save: true });
       const text = snapshot.content[0]?.type === "text" ? snapshot.content[0].text : "";
 
-      expect(inputs).toEqual([{ fullScreenshot: true }]);
+      expect(inputs).toEqual([{ fullScreenshot: true, pageDetailsRequired: false }]);
       expect(snapshot.isError).toBe(true);
       expect(text).toMatch(/^Preview snapshot failed: Could not save preview screenshot to /);
       expect(text).toContain(config.browserArtifactsDir);
