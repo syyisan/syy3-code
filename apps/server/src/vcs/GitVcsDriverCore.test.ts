@@ -2316,6 +2316,23 @@ it.effect("invalidates cached metadata after interrupted worktree creation", () 
   ).pipe(Effect.provide(layerTest)),
 );
 
+// Git before 2.31 does not know GIT_CONFIG_COUNT: this one is started without it.
+const environmentWithOlderGit = Effect.gen(function* () {
+  const env = yield* HostProcess.Environment;
+  const realGit = (env.PATH ?? "")
+    .split(NodePath.delimiter)
+    .map((directory) => NodePath.join(directory, "git"))
+    .find((candidate) => NodeFS.existsSync(candidate));
+  assert.isDefined(realGit);
+  const bin = yield* makeTmpDir("git-without-config-env-");
+  NodeFS.writeFileSync(
+    NodePath.join(bin, "git"),
+    `#!/bin/sh\nunset GIT_CONFIG_COUNT\nexec '${realGit}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  return { ...env, PATH: `${bin}${NodePath.delimiter}${env.PATH}` };
+});
+
 describe("pullCurrentBranch", () => {
   // A fast-forward that prints over 1 MB takes thousands of files, so the real pull's output is
   // padded past the cap instead.
@@ -2381,7 +2398,10 @@ describe("pullCurrentBranch", () => {
         const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
             const handle = yield* delegate.spawn(command);
-            if (!ChildProcess.isStandardCommand(command) || !command.args.includes("fetch"))
+            if (
+              !ChildProcess.isStandardCommand(command) ||
+              !command.args.includes("--no-write-fetch-head")
+            )
               return handle;
             const commandCwd = String(command.options.cwd);
             if (commandCwd === targetPath) targetFetches++;
@@ -2647,12 +2667,13 @@ describe("pullCurrentBranch", () => {
           Effect.gen(function* () {
             if (!ChildProcess.isStandardCommand(command)) return yield* delegate.spawn(command);
             const target = NodeFS.realpathSync.native(String(command.options.cwd)) === targetPath;
-            if (target && command.args.includes("pull")) {
+            const statusFetch = command.args.includes("--no-write-fetch-head");
+            if (target && command.args.includes("fetch") && !statusFetch) {
               events.push("pull-spawn");
               yield* Deferred.succeed(pullStarted, undefined);
             }
             const handle = yield* delegate.spawn(command);
-            if (target && command.args.includes("fetch")) {
+            if (target && statusFetch) {
               yield* Deferred.succeed(fetchStarted, undefined);
               yield* Deferred.await(releaseFetch);
               yield* handle.exitCode;
@@ -2956,6 +2977,45 @@ describe("pullCurrentBranch", () => {
 
       assert.include(error.message, failure.detail);
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    { branch: "stays", autostash: true },
+    { branch: "stays", autostash: false },
+    { branch: "is switched during the fetch", autostash: true },
+  ] as const)(
+    "keeps an ignored file that the pulled commits would replace when the branch $branch (autostash: $autostash)",
+    ({ branch, autostash }) =>
+      Effect.gen(function* () {
+        const { cwd } = yield* cloneBehindRemote;
+        const fs = yield* FileSystem.FileSystem;
+        yield* writeTextFile(cwd, ".git/info/exclude", "remote.txt\n");
+        yield* writeTextFile(cwd, "remote.txt", "mine\n");
+        if (branch !== "stays") {
+          const command = `git -C '${cwd}' switch -qc other && git-upload-pack`;
+          yield* git(cwd, ["config", "remote.origin.uploadpack", command]);
+        }
+        const head = yield* git(cwd, ["rev-parse", "HEAD"]);
+        const driver = yield* makeGitVcsDriverCore();
+
+        const environment =
+          (yield* HostProcess.Platform) === "win32"
+            ? yield* HostProcess.Environment
+            : yield* environmentWithOlderGit;
+
+        const error = yield* driver
+          .pullCurrentBranch(cwd, { autostash })
+          .pipe(Effect.flip, Effect.provideService(HostProcess.Environment, environment));
+
+        assert.include(
+          error.detail,
+          branch === "stays"
+            ? "Untracked files are in the way of files this pull adds."
+            : "The branch was switched during the pull",
+        );
+        assert.equal(yield* fs.readFileString(NodePath.join(cwd, "remote.txt")), "mine\n");
+        assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), head);
+      }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("pulls projects in subfolders of one checkout at the same time", () =>
@@ -3262,14 +3322,14 @@ describe("pullCurrentBranch", () => {
         const { cwd, updater } = yield* cloneBehindRemote;
         yield* git(updater, ["push", "origin", "HEAD:refs/heads/other"]);
         yield* writeTextFile(cwd, ".git/refs/remotes/origin/other.lock", "");
-        let pulls = 0;
+        let fetches = 0;
         const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
             const handle = yield* delegate.spawn(command);
-            if (!ChildProcess.isStandardCommand(command) || !command.args.includes("pull")) {
+            if (!ChildProcess.isStandardCommand(command) || !command.args.includes("fetch")) {
               return handle;
             }
-            pulls += 1;
+            fetches += 1;
             return ChildProcessSpawner.makeHandle({
               ...handle,
               exitCode: handle.exitCode.pipe(
@@ -3295,7 +3355,7 @@ describe("pullCurrentBranch", () => {
         const error = yield* Effect.flip(driver.pullCurrentBranch(cwd));
 
         assert.include(error.detail, "could not update a local reference");
-        assert.equal(pulls, 1);
+        assert.equal(fetches, 1);
       }).pipe(Effect.scoped, Effect.provide(layerServerConfig.pipe(Layer.provideMerge(layerTest)))),
   );
 
@@ -18514,23 +18574,10 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const hook = NodePath.join(repo.cwd, ".git", "hooks", "pre-push");
         NodeFS.mkdirSync(NodePath.dirname(hook), { recursive: true });
         NodeFS.writeFileSync(hook, `#!/bin/sh\necho pre-push >> '${repo.ran}'\n`, { mode: 0o755 });
-        // Git before 2.31 does not know GIT_CONFIG_COUNT: this one is started without it.
-        const env = yield* HostProcess.Environment;
-        const realGit = (env.PATH ?? "")
-          .split(NodePath.delimiter)
-          .map((directory) => NodePath.join(directory, "git"))
-          .find((candidate) => NodeFS.existsSync(candidate));
-        assert.isDefined(realGit);
-        const bin = yield* makeTmpDir("git-without-config-env-");
-        NodeFS.writeFileSync(
-          NodePath.join(bin, "git"),
-          `#!/bin/sh\nunset GIT_CONFIG_COUNT\nexec '${realGit}' "$@"\n`,
-          { mode: 0o755 },
+        const olderGit = Effect.provideService(
+          HostProcess.Environment,
+          yield* environmentWithOlderGit,
         );
-        const olderGit = Effect.provideService(HostProcess.Environment, {
-          ...env,
-          PATH: `${bin}${NodePath.delimiter}${env.PATH}`,
-        });
 
         const pushed = yield* repo.driver
           .pushCurrentBranch(repo.cwd, null)

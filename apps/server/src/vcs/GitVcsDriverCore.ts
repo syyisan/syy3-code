@@ -7276,7 +7276,24 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         detail: "Current branch has no upstream configured. Push with upstream first.",
       });
     }
-    const remote = yield* readConfigValue(cwd, `branch.${refName}.remote`);
+    const branchPattern = refName.replace(/[.+(){}|$]/g, "\\$&");
+    // `git config` alone reads only the file `GIT_CONFIG` names, and a pull reads all of them.
+    const branchConfig = yield* executeGit(
+      "GitVcsDriver.pullCurrentBranch.branchConfig",
+      cwd,
+      ["config", "--null", "--get-regexp", `^branch\\.${branchPattern}\\.(remote|mergeoptions)$`],
+      { allowNonZeroExit: true, env: { GIT_CONFIG: undefined } },
+    );
+    let remote = "";
+    let mergeOptions = "";
+    // One `key\nvalue` per record. As in Git, the last value of a key wins.
+    for (const record of branchConfig.stdout.split("\0")) {
+      const end = record.indexOf("\n");
+      if (end === -1) continue;
+      const value = trimAsciiWhitespace(record.slice(end + 1));
+      if (record.slice(0, end).endsWith(".remote")) remote = value;
+      else mergeOptions = value;
+    }
     // The upstream-only retry leaves other remote-tracking refs stale, so a claimed status
     // fetch must still run after it.
     let fetchedUpstreamOnly = false;
@@ -7311,6 +7328,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ["rev-parse", "HEAD"],
       true,
     ).pipe(Effect.map((stdout) => stdout.trim()));
+    // Git overwrites an ignored file the new commits track, and no copy is left. Pull has no flag
+    // against that, but its merge reads these options, for this branch only. Only `-c` reaches Git
+    // before 2.31, and it splits at the first `=`, so a branch name with one needs the environment.
+    const mergeOptionsKey = `branch.${refName}.mergeOptions`;
+    const keepIgnored = `${mergeOptions} --no-overwrite-ignore`.trim();
+    const configInEnv = refName.includes("=");
+    const configArgs = configInEnv ? [] : ["-c", `${mergeOptionsKey}=${keepIgnored}`];
     // After a successful pull, HEAD before and after decides the result, so its output is not
     // needed. A large fast-forward's diffstat can exceed the output cap, which must not fail a
     // pull Git applied.
@@ -7319,22 +7343,23 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       timeoutMs: null,
       appendTruncationMarker: true,
       allowNonZeroExit: true,
+      env: {
+        ...(configInEnv
+          ? gitConfigEnv(yield* HostProcess.Environment, mergeOptionsKey, keepIgnored, hostPlatform)
+          : {}),
+        GIT_REFLOG_ACTION: "pull --ff-only",
+      },
     };
-    // The flag also overrides `branch.<name>.mergeOptions`. Git before 2.27 rejects it without
-    // --rebase, and there only `rebase.autoStash` can stash.
-    const pullArgs =
-      pullOptions?.autostash !== false
-        ? ["pull", "--ff-only"]
-        : (yield* gitAtLeast(cwd, 27))
-          ? ["pull", "--no-autostash", "--ff-only"]
-          : ["-c", "merge.autoStash=false", "-c", "rebase.autoStash=false", "pull", "--ff-only"];
-    let args = pullArgs;
-    let result = yield* executeGitWithStableDiagnostics(
-      "GitVcsDriver.pullCurrentBranch.pull",
-      cwd,
-      args,
-      options,
-    );
+    const run = (command: ReadonlyArray<string>) =>
+      executeGitWithStableDiagnostics(
+        "GitVcsDriver.pullCurrentBranch.pull",
+        cwd,
+        [...configArgs, ...command],
+        options,
+      );
+    // The fetch runs on its own, so a branch switched during it is seen before files change.
+    let args = ["fetch"];
+    let result = yield* run(args);
     if (result.exitCode !== 0 && isRefLockFailure(result.stderr)) {
       const [remote, mergeRefs, currentBranch, currentSha] = yield* Effect.all([
         readConfigValue(cwd, `branch.${refName}.remote`),
@@ -7369,15 +7394,44 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         currentBranch === refName &&
         currentSha === beforeSha
       ) {
-        args = [...pullArgs, "--", remote, mergeRef];
+        args = ["fetch", "--", remote, mergeRef];
         fetchedUpstreamOnly = true;
-        result = yield* executeGitWithStableDiagnostics(
-          "GitVcsDriver.pullCurrentBranch.pull",
-          cwd,
-          args,
-          options,
-        );
+        result = yield* run(args);
       }
+    }
+    // Only pull may fetch into the checked out branch.
+    const refused = /^fatal: refusing to fetch into /im.test(result.stderr);
+    if (result.exitCode === 0 || refused) {
+      const fetchHeadPath = yield* runGitStdout("GitVcsDriver.pullCurrentBranch.fetchHead", cwd, [
+        "rev-parse",
+        "--git-path",
+        "FETCH_HEAD",
+      ]);
+      const fetchHead = yield* fileSystem
+        .readFileString(path.resolve(cwd, fetchHeadPath.replace(/\r?\n$/, "")))
+        .pipe(Effect.orElseSucceed(() => ""));
+      // The other lines say "not-for-merge" between the tabs.
+      const targets = [...fetchHead.matchAll(/^([\da-f]+)\t\t/gm)].map((match) => match[1]!);
+      // The flag also overrides `branch.<name>.mergeOptions`. Git before 2.27 rejects it without
+      // --rebase, and there only `rebase.autoStash` can stash.
+      const pullArgs =
+        pullOptions?.autostash !== false
+          ? ["pull", "--ff-only"]
+          : (yield* gitAtLeast(cwd, 27))
+            ? ["pull", "--no-autostash", "--ff-only"]
+            : ["-c", "merge.autoStash=false", "-c", "rebase.autoStash=false", "pull", "--ff-only"];
+      if ((yield* readCurrentBranch("GitVcsDriver.pullCurrentBranch.branch", cwd)) !== refName) {
+        return yield* new GitCommandError({
+          ...gitCommandContext({ operation: "GitVcsDriver.pullCurrentBranch", cwd, args }),
+          detail: "The branch was switched during the pull, so nothing was pulled.",
+        });
+      }
+      // Otherwise a whole pull handles or reports it. --no-tags skips a needless upload-pack.
+      args =
+        !refused && targets.length === 1
+          ? [...pullArgs, "--no-tags", ".", targets[0]!]
+          : [...pullArgs];
+      result = yield* run(args);
     }
     // When Git cannot save its autostash (another process holds `refs/stash`), it prints the
     // commit and may still exit 0, leaving the changes in no stash. The line is the same from
