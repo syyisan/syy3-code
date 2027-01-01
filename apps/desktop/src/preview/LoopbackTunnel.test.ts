@@ -475,7 +475,7 @@ const hasIpv6Loopback = await new Promise<boolean>((resolve) => {
 });
 
 // Vite listens on ::1 by default on macOS, and Node's default listen is ::.
-it.effect.each(hasIpv6Loopback ? ["127.0.0.1", "::1", "::"] : ["127.0.0.1"])(
+it.effect.each(hasIpv6Loopback ? ["127.0.0.1", "0.0.0.0", "::1", "::"] : ["127.0.0.1", "0.0.0.0"])(
   "moves a forward to a free port when its own is taken here on %s",
   (host) =>
     Effect.gen(function* () {
