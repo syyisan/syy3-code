@@ -16392,7 +16392,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (
             message.type === "stream_event" &&
             message.parent_tool_use_id === null &&
-            message.event.type === "message_start"
+            message.event.type === "message_start" &&
+            typeof message.event.message?.id === "string"
           ) {
             latestRequest.set(input.query, {
               messageId: message.event.message.id,
@@ -16400,7 +16401,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             });
           } else if (message.type === "assistant" && message.parent_tool_use_id === null) {
             const request = latestRequest.get(input.query);
-            if (request?.messageId === message.message.id) {
+            if (request !== undefined && request.messageId === message.message.id) {
               answerRequestedAt.set(message, request.at);
             }
           }
