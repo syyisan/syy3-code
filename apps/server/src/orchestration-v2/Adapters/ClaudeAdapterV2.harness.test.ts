@@ -454,6 +454,58 @@ const wakeTurnInit = F.init();
 const wakeResult = F.result({ result: WAKE_ASSISTANT_TEXT, origin: { kind: "task-notification" } });
 
 describe("ClaudeAdapterV2 with the fake query runner", () => {
+  it.effect("keeps a command blank when stopped before its input arrives", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Run the check.");
+      yield* h.claude.emitAndWait(
+        F.assistantToolUse({ id: "unfinished", name: "Bash", input: {} }),
+      );
+      yield* h.runtime.interruptTurn({
+        providerThread: h.providerThread,
+        providerTurnId: h.lastProviderTurn().id,
+      });
+      yield* h.awaitTerminal(1);
+      const command = h.harness
+        .eventsOf("turn_item.updated")
+        .findLast(({ turnItem }) => turnItem.type === "command_execution")?.turnItem;
+      assert(command?.type === "command_execution");
+      assert.equal(command.status, "interrupted");
+      assert.equal(command.input, "");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("only marks a restart-cut prompt for resend when Claude did not store it", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const environment = yield* savedClaudeHome(NATIVE_SESSION);
+      const h = yield* makeClaudeHarness({ environment });
+      yield* h.startTurn("Run the check.");
+      const { providerTurn } = yield* h.harness.awaitEventOf(
+        "provider_turn.updated",
+        ({ providerTurn }) => providerTurn.status === "running",
+      );
+      const nativeTurnKept = h.runtime.nativeTurnKept;
+      const nativeTurnId = providerTurn.nativeTurnRef?.nativeId;
+      assert(nativeTurnKept !== undefined && typeof nativeTurnId === "string");
+      const kept = nativeTurnKept({ providerThread: h.lastProviderThread(), nativeTurnId });
+      assert.isFalse(yield* kept);
+      const transcriptPath = path.join(
+        environment.CLAUDE_CONFIG_DIR,
+        "projects",
+        "-workspace",
+        `${NATIVE_SESSION}.jsonl`,
+      );
+      yield* fileSystem.writeFileString(
+        transcriptPath,
+        `${encodeJsonString({ type: "user", uuid: h.claude.promptUuid(0) })}\n`,
+        { flag: "a" },
+      );
+      assert.isTrue(yield* kept);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   // regression: `18386`
   it.effect("asks for the user only while a call Claude Code blocked still stands", () =>
     Effect.gen(function* () {
@@ -1584,6 +1636,47 @@ describe("ClaudeAdapterV2 with the fake query runner", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
     );
   });
+
+  it.effect("keeps the cache expiry of a background reply buffered between turns", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Run the check in the background.");
+      yield* h.claude.emitAll([
+        wakeTaskStarted,
+        wakeNotification,
+        F.assistantText("Started the check."),
+        turnOneResult,
+      ]);
+      yield* h.awaitTerminal(1);
+      yield* h.claude.emitAndWait(wakeTurnInit);
+      const requestedAt = yield* DateTime.now;
+      const messageId = "msg_background";
+      yield* h.claude.emitAndWait(
+        F.streamDelta({ type: "message_start", message: { id: messageId } }),
+      );
+      yield* TestClock.adjust("2 seconds");
+      yield* h.claude.emitAndWait(
+        F.assistantText(WAKE_ASSISTANT_TEXT, {
+          messageId,
+          usage: {
+            input_tokens: 100,
+            cache_creation: { ephemeral_5m_input_tokens: 50 },
+          },
+        }),
+      );
+      yield* h.awaitContinuation(1);
+      yield* h.startWakeTurn("Background task completed.", { providerTurnOrdinal: 2 });
+      yield* h.claude.emitAndWait(wakeResult);
+      yield* h.awaitTerminal(2);
+      const replyUsage = h.harness
+        .eventsOf("provider_turn.updated")
+        .findLast(({ providerTurn }) => providerTurn.ordinal === 2 && providerTurn.tokenUsage);
+      assert.equal(
+        replyUsage?.providerTurn.tokenUsage?.promptCacheExpiresAt,
+        DateTime.formatIso(DateTime.add(requestedAt, { minutes: 5 })),
+      );
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
 
   it.effect.each(["local_bash", "local_agent"] as const)(
     "owes a wake turn when a %s task finishes during the last model request, not before the next tool round",
