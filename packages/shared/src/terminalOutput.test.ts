@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   appendTerminalOutput,
   EMPTY_TERMINAL_OUTPUT,
+  TerminalOutputBuffer,
   normalizeTerminalOutput,
   TERMINAL_PALETTES,
   terminalOutputPlainText,
@@ -18,6 +19,27 @@ function feed(chunks: ReadonlyArray<string>, maxChars?: number): TerminalOutputS
 }
 
 const spans = (text: string) => terminalOutputSpans(text, TERMINAL_PALETTES.dark);
+
+describe("TerminalOutputBuffer", () => {
+  it.each([
+    ["short lines", (i: number) => `line ${i}\n`],
+    ["a colour left open across lines", (i: number) => `\u001b[3${i % 8}mline ${i}\n`],
+    ["redraws and split escapes", (i: number) => ["10%", "\r\u001b[3", "1m20%", "\r\n"][i % 4]!],
+    ["tabs after a redraw", (i: number) => ["starting", "\rdone", "\t!", "\n"][i % 4]!],
+    ["lines longer than the tail", (i: number) => (i % 40 === 0 ? "z".repeat(300) : `${i}\n`)],
+    ["one oversized write", (i: number) => (i === 100 ? "big\n".repeat(500) : `${i}\n`)],
+  ])("matches direct appends through truncation: %s", (_name, chunk) => {
+    const buffer = new TerminalOutputBuffer(200);
+    let state = EMPTY_TERMINAL_OUTPUT;
+    for (let index = 0; index < 500; index += 1) {
+      const next = chunk(index);
+      buffer.append(next);
+      state = appendTerminalOutput(state, next, 200);
+      if (index % 31 === 0) expect(buffer.read()).toEqual(state);
+    }
+    expect(buffer.read()).toEqual(state);
+  });
+});
 
 describe("appendTerminalOutput", () => {
   it.each([

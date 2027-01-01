@@ -375,6 +375,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1166 表示と通知、止められた操作の「要対応」](upstream-ledger/syy3-1166-display.md)
 - [#1160 チェックポイント復元と作業ツリー掃除でファイルを守る](upstream-ledger/syy3-1160.md)
 - [#1168 Claude のアダプター](upstream-ledger/syy3-1168-claude.md)
+- [#1168 Claude の接続と性能、#1172 コマンド出力](upstream-ledger/syy3-1168-claude-rc7.md)
 - [#1163 画面クラッシュと入力・設定の消失を防ぐ](upstream-ledger/syy3-1163.md)
 - [#1166 履歴の引き継ぎ、待ち行列、添付](upstream-ledger/syy3-1166-history-runs.md)
 - [#1162 Windows の起動、ファイル監視、スレッド移動とマイク音量](upstream-ledger/1162.md)

@@ -6,10 +6,8 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import {
-  appendTerminalOutput,
-  EMPTY_TERMINAL_OUTPUT,
   normalizeTerminalOutput,
-  type TerminalOutputState,
+  TerminalOutputBuffer,
   TERMINAL_OUTPUT_TAIL_CHARS,
 } from "@t3tools/shared/terminalOutput";
 import { commandItemOutput } from "@t3tools/shared/commandOutput";
@@ -113,8 +111,8 @@ function setBounded<V>(
 export const make = Effect.gen(function* () {
   const eventSink = yield* EventSink.EventSinkV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
-  const tails = new Map<string, TerminalOutputState>();
-  const finished = new Map<string, TerminalOutputState>();
+  const tails = new Map<string, TerminalOutputBuffer>();
+  const finished = new Map<string, TerminalOutputBuffer>();
   const subscribers = new Map<string, Set<Subscriber>>();
 
   const wakeAll = (key: string, chunk: string, replace = false) =>
@@ -142,10 +140,8 @@ export const make = Effect.gen(function* () {
     Effect.suspend(() => {
       if (chunk.length === 0) return Effect.void;
       const key = commandKey(target);
-      const tail = appendTerminalOutput(
-        replace === true ? EMPTY_TERMINAL_OUTPUT : (tails.get(key) ?? EMPTY_TERMINAL_OUTPUT),
-        chunk,
-      );
+      const tail = (replace === true ? undefined : tails.get(key)) ?? new TerminalOutputBuffer();
+      tail.append(chunk);
       setBounded(tails, key, tail, MAX_LIVE_COMMANDS, (oldest) => {
         // Eviction invalidates viewers' state; resync on their next frame.
         for (const subscriber of subscribers.get(oldest) ?? []) {
@@ -272,7 +268,7 @@ export const make = Effect.gen(function* () {
             if (settled.output === undefined && tail !== undefined) {
               return {
                 kind: "replace",
-                text: tail.text,
+                text: tail.read().text,
                 truncated: tail.truncated,
                 ...saved,
                 running: false,
@@ -293,11 +289,12 @@ export const make = Effect.gen(function* () {
             if (tail === undefined) {
               return { kind: "replace", ...persistedCommandOutput(snapshotOutput), running: true };
             }
+            const { text, pending, truncated } = tail.read();
             // The next append may finish the current line or an escape.
             return {
               kind: "replace",
-              text: tail.text + tail.pending,
-              truncated: tail.truncated,
+              text: text + pending,
+              truncated,
               running: true,
             };
           }
@@ -334,7 +331,7 @@ export const make = Effect.gen(function* () {
       }
       const key = commandKey({ threadId: item.threadId, itemId: item.id });
       const tail = tails.get(key) ?? finished.get(key);
-      return tail === undefined ? item : { ...item, output: tail.text };
+      return tail === undefined ? item : { ...item, output: tail.read().text };
     });
 
   return CommandOutputHub.of({ append, finish, subscribe, withLiveOutput });

@@ -13030,6 +13030,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           `EXPLAIN QUERY PLAN ${statement}`,
         )).map((row) => row.detail);
         if (marker === "AS failure_payload_json") {
+          assert.match(statement, /json_remove\(t\.payload_json,[^)]*'\$\.issues'/);
           assert.include(
             plan.join("\n"),
             "orchestration_v2_projection_turn_items_usage_limit_idx",
@@ -13056,6 +13057,28 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           assert.include(errorLookup, "(thread_id=? AND run_id=? AND node_id=?)");
         }
       }
+      const [originalThread] = yield* sql<{ payload_json: string }>`
+        SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+      `;
+      assert.isDefined(originalThread);
+      yield* Effect.gen(function* () {
+        yield* sql`UPDATE orchestration_v2_projection_threads
+          SET payload_json = '{broken' WHERE thread_id = ${threadId}`;
+        assert.isFalse(
+          (yield* projectionStore.getLimitRecoveryCandidates({
+            now,
+            autoResume: true,
+            snooze: false,
+          })).some((row) => row.id === threadId),
+        );
+      }).pipe(
+        Effect.ensuring(
+          sql`UPDATE orchestration_v2_projection_threads
+            SET payload_json = ${originalThread.payload_json} WHERE thread_id = ${threadId}`.pipe(
+            Effect.orDie,
+          ),
+        ),
+      );
     }),
   );
 
