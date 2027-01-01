@@ -2338,6 +2338,8 @@ interface ActiveAcpTurn {
   foregroundIdle: Deferred.Deferred<void>;
   /** Counts the turn's prompts; only the latest one settles the turn. */
   promptSequence: number;
+  /** How many tools the turn had when its latest prompt was sent. */
+  toolsBeforePrompt: number;
   /** What the opening prompt carried, until the agent rejects that prompt. */
   openingInstructions: AcpDeliveredInstructions | undefined;
   /** The turn already resent a prompt after a resumable outcome failure. */
@@ -12894,6 +12896,20 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           );
         });
 
+        // Untraced: it shares the span of the retirement that calls it.
+        /** The recorded outcome of a prompt that never answered; an allowed blank reply completes. */
+        const retiredPromptOutcome = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+          checkPromptOutcome: AcpPromptOutcomeCheck,
+        ) {
+          const outcome = yield* checkPromptOutcome({ stopReason: "end_turn" }, { retired: true });
+          return outcome !== "completed" &&
+            outcome?.blankReply === true &&
+            (yield* allowsBlankReply(context))
+            ? ("completed" as const)
+            : outcome;
+        });
+
         const retireFinishedSilentPrompt = Effect.fn("AcpAdapterV2.retireFinishedSilentPrompt")(
           function* (
             context: ActiveAcpTurn,
@@ -12928,10 +12944,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 if (yield* promptInactivityPaused(context, ignoreDetachableCommand)) {
                   return "skipped" as const;
                 }
-                const recorded = yield* checkPromptOutcome(
-                  { stopReason: "end_turn" },
-                  { retired: true },
-                ).pipe(
+                const recorded = yield* retiredPromptOutcome(context, checkPromptOutcome).pipe(
                   Effect.timeout(PROMPT_OUTCOME_CHECK_TIMEOUT),
                   Effect.catchCause((cause) =>
                     Effect.logError("failed to check an unsettled ACP prompt's outcome", {
@@ -12940,7 +12953,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     }).pipe(Effect.as(undefined)),
                   ),
                 );
-                if (!stillCurrent() || recorded !== "completed") return "skipped" as const;
+                if (!stillCurrent() || recorded === undefined) return "skipped" as const;
+                if (recorded !== "completed" && recorded.blankReply !== true) {
+                  return "skipped" as const;
+                }
+                const finalize = (keepsBackgroundWork: boolean) =>
+                  recorded === "completed"
+                    ? finalizeTurn(context, "completed")
+                    : finalizeTurn(context, "failed", recorded.failure, { keepsBackgroundWork });
                 // Bounded: Stop waits on this permit. A slow probe keeps the turn open.
                 const pendingReply =
                   flavor.hasPendingReply === undefined
@@ -12967,7 +12987,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   // Keep agy and its running commands alive; releasing foregroundIdle lets
                   // queued turns send a new prompt without cancelling background work.
                   yield* Deferred.succeed(context.foregroundIdle, undefined);
-                  yield* finalizeTurn(context, "completed");
+                  yield* finalize(true);
                   return "detached" as const;
                 }
                 context.unsettledReplyVerifyFiber = undefined;
@@ -12976,7 +12996,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 yield* advanceRuntimeCallbackGeneration;
                 yield* Ref.set(runtimeRestartRequired, true);
                 yield* cancelPendingRuntimeRequests();
-                yield* finalizeTurn(context, "completed");
+                yield* finalize(false);
                 return "recycled" as const;
               }),
             );
@@ -13147,7 +13167,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               const recorded =
                 checkPromptOutcome === undefined
                   ? undefined
-                  : yield* checkPromptOutcome({ stopReason: "end_turn" }, { retired: true }).pipe(
+                  : yield* retiredPromptOutcome(context, checkPromptOutcome).pipe(
                       Effect.timeout(PROMPT_OUTCOME_CHECK_TIMEOUT),
                       Effect.catchCause((cause) =>
                         Effect.logError("failed to check a silent ACP prompt's outcome", {
@@ -13454,11 +13474,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         });
 
         /** Whether the turn may end on a blank answer: words are optional, or work goes on. */
-        const allowsBlankReply = Effect.fnUntraced(function* (
-          context: ActiveAcpTurn,
-          lastTool: AcpToolCallState | undefined,
-        ) {
+        const allowsBlankReply = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
           const { message } = context.input;
+          const lastTool = [...context.tools.values()].slice(context.toolsBeforePrompt).at(-1);
           const call =
             lastTool?.status === "completed" ? extractMcpToolCallIdentity(lastTool) : undefined;
           if (
@@ -13502,7 +13520,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           },
         ): Effect.Effect<void> => {
           const sequence = ++context.promptSequence;
-          const toolsBefore = context.tools.size;
+          context.toolsBeforePrompt = context.tools.size;
           const superseded = () => context.promptSequence !== sequence;
           const rollbackOfferedAppContext = () => {
             if (
@@ -13610,11 +13628,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       : yield* settle.checkPromptOutcome(result);
                   const hiddenFailure =
                     outcome === "completed" ||
-                    (outcome?.blankReply === true &&
-                      (yield* allowsBlankReply(
-                        context,
-                        [...context.tools.values()].slice(toolsBefore).at(-1),
-                      )))
+                    (outcome?.blankReply === true && (yield* allowsBlankReply(context)))
                       ? undefined
                       : outcome;
                   const resumeWith = hiddenFailure?.resumeWith;
@@ -14088,6 +14102,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               promptDispatched,
               foregroundIdle: yield* Deferred.make<void>(),
               promptSequence: 0,
+              toolsBeforePrompt: 0,
               openingInstructions: promptParts?.sentInstructions,
               outcomeResumed: false,
               promptSentAt: null,

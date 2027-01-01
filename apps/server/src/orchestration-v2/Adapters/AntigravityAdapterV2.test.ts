@@ -56,6 +56,7 @@ import { type AcpAdapterV2Flavor, makeAcpAdapterV2 } from "@t3tools/provider-acp
 import { makeAntigravityAcpRuntime } from "../../provider/acp/AntigravityAcpSupport.ts";
 import { normalizeAntigravitySessionUpdate } from "../../provider/acp/AntigravityProtocol.ts";
 import { ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE } from "../../provider/antigravityAuthSupport.ts";
+import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerConfig from "../../config.ts";
@@ -4385,6 +4386,66 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         "a reported, killed subagent must leave running before the steered prompt settles",
       );
       yield* opened.releaseSteer;
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  // regression: a stalled prompt's blank answer counted as a completed turn
+  it.effect.each([
+    { label: "fails a stalled blank reply", afterT3Tool: false },
+    { label: "completes a stalled blank reply after a T3 tool", afterT3Tool: true },
+  ])("$label", ({ afterT3Tool }) =>
+    Effect.gen(function* () {
+      const opened = yield* openSessionWithRunningCommand(
+        {},
+        undefined,
+        { agentVersion: "1.6.5", holdsFirstPrompt: true },
+        {
+          initialToolCalls: afterT3Tool
+            ? [
+                {
+                  sessionUpdate: "tool_call",
+                  toolCallId: "t3-tool",
+                  kind: "other",
+                  title: "Run mcp_t3-code_watch_pull_request",
+                  status: "completed",
+                  rawInput: { ServerName: "t3-code", ToolName: "watch_pull_request" },
+                },
+              ]
+            : [],
+          hasPendingReply: () => Effect.succeed(false),
+          flavorOverrides: {
+            unsettledReplyVerifyGrace: "10 seconds",
+            watchPromptOutcome: () =>
+              Effect.succeed(() =>
+                Effect.succeed({
+                  blankReply: true,
+                  failure: makeProviderFailure({
+                    class: "provider_error",
+                    message: "No answer.",
+                    retryable: true,
+                  }),
+                  threadDisposition: "reusable",
+                } as const),
+              ),
+          },
+        },
+      );
+      yield* opened.startTurn(1, false);
+      yield* opened.until(
+        (event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "assistant_message",
+      );
+      const terminal = yield* opened.throughTerminal.pipe(
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      // The last update of the prompt schedules the check.
+      yield* opened.send(opened.usage);
+      yield* TestClock.adjust("10 seconds");
+      const ended = (yield* Fiber.join(terminal)).at(-1);
+      assert.equal(
+        ended?.type === "turn.terminal" && ended.status,
+        afterT3Tool ? "completed" : "failed",
+      );
     }).pipe(Effect.provide(layerSession)),
   );
 
