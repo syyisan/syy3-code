@@ -371,6 +371,70 @@ it.effect.each([
     }),
 );
 
+it.effect.each([
+  ["startup", true, undefined],
+  ["startup", false, "Ship it"],
+  ["shutdown", true, "Ship it"],
+] as const)(
+  "on %s with a prepared continuation and snoozed %s, leaves the goal as %s",
+  ([trigger, snoozed, goal]) =>
+    Effect.gen(function* () {
+      const antigravity = ProviderDriverKind.make("antigravity");
+      const base = makeProjection();
+      const providerThread = base.providerThreads[0]!;
+      const now = yield* DateTime.now;
+      const projection = {
+        ...base,
+        thread: {
+          ...base.thread,
+          snoozedUntil: snoozed ? DateTime.add(now, { minutes: 1 }) : null,
+        },
+        runs: base.runs.map((run) => ({ ...run, status: "cancelled" as const, completedAt: now })),
+        providerThreads: [
+          {
+            ...providerThread,
+            driver: antigravity,
+            goal: { objective: "Ship it", status: "active" as const },
+          },
+        ],
+      } satisfies OrchestrationV2ThreadProjection;
+      let committed: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0] | undefined;
+      const recovery = yield* ProviderRuntimeRecovery.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerSql,
+            ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              endDeletedThreadProviderWork: Effect.void,
+              getRecoveryThreadIds: () => Effect.succeed([threadId]),
+              getRuntimeRecoveryProjection: () => Effect.succeed(projection),
+            }),
+            Layer.mock(EventSink.EventSinkV2)({
+              commitCommand: (input) => {
+                committed = input;
+                return Effect.succeed({ committed: true, cancelledEffectCount: 0 } as never);
+              },
+            }),
+            IdAllocator.layer,
+            Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
+              runRecoveryOnce: Effect.succeed(false),
+            }),
+            Layer.mock(EffectOutbox.EffectOutboxV2)({
+              get: () => Effect.succeedSome({ status: "pending" } as never),
+              reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+            }),
+          ),
+        ),
+      );
+      yield* recovery.reconcile(trigger);
+      const thread = committed?.events.find((event) => event.type === "provider-thread.updated");
+      assert.equal(
+        thread?.type === "provider-thread.updated" ? thread.payload.goal?.objective : "missing",
+        goal,
+      );
+    }),
+);
+
 it.effect("lets a cut blocking delegate_task wake its parent like an async task", () =>
   Effect.gen(function* () {
     const base = makeProjection();

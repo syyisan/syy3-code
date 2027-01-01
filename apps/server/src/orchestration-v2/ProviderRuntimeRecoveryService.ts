@@ -750,6 +750,9 @@ export const make = Effect.gen(function* () {
               now,
             )
           : undefined;
+      const snoozed =
+        projection.thread.snoozedUntil != null &&
+        DateTime.isGreaterThan(projection.thread.snoozedUntil, now);
       // A later completed run releases a hold. With none to come, a workflow step would wait forever.
       let stepWaits =
         continuationRun === undefined && keptRuns.length === 0
@@ -787,9 +790,6 @@ export const make = Effect.gen(function* () {
         );
         captureReleases = captures && holdEnds && isSettledRun(latestRun);
         // The next start skips a continuation while the thread is snoozed, which would strand a hold.
-        const snoozed =
-          projection.thread.snoozedUntil != null &&
-          DateTime.isGreaterThan(projection.thread.snoozedUntil, now);
         stepWaits =
           captureReleases || (continues && continueAfterRestart && !snoozed)
             ? []
@@ -1239,7 +1239,9 @@ export const make = Effect.gen(function* () {
         if (continuationRun?.providerThreadId === providerThreadId) return true;
         for (const run of projection.runs) {
           if (run.status === "queued" && run.restartContinuationOfRunId !== undefined) return true;
-          if (run.providerThreadId !== providerThreadId) continue;
+          // Startup skips a prepared continuation while the thread is still snoozed.
+          if (run.providerThreadId !== providerThreadId || (trigger === "startup" && snoozed))
+            continue;
           const prepared = yield* outbox.get(`effect:restart-continuation:${run.id}`);
           if (
             Option.isSome(prepared) &&
