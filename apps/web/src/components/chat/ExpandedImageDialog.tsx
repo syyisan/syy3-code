@@ -408,7 +408,10 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                       ref={editButtonRef}
                       aria-label={gt("Draw on image")}
                       disabled={showingAccessibilityDetails || imageUnavailable}
-                      onClick={() => setEditing(true)}
+                      onClick={() => {
+                        zoomableImageRef.current?.rememberPan();
+                        setEditing(true);
+                      }}
                       size="icon"
                       variant="media-action"
                     />
