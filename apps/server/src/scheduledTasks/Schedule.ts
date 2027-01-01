@@ -1,4 +1,4 @@
-import { MIN_SCHEDULED_TASK_INTERVAL_MS, type ScheduledTaskSchedule } from "@t3tools/contracts";
+import { scheduledTaskEffectiveIntervalMs, type ScheduledTaskSchedule } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 
@@ -25,7 +25,7 @@ export function nextScheduledRunAt(
   }
   if (schedule.type === "interval") {
     // Intervals advance elapsed time, including across daylight-saving changes.
-    const interval = Math.max(schedule.everyMs, MIN_SCHEDULED_TASK_INTERVAL_MS);
+    const interval = scheduledTaskEffectiveIntervalMs(schedule.everyMs);
     if (intervalDueAt === undefined) return DateTime.addDuration(from, interval);
     // Count from the slot that was due, so a late poll or a slow dispatch does not push
     // every later occurrence back; slots that already passed are skipped.
@@ -92,7 +92,10 @@ function weekdayKey(weekdays: ReadonlyArray<number> | undefined): string {
 
 export function isSameSchedule(a: ScheduledTaskSchedule, b: ScheduledTaskSchedule): boolean {
   if (a.type === "interval") {
-    return b.type === "interval" && a.everyMs === b.everyMs;
+    return (
+      b.type === "interval" &&
+      scheduledTaskEffectiveIntervalMs(a.everyMs) === scheduledTaskEffectiveIntervalMs(b.everyMs)
+    );
   }
   if (a.type === "webhook") return b.type === "webhook";
   if (a.type === "once") return b.type === "once" && Date.parse(a.runAt) === Date.parse(b.runAt);

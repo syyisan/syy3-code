@@ -581,6 +581,9 @@ it("appends the server zone only to fixed-time schedule labels", () => {
   expect(scheduleLabel({ type: "interval", everyMs: 60_000 }, "24-hour", "Etc/UTC")).toBe(
     "Every 1 min",
   );
+  const legacyInterval = { type: "interval", everyMs: 30_000 } as const;
+  expect(scheduleLabel(legacyInterval, "24-hour", "Etc/UTC")).toBe("Every 1 min");
+  expect(taskToDraft({ ...legacyTask, schedule: legacyInterval }).intervalMinutes).toBe("1");
   expect(scheduleLabel({ type: "webhook", signature: null }, "24-hour", "Etc/UTC")).toBe(
     "On webhook",
   );

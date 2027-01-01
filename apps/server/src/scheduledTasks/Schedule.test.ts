@@ -152,7 +152,7 @@ describe("scheduled task schedule calculation", () => {
     expect(restored ? DateTime.formatIsoDateUtc(restored) : null).toBe(slot);
   });
 
-  it("compares schedules structurally", () => {
+  it("compares effective schedules", () => {
     expect(
       isSameSchedule(
         { type: "once", runAt: "2026-11-01T03:00:00-05:00" },
@@ -164,6 +164,9 @@ describe("scheduled task schedule calculation", () => {
     ).toBe(true);
     expect(
       isSameSchedule({ type: "interval", everyMs: 60_000 }, { type: "interval", everyMs: 30_000 }),
+    ).toBe(true);
+    expect(
+      isSameSchedule({ type: "interval", everyMs: 60_000 }, { type: "interval", everyMs: 90_000 }),
     ).toBe(false);
     expect(
       isSameSchedule(
