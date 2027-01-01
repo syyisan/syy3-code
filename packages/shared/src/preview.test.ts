@@ -96,7 +96,14 @@ describe("resolveAddressBarInput", () => {
     expect(resolveAddressBarInput("localhost.?debug=1")).toBe("http://localhost./?debug=1");
     expect(resolveAddressBarInput("0.0.0.0:3000")).toBe("http://0.0.0.0:3000/");
     expect(resolveAddressBarInput("[::]:3000")).toBe("http://[::]:3000/");
+    expect(resolveAddressBarInput("192.168.1.5")).toBe("https://192.168.1.5/");
     expect(resolveAddressBarInput("192.168.1.5:3000")).toBe("https://192.168.1.5:3000/");
+    expect(resolveAddressBarInput("127.1")).toBe("http://127.0.0.1/");
+    expect(resolveAddressBarInput("10.0.1")).toBe("https://10.0.0.1/");
+    expect(resolveAddressBarInput("127.1:3000")).toBe("http://127.0.0.1:3000/");
+    expect(resolveAddressBarInput("127.1/reset?token=secret")).toBe(
+      "http://127.0.0.1/reset?token=secret",
+    );
     expect(resolveAddressBarInput("intranet\\report.pdf")).toBe("https://intranet/report.pdf");
   });
 
@@ -134,6 +141,13 @@ describe("resolveAddressBarInput", () => {
       expect(resolveAddressBarInput(input)).toBe(
         `https://duckduckgo.com/?q=${encodeURIComponent(input)}`,
       );
+    },
+  );
+
+  it.each(["3.14", "1.2.3", "1.2.3-beta"])(
+    "searches for a bare decimal or version number: %s",
+    (input) => {
+      expect(resolveAddressBarInput(input)).toBe(`https://duckduckgo.com/?q=${input}`);
     },
   );
 
