@@ -221,12 +221,12 @@ const make = Effect.gen(function* () {
       const delivery = deliver(notice, deadline).pipe(
         Effect.retry({
           schedule: retryBackoff,
-          // A recorded rejection comes back as OrchestratorCommandPreviouslyRejectedError and ends this.
           while: (error) =>
             error._tag === "ThreadManagementProjectionLoadError" ||
             error._tag === "OrchestratorProjectionError" ||
             error._tag === "OrchestratorDispatchError" ||
-            error._tag === "OrchestratorDomainEventStreamError"
+            error._tag === "OrchestratorDomainEventStreamError" ||
+            (error._tag === "OrchestratorThreadMovedError" && error.state === "departing")
               ? Effect.map(DateTime.now, DateTime.isLessThan(expires))
               : false,
         }),
