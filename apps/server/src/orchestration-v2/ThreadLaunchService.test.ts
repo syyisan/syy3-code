@@ -207,12 +207,20 @@ function makeHarness(options: HarnessOptions = {}) {
     Layer.provide(layerReceipts),
   );
   const layerOutbox = EffectOutbox.layer.pipe(Layer.provide(layerDatabase));
-  const createWorktree = vi.fn(
+  const addWorktree: GitWorkflow.GitWorkflowService["Service"]["createWorktree"] =
     options.createWorktree ??
-      ((input) =>
-        Effect.succeed({
-          worktree: { path: "/repo-worktrees/feature", refName: input.newRefName, headSha: "abc" },
-        } as never)),
+    ((input) =>
+      Effect.succeed({
+        worktree: { path: "/repo-worktrees/feature", refName: input.newRefName, headSha: "abc" },
+      } as never));
+  // Git claims every worktree it makes.
+  const createWorktree = vi.fn<typeof addWorktree>((input, creation) =>
+    addWorktree(input, creation).pipe(
+      Effect.tap(
+        ({ worktree }) =>
+          creation?.progress?.onWorktreeClaimed?.(worktree.path, worktree.refName) ?? Effect.void,
+      ),
+    ),
   );
   const renameBranch = vi.fn(
     options.renameBranch ?? ((input) => Effect.succeed({ branch: input.newBranch })),

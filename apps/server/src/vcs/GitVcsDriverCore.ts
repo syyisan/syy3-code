@@ -10591,10 +10591,73 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     );
   });
 
+  // By launch: a checkout whose hook failed. In memory only, so a restart forgets who made it.
+  const failedCheckouts = new Map<string, { path: string; branch: string; identity: string }>();
+
+  /** Differs for a later worktree at the same path. Undefined when `branch` is not checked out. */
+  const checkoutIdentity = Effect.fnUntraced(
+    function* (cwd: string, folder: string, branch: string) {
+      const admin = yield* linkedAdminDir(folder).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.flatMap(Effect.fromOption),
+      );
+      const head = ["symbolic-ref", "--quiet", "HEAD"];
+      const ref = yield* runGitStdout("GitVcsDriver.createWorktree.readFailed", folder, head);
+      if (ref.trim() !== `refs/heads/${branch}`) return undefined;
+      // Git writes this file once, when it registers the worktree.
+      const { dev, ino, mtime } = yield* fileSystem.stat(path.join(admin, "commondir"));
+      const written = Option.getOrUndefined(mtime)?.getTime();
+      return [yield* readGitCommonDir(cwd), admin, dev, Option.getOrUndefined(ino), written].join();
+    },
+    Effect.orElseSucceed(() => undefined),
+  );
+
+  const rememberFailedCheckout = Effect.fnUntraced(function* (
+    launchId: string | undefined,
+    cwd: string,
+    folder: string | undefined,
+    branch: string,
+    error: { readonly exitCode?: number | undefined } | undefined,
+  ) {
+    // Git exits with the hook's own code. 128 is its own failure, and a killed Git has none: either
+    // can leave half a checkout.
+    if (!launchId || !folder || error?.exitCode === undefined || error.exitCode === 128) return;
+    // Before 2.36 Git cannot run a hook by itself. Later ones exit 129 for help, and 0 from 2.56.
+    const help = yield* executeGit("GitVcsDriver.createWorktree.hookHelp", cwd, ["hook", "-h"], {
+      allowNonZeroExit: true,
+    });
+    if (help.exitCode !== 129 && help.exitCode !== 0) return;
+    const identity = yield* checkoutIdentity(cwd, folder, branch);
+    if (identity) failedCheckouts.set(launchId, { path: folder, branch, identity });
+  });
+
+  /** Runs the hook again in the worktree `launchId` left, if it is still that one. */
+  const resumeFailedCheckout = Effect.fnUntraced(function* (
+    cwd: string,
+    failed: { path: string; branch: string; identity: string },
+    resolveCommonDir: ReturnType<typeof readGitCommonDir>,
+    isTaken: GitVcsDriver.CreateWorktreeOptions["checkoutIsTaken"] = () => Effect.succeed(false),
+  ) {
+    return yield* withWorktreeCreationLock(
+      `${yield* resolveCommonDir}\0${failed.branch}`,
+      Effect.gen(function* () {
+        const { path: worktreePath, branch, identity } = failed;
+        if ((yield* checkoutIdentity(cwd, worktreePath, branch)) !== identity) return false;
+        const { commitSha } = yield* resolveCommit({ cwd: worktreePath, revision: "HEAD" });
+        if (yield* isTaken(worktreePath)) return false;
+        yield* runPostCheckoutHook(execute, { cwd, worktreePath, commit: commitSha });
+        // A hook can run for minutes, long enough for another thread to move in.
+        return !(yield* isTaken(worktreePath));
+      }),
+    );
+  });
+
   const createWorktree = Effect.fn("createWorktree")(function* (
     input: Parameters<GitVcsDriver.GitVcsDriver["Service"]["createWorktree"]>[0],
     options: Parameters<GitVcsDriver.GitVcsDriver["Service"]["createWorktree"]>[1],
     resolveCommonDir: ReturnType<typeof readGitCommonDir>,
+    resumedPath?: string,
   ) {
     yield* refuseOptionLikeRefName("GitVcsDriver.createWorktree", input.cwd, input.refName);
     yield* refuseOptionLikeRefName("GitVcsDriver.createWorktree", input.cwd, input.newRefName);
@@ -10711,6 +10774,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     // so the cleanup below never deletes a branch this call did not create.
     let createdBranch = false;
     let claimed = false;
+    let pickedPath: string | undefined;
     const onWorktreeClaimed = progress?.onWorktreeClaimed;
     // A failed lookup must not fail a creation that named its own path (upstream fails it).
     const lockRepository =
@@ -10718,6 +10782,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const { worktreePath, cloned } = yield* withWorktreeCreationLock(
       `${lockRepository}\0${requestedBranch}`,
       Effect.gen(function* () {
+        if (resumedPath) return { worktreePath: resumedPath, cloned: null };
         let rawWorktreePath = requestedPath;
         if (newRefName) {
           // Kept apart from the checkout so the shared-config lock only covers the tracking write.
@@ -10770,6 +10835,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ) {
             worktreePath = `${basePath}-${suffix}`;
           }
+          pickedPath = worktreePath;
         }
         const early = input.path == null ? earlyWorktrees.get(input.cwd) : undefined;
         if (early && newRefName && path.dirname(early.path) === path.dirname(worktreePath)) {
@@ -10944,7 +11010,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 ? lockReason
                   ? releaseWorktreeRegistration(input.cwd, resolveCommonDir, lockReason, true)
                   : Effect.void
-                : Effect.void
+                : rememberFailedCheckout(
+                    options?.launchId,
+                    input.cwd,
+                    pickedPath,
+                    newRefName,
+                    Option.getOrUndefined(Cause.findErrorOption(cause)),
+                  )
               ).pipe(
                 Effect.andThen(
                   deleteLocalBranch({ cwd: input.cwd, refName: newRefName, force: true }),
@@ -12627,7 +12699,22 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const resolveCommonDir = Effect.gen(function* () {
         return (cachedCommonDir ??= yield* readGitCommonDir(input.cwd));
       });
-      return yield* createWorktree(input, options, resolveCommonDir).pipe(
+      const launchId = options?.launchId ?? "";
+      // Taken out in one step, so overlapping retries cannot share it. Back only if this one fails.
+      let failed = failedCheckouts.get(launchId);
+      failedCheckouts.delete(launchId);
+      return yield* Effect.gen(function* () {
+        const isTaken = options?.checkoutIsTaken;
+        if (failed && !(yield* resumeFailedCheckout(input.cwd, failed, resolveCommonDir, isTaken)))
+          failed = undefined;
+        const request = failed ? { ...input, newRefName: failed.branch } : input;
+        return yield* createWorktree(request, options, resolveCommonDir, failed?.path);
+      }).pipe(
+        Effect.onError(() =>
+          Effect.sync(() => {
+            if (failed) failedCheckouts.set(launchId, failed);
+          }),
+        ),
         Effect.ensuring(invalidateWorktreeCreationCaches(input.cwd, resolveCommonDir)),
       );
     }),

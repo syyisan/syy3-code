@@ -236,6 +236,10 @@ export interface CreateWorktreeOptions {
     readonly id: string;
     readonly onLeftover: (leftover: InterruptedWorktree) => Effect.Effect<void>;
   };
+  /** Repeat it on a retry: a checkout that this launch made and whose hook failed is used again. */
+  readonly launchId?: string;
+  /** Whether somebody else works in that checkout by now, so the retry must leave it alone. */
+  readonly checkoutIsTaken?: (worktreePath: string) => Effect.Effect<boolean>;
 }
 
 /** What a killed server left of a worktree creation. */

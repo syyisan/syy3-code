@@ -1301,6 +1301,9 @@ const make = Effect.gen(function* () {
                           leftovers.push(found);
                         }),
                     },
+                    launchId: runId ?? threadId,
+                    checkoutIsTaken: (root) =>
+                      worktreeIsShared(root, threadId).pipe(Effect.orElseSucceed(() => true)),
                   },
                 )
                 .pipe(
@@ -1360,7 +1363,8 @@ const make = Effect.gen(function* () {
         yield* Scope.close(checkoutScope, Exit.void);
         worktreePath = worktree.path;
         branch = worktree.refName;
-        createdWorktreePath = worktreePath;
+        // A plain worktree is claimed when made. One that a retry took over is not, so it is kept.
+        if (taskPlan !== null) createdWorktreePath = worktreePath;
         createdBranch = branch;
         yield* setupTracker.update(threadId, (snapshot) => ({
           ...snapshot,
