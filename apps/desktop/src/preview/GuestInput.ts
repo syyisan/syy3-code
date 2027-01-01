@@ -2,6 +2,7 @@
 
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import { webContents as electronWebContents } from "electron";
 
 const FOCUS_ROUTED_INPUT = new Set([
   "Input.insertText",
@@ -160,6 +161,34 @@ export const trackHostComposition = (host: Electron.WebContents) =>
 /** Host focus shared by the presses in flight in one window, so a later press keeps the field an earlier one saved. */
 const HOST_FOCUS = "globalThis.__t3PreviewFocus";
 
+/**
+ * A page that saw no focus event does not report its field again, so the system input method stays
+ * off. Any change to the field's input state is reported: flip its keyboard hint for two frames.
+ */
+const REPORT_FIELD_AGAIN = `(async () => {
+  let field = document.activeElement;
+  while (field?.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
+  if (!field?.matches(":read-write") || globalThis.__t3PreviewReporting) return;
+  globalThis.__t3PreviewReporting = true;
+  const hint = field.getAttribute("inputmode");
+  const flipped = hint === "search" ? "text" : "search";
+  try {
+    field.setAttribute("inputmode", flipped);
+    // A tab hidden meanwhile draws no frames; the timer ends the wait there.
+    await new Promise((done) => {
+      requestAnimationFrame(() => requestAnimationFrame(done));
+      setTimeout(done, 1000);
+    });
+  } finally {
+    // The page may have set its own hint by now.
+    if (field.getAttribute("inputmode") === flipped) {
+      if (hint === null) field.removeAttribute("inputmode");
+      else field.setAttribute("inputmode", hint);
+    }
+    delete globalThis.__t3PreviewReporting;
+  }
+})()`;
+
 /** A CDP pointer press focuses the guest's native view even with focus emulation enabled. */
 const sendPointerPress = async (
   webContents: Electron.WebContents,
@@ -188,13 +217,14 @@ const sendPointerPress = async (
     }
     const state = (${HOST_FOCUS} ??= { saved: null, presses: [] });
     const active = document.activeElement;
-    let pressed = false;
+    let activeGuest = null;
     try {
-      pressed = active?.tagName === "WEBVIEW" && state.presses.includes(active.getWebContentsId());
+      if (active?.tagName === "WEBVIEW") activeGuest = active.getWebContentsId();
     } catch {}
-    if (!pressed) {
+    if (!state.presses.includes(activeGuest)) {
       const previous = state.saved;
-      state.saved = active && active !== document.body && active.tagName !== "WEBVIEW" ? active : null;
+      state.saved =
+        active && active !== document.body && activeGuest !== ${webContents.id} ? active : null;
       // The person left the field while an earlier press was still hiding its blur.
       if (state.hidden && state.saved !== previous) {
         state.hidden = false;
@@ -226,27 +256,51 @@ const sendPointerPress = async (
   } finally {
     if (!host.isDestroyed()) {
       // Membership check: a host reload starts a new state without this press.
-      await host.executeJavaScript(`(() => {
+      const personPage: unknown = await host.executeJavaScript(`(() => {
         const state = ${HOST_FOCUS};
         const index = state ? state.presses.indexOf(${webContents.id}) : -1;
         if (index < 0) return;
         state.presses.splice(index, 1);
         const current = document.activeElement;
+        // Another tab's page the person was in; the caller hands it the keyboard.
+        let personPage;
         try {
-          if (state.saved?.isConnected && current?.tagName === "WEBVIEW" &&
-              current.getWebContentsId() === ${webContents.id}) state.saved.focus({ preventScroll: true });
+          if (current?.tagName === "WEBVIEW" && current.getWebContentsId() === ${webContents.id}) {
+            if (state.saved?.tagName === "WEBVIEW") {
+              // The clicked page keeps the keys until it lets go, also when the person's tab is gone.
+              current.blur();
+              if (state.saved.isConnected && state.saved.ariaHidden !== "true")
+                personPage = state.saved.getWebContentsId();
+            } else if (state.saved?.isConnected) state.saved.focus({ preventScroll: true });
+          }
         } catch {}
-        if (state.presses.length > 0) return;
+        if (state.presses.length > 0) return personPage;
         delete ${HOST_FOCUS};
         // The field's focus event can arrive after this returns; stay until it does.
         state.restored = true;
-        if (state.hidden && document.activeElement === state.saved) return;
+        if (state.hidden && document.activeElement === state.saved) return personPage;
         state.stopHiding();
-        if (!state.hidden) return;
+        if (!state.hidden) return personPage;
         // Focus did not come back, so the field really lost it.
         state.saved.dispatchEvent(new FocusEvent("blur"));
         state.saved.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+        return personPage;
       })()`);
+      if (typeof personPage === "number") {
+        // webview.focus() would blur a field inside a frame. A press without a button, outside
+        // the page, moves the keyboard too, and the page sees no event. Open DevTools hold the
+        // page's debugger, so there it is not sent and the keys go to the app.
+        const page = electronWebContents.fromId(personPage);
+        page?.debugger
+          .sendCommand("Input.dispatchMouseEvent", {
+            type: "mousePressed",
+            x: -1,
+            y: -1,
+            button: "none",
+          })
+          .then(() => page.focusedFrame?.executeJavaScript(REPORT_FIELD_AGAIN))
+          .catch(() => {});
+      }
     }
   }
 };
