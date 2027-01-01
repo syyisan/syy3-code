@@ -215,6 +215,10 @@ const WAKE_REDONE_AFTER = Duration.seconds(30);
 // Enough to read what a step said; the page that shows it is not a place for a whole report.
 const STEP_RESULT_KEPT = 8_000;
 const stepResultCut = (text: string) => `${graphemePrefix(text, STEP_RESULT_KEPT)}…`;
+const stepResultJson = (value: Schema.Json) => {
+  const full = jsonText(value);
+  return full.length <= STEP_RESULT_KEPT ? full : jsonText(stepResultCut(full));
+};
 /** The most runs waiting on a person the whole list holds, newest first. */
 export const WAITING_LISTED = 500;
 const DETAIL_KEPT = 2_000;
@@ -1115,12 +1119,28 @@ export const make = Effect.gen(function* () {
                 VALUES (${runId}, ${preview})
               `;
             }
-            const closed = yield* sql<{ name: string; question_at: string | null }>`
+            const closed = yield* sql<{
+              name: string;
+              question_at: string | null;
+              answer_json: string | null;
+            }>`
               DELETE FROM workflow_waits WHERE run_id = ${runId}
               RETURNING name, CASE WHEN request_json IS NOT NULL AND signalled_at IS NULL
-                THEN opened_at END AS question_at
+                THEN opened_at END AS question_at,
+                CASE WHEN request_json IS NOT NULL AND json_valid(woke_json) THEN
+                  CASE WHEN json_extract(woke_json, '$.expired') = 0
+                    THEN woke_json -> '$.value' END
+                END AS answer_json
             `;
             if (rows.length > 0) {
+              // A cancelled pause can remove the wait before the step consumes its answer.
+              for (const wait of closed) {
+                if (wait.answer_json === null) continue;
+                yield* sql`
+                  UPDATE workflow_steps SET result_json = ${stepResultJson(jsonValue(wait.answer_json))}
+                  WHERE run_id = ${runId} AND name = ${wait.name} AND result_json IS NULL
+                `;
+              }
               yield* sql`DELETE FROM workflow_pool_places WHERE run_id = ${runId}`;
             }
             return { ended: rows.length > 0, closed };
@@ -1739,8 +1759,7 @@ export const make = Effect.gen(function* () {
       })),
     ),
     stepResult: Effect.fn("WorkflowStore.stepResult")(function* (runId, name, value, said) {
-      const full = jsonText(value);
-      const kept = full.length <= STEP_RESULT_KEPT ? full : jsonText(stepResultCut(full));
+      const kept = stepResultJson(value);
       const words = said?.trim() ?? "";
       const keptSaid =
         words === "" ? null : words.length <= STEP_RESULT_KEPT ? words : stepResultCut(words);

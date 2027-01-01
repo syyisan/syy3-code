@@ -1373,44 +1373,51 @@ it.effect(
     }),
 );
 
-it.effect("prepares later threads' continuations when one thread fails", () =>
-  Effect.gen(function* () {
-    const brokenThreadId = ThreadId.make("thread:broken");
-    const writes: Parameters<EventSink.EventSinkV2["Service"]["writeWithEffects"]>[0][] = [];
-    const recovery = yield* ProviderRuntimeRecovery.make.pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          layerSql,
-          ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
-          Layer.mock(ProjectionStore.ProjectionStoreV2)({
-            endDeletedThreadProviderWork: Effect.void,
-            getRecoveryThreadIds: () => Effect.succeed([brokenThreadId, threadId]),
-            getRuntimeRecoveryProjection: (id) =>
-              id === brokenThreadId
-                ? Effect.fail(
-                    new ProjectionStore.ProjectionStoreThreadNotFoundError({ threadId: id }),
-                  )
-                : Effect.succeed(makeProjection()),
-          }),
-          Layer.mock(EventSink.EventSinkV2)({
-            writeWithEffects: (input) =>
-              Effect.sync(() => {
-                writes.push(input);
-                return [];
-              }),
-          }),
-          IdAllocator.layer,
-          Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({}),
-          Layer.mock(EffectOutbox.EffectOutboxV2)({}),
+it.effect.each([false, true])(
+  "prepares later threads' continuations when one thread fails (snoozed: %s)",
+  (snoozed) =>
+    Effect.gen(function* () {
+      const brokenThreadId = ThreadId.make("thread:broken");
+      const projection = makeProjection();
+      const snoozedUntil = snoozed ? DateTime.add(yield* DateTime.now, { minutes: 1 }) : null;
+      const writes: Parameters<EventSink.EventSinkV2["Service"]["writeWithEffects"]>[0][] = [];
+      const recovery = yield* ProviderRuntimeRecovery.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerSql,
+            ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              endDeletedThreadProviderWork: Effect.void,
+              getRecoveryThreadIds: () => Effect.succeed([brokenThreadId, threadId]),
+              getRuntimeRecoveryProjection: (id) =>
+                id === brokenThreadId
+                  ? Effect.fail(
+                      new ProjectionStore.ProjectionStoreThreadNotFoundError({ threadId: id }),
+                    )
+                  : Effect.succeed({
+                      ...projection,
+                      thread: { ...projection.thread, snoozedUntil },
+                    }),
+            }),
+            Layer.mock(EventSink.EventSinkV2)({
+              writeWithEffects: (input) =>
+                Effect.sync(() => {
+                  writes.push(input);
+                  return [];
+                }),
+            }),
+            IdAllocator.layer,
+            Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({}),
+            Layer.mock(EffectOutbox.EffectOutboxV2)({}),
+          ),
         ),
-      ),
-    );
-    yield* recovery.prepareForShutdown;
-    assert.deepEqual(
-      writes.map((write) => write.effects[0]?.request),
-      [{ type: "provider-runtime.continue", sourceRunId: runId, processLossCount: 0 }],
-    );
-  }),
+      );
+      yield* recovery.prepareForShutdown;
+      assert.deepEqual(
+        writes.map((write) => write.effects[0]?.request),
+        [{ type: "provider-runtime.continue", sourceRunId: runId, processLossCount: 0 }],
+      );
+    }),
 );
 
 it.effect.each([

@@ -31,6 +31,7 @@ import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { ServerActivation } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
@@ -75,6 +76,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const settings = yield* ServerSettings.ServerSettingsService;
+  const activated = (yield* ServerActivation) ?? Effect.void;
   const linked = yield* WorkflowAgentLinks.make;
   const forge = yield* WorkflowForge;
   const threadIssues = yield* ThreadIssueService.ThreadIssueService;
@@ -196,6 +198,13 @@ const make = Effect.gen(function* () {
     if (shell === null || shell.deletedAt !== null) {
       return threadGone(`Thread ${turn.threadId} no longer exists.`);
     }
+    // Recovery counts a setup cut by restart before the workflow can start it again.
+    yield* activated;
+    yield* launches.prepareRun({
+      commandId: CommandId.make(turn.threadId),
+      threadId,
+      runId: turn.turnId as RunId,
+    });
     // The newest turn already seen to end without the result, so quiet is not restarted by it.
     let quietSince = -1;
     while (true) {
