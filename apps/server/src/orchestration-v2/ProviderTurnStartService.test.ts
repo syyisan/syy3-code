@@ -3187,6 +3187,43 @@ effectIt.effect("holds the provider session while a turn waits on its checkpoint
   }),
 );
 
+effectIt.effect.each([true, false])(
+  "marks a restart-cut prompt for redelivery only if the native session lost it (kept: %s)",
+  (kept) =>
+    Effect.gen(function* () {
+      const nativeTurnKept = vi.fn(() => kept);
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        previousTurn: { runStatus: "interrupted", turnStatus: "interrupted" },
+        nativeTurnKept: Effect.sync(nativeTurnKept),
+      });
+      const projection = harness.projection();
+      const [cut, current] = projection.runs;
+      harness.setProjection({
+        ...projection,
+        runs: [
+          { ...cut!, status: "cancelled", startedAt: projection.updatedAt },
+          { ...current!, ordinal: 2 },
+        ],
+        providerTurns: projection.providerTurns.map((turn) => ({
+          ...turn,
+          status: "cancelled",
+          nativeTurnRef: {
+            driver: projection.providerThreads[0]!.driver,
+            nativeId: "turn:first:sent:uuid",
+            strength: "weak",
+          },
+        })),
+      });
+
+      yield* harness.start;
+
+      expect(nativeTurnKept).toHaveBeenCalledOnce();
+      expect(harness.startRootRun).toHaveBeenCalledOnce();
+      expect(harness.projection().providerTurns[0]?.promptDropped).toBe(kept ? undefined : true);
+    }),
+);
+
 effectIt.effect("keeps a completion reported while a stopped turn's history is checked", () =>
   Effect.gen(function* () {
     const update = (patch: Partial<OrchestrationV2ThreadProjection["providerTurns"][number]>) => {

@@ -1976,6 +1976,20 @@ const decodePullRequestThread = Schema.decodeUnknownEffect(
   Schema.fromJsonString(PullRequestThread),
 );
 
+const LimitRecoveryThread = OrchestrationV2AppThreadJsonSchema.mapFields(
+  ({ id, updatedAt, archivedAt, settledOverride, limitRecovery, snoozedUntil }) => ({
+    id,
+    updatedAt,
+    archivedAt,
+    settledOverride,
+    limitRecovery,
+    snoozedUntil,
+  }),
+);
+const decodeLimitRecoveryThread = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(LimitRecoveryThread),
+);
+
 const decodeSettledDelegationRow = Schema.decodeUnknownResult(
   OrchestrationV2SettledDelegation.mapFields((fields) => ({
     ...fields,
@@ -6420,6 +6434,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ), 0)`;
     };
 
+    const unusedLimitRecoveryPaths = sql.literal(
+      Object.keys(OrchestrationV2AppThreadJsonSchema.fields)
+        .filter((key) => !Object.hasOwn(LimitRecoveryThread.fields, key))
+        .map((key) => `'$.${key}'`)
+        .join(", "),
+    );
     const getLimitRecoveryCandidates = Effect.fn("ProjectionStore.getLimitRecoveryCandidates")(
       function* (options: Parameters<ProjectionStoreV2Shape["getLimitRecoveryCandidates"]>[0]) {
         const rows = yield* sql<{
@@ -6434,7 +6454,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           readonly refusals: number;
           readonly last_error: string | null;
         }>`
-          SELECT t.thread_id, t.payload_json, t.updated_at, r.run_id, r.completed_at, r.requested_at,
+          SELECT t.thread_id,
+            CASE WHEN json_valid(t.payload_json)
+              THEN json_remove(t.payload_json, ${unusedLimitRecoveryPaths})
+              ELSE t.payload_json
+            END AS payload_json,
+            t.updated_at, r.run_id, r.completed_at, r.requested_at,
             item.payload_json AS failure_payload_json,
             ${limitPayloadField("r", "$.usageLimitContinuationOfRunId")} AS continuation_of_run_id,
             CASE WHEN ${refusedContinuation}
@@ -6556,7 +6581,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const candidates: Array<ProjectionLimitRecoveryCandidate> = [];
         for (const row of rows) {
           const decoded = yield* Effect.all([
-            decodeThreadRow(row),
+            decodeLimitRecoveryThread(row.payload_json).pipe(
+              Effect.map((thread) => withThreadRowUpdatedAt(thread, row.updated_at)),
+            ),
             decodeTurnItemPayload(row.failure_payload_json),
           ]).pipe(
             Effect.tapError(() =>
