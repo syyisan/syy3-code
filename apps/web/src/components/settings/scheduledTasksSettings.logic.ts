@@ -12,6 +12,7 @@ import {
   type ScheduledTaskSendMode,
   type ScheduledTaskThreadMode,
   type ScheduledTaskUpsertSchedule,
+  scheduledTaskEffectiveIntervalMs,
   scheduledTaskThreadMode,
   type ModelSelection,
   type RuntimeMode,
@@ -68,10 +69,11 @@ export function scheduleLabel(
     );
   }
   if (schedule.type === "interval") {
-    const minutes = schedule.everyMs / 60_000;
+    const everyMs = scheduledTaskEffectiveIntervalMs(schedule.everyMs);
+    const minutes = everyMs / 60_000;
     return Number.isInteger(minutes)
       ? resolve(msg("Every {minutes} min", { minutes }))
-      : resolve(msg("Every {seconds} sec", { seconds: Math.round(schedule.everyMs / 1000) }));
+      : resolve(msg("Every {seconds} sec", { seconds: Math.round(everyMs / 1000) }));
   }
   const weekdays = [...new Set(schedule.weekdays ?? [])]
     .filter((day) => day >= 0 && day <= 6)
@@ -366,7 +368,9 @@ export function taskToDraft(task: ScheduledTask): DraftState {
     enabled: task.enabled,
     scheduleMode: schedule.type === "fixed_time" ? "fixed" : schedule.type,
     intervalMinutes:
-      schedule.type === "interval" ? String(Math.max(1, schedule.everyMs / 60_000)) : "15",
+      schedule.type === "interval"
+        ? String(scheduledTaskEffectiveIntervalMs(schedule.everyMs) / 60_000)
+        : "15",
     // A time input shows nothing for an unpadded hour such as 9:05, which agents may save.
     timeOfDay: schedule.type === "fixed_time" ? schedule.timeOfDay.padStart(5, "0") : "09:00",
     runAt: schedule.type === "once" ? toDateTimeLocalValue(new Date(schedule.runAt)) : "",

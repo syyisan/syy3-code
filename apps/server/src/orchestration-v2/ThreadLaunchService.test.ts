@@ -2174,7 +2174,8 @@ it.effect.each(["fails", "is interrupted", "is stopped again during retry"] as c
         yield* threads.streamStoredEventsFrom({ threadId: launched.threadId }).pipe(
           Stream.filter(
             (stored) =>
-              stored.commandId === "command:launch:queued-setup-retry:release" &&
+              stored.commandId?.startsWith("command:launch:queued-setup-retry:prepare:") === true &&
+              stored.commandId.endsWith(":release") &&
               stored.event.type === "run.updated" &&
               stored.event.payload.id === firstRunId &&
               stored.event.payload.status === "starting",
