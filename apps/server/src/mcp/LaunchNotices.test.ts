@@ -399,6 +399,50 @@ it.effect.each(["before", "during"] as const)(
     }).pipe(Effect.scoped),
 );
 
+it.effect("keeps a notice that comes due during a move which fails", () =>
+  Effect.gen(function* () {
+    const { sql, threads, orchestrator, server, woken } = yield* setup;
+    const answer = yield* Deferred.make<OrchestratorMcpThreadWaitResult>();
+    const refused = yield* Deferred.make<void>();
+    const destination = { handoffId: "test-move", environmentId: linked, label: "Box" };
+    yield* Effect.gen(function* () {
+      yield* (yield* LaunchNotices.LaunchNotices).watch(notice(linked));
+      yield* orchestrator.dispatch({
+        type: "thread.handoff.update",
+        threadId: callerId,
+        commandId: CommandId.make("notice-move-start"),
+        expected: null,
+        handoff: { ...destination, state: "departing", projectId },
+      });
+      yield* Deferred.succeed(answer, completed);
+      yield* Deferred.await(refused);
+      yield* TestClock.adjust("1 second");
+      expect(yield* pendingRows(sql)).toHaveLength(1);
+      yield* orchestrator.dispatch({
+        type: "thread.handoff.update",
+        threadId: callerId,
+        commandId: CommandId.make("notice-move-failed"),
+        expected: "departing",
+        handoff: { ...destination, state: "failed", lastError: "The move failed." },
+      });
+      yield* TestClock.adjust("2 seconds");
+      expect(yield* woken).toEqual([expect.stringContaining("ended: completed")]);
+    }).pipe(
+      Effect.provide(
+        server(Deferred.await(answer), {
+          threads: {
+            ...threads,
+            dispatch: (command) =>
+              threads
+                .dispatch(command)
+                .pipe(Effect.tapError(() => Deferred.succeed(refused, undefined))),
+          },
+        }),
+      ),
+    );
+  }).pipe(Effect.scoped),
+);
+
 it.effect("honors a stored notice's future deadline when less than a minute remains", () =>
   Effect.gen(function* () {
     const { sql, threads, server } = yield* setup;
