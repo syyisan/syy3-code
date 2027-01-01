@@ -10,6 +10,7 @@ import { projectComposerContextForProvider } from "@t3tools/shared/composerConte
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import {
   CommandId,
+  OrchestrationV2ConversationMessage,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   findProviderHandoffAtRewindBoundary,
   latestProviderTurnForAttempt,
@@ -362,6 +363,7 @@ export const isProviderTurnStartError = Schema.is(ProviderTurnStartError);
 const isProviderAdapterOpenSessionError = Schema.is(
   ProviderAdapter.ProviderAdapterOpenSessionError,
 );
+const sameConversationMessage = Schema.toEquivalence(OrchestrationV2ConversationMessage);
 
 /**
  * Whether a non-truncating provider's native session lost the conversation kept before `run`.
@@ -939,8 +941,7 @@ export const layer: Layer.Layer<
         // One edited while the prompt was in flight stays queued and is steered in as edited.
         const message = messages.find(
           (candidate) =>
-            candidate.id === steer.message.id &&
-            DateTime.Equivalence(candidate.updatedAt, steer.message.updatedAt),
+            candidate.id === steer.message.id && sameConversationMessage(candidate, steer.message),
         );
         if (!queued || !attempt || !node || !message) continue;
         const delivered = {
