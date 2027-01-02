@@ -4343,7 +4343,7 @@ describe("CursorAdapterV2", () => {
   );
 
   it.effect(
-    "rewrites skills on live steers and returns a decline without waiting for completion",
+    "rewrites skills on live steers, confirms only those Cursor took and returns a decline at once",
     () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -4551,6 +4551,18 @@ describe("CursorAdapterV2", () => {
           providerTurnId,
         });
         assert.equal(cancelled, 1);
+        // A declined steer stays unread, so the server still owes it to the agent.
+        assert.isTrue(runtime.reportsSteerAcceptance);
+        const confirmed = yield* runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.filter((event) => event.type === "steer.updated"),
+          Stream.map((event) => [event.messageId, event.status]),
+          Stream.runCollect,
+        );
+        assert.deepEqual(confirmed, [
+          ["cursor-steer-follow-up", "completed"],
+          ["cursor-steer-user-only-skill", "completed"],
+        ]);
       }).pipe(
         Effect.scoped,
         Effect.provide(
