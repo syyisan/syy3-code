@@ -439,7 +439,10 @@ it.effect("reading an older page costs the same however much history lies below 
     using copy = new NodeSqlite.DatabaseSync(file);
     yield* sql`VACUUM INTO ${file}`;
     const bind = (params: ReadonlyArray<unknown>) => params as Array<NodeSqlite.SQLInputValue>;
-    const windows = statements.filter(([query]) => query.includes("item.inline_work_output >= 0"));
+    const windows = statements.filter(
+      // Reads by run ID join their list as `wanted`; only the window seeks by ordinal.
+      ([query]) => query.includes("item.inline_work_output >= 0") && !query.includes("wanted"),
+    );
     assert.isNotEmpty(windows);
     for (const [query, params] of windows) {
       const plan = copy.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...bind(params));
@@ -684,7 +687,7 @@ it.effect("a projection replay goes on past an event that carries an unknown ite
       sql`UPDATE orchestration_events SET payload_json = ${unknownPayload(sourceId, position, null, 7, "completed")}
         WHERE event_id = ${`event:turn-item.updated:item:${sourceId}:${position}`}`;
     yield* unknown("1:command:3");
-    yield* unknown("1:reply");
+    yield* unknown("1:command:5");
     const verified = yield* replay.rebuild;
     assert.isTrue(verified.valid);
     assert.lengthOf((yield* store.getThreadProjection(sourceId)).turnItems, 8);
@@ -723,15 +726,16 @@ it.effect("an item added to a run goes after the run's unknown item, not on its 
     });
     const items = runItems(sourceId, 1);
     const reply = items.at(-1)!;
-    yield* write(items.slice(0, -1));
-    const [stored] = yield* sql<{ ordinal: number }>`
-      SELECT MAX(ordinal) AS ordinal FROM orchestration_v2_projection_turn_items
-      WHERE thread_id = ${sourceId}`;
-    const taken = stored!.ordinal + 1;
+    // Another build stored it before this server first used the run's positions.
+    const taken = 1_000_500;
     yield* insertUnknownItem(sourceId, "unknown", runId, taken);
+    yield* write(items.slice(0, -1));
     yield* write([reply]);
     const after = yield* orchestrator.getThreadProjection(sourceId);
-    assert.equal(after.turnItems.find((item) => item.id === reply.id)?.ordinal, taken + 1);
+    assert.equal(
+      after.turnItems.find((item) => item.id === reply.id)?.ordinal,
+      taken + items.length,
+    );
     assert.deepEqual(
       yield* sql`SELECT ordinal FROM orchestration_v2_projection_turn_items
         WHERE thread_id = ${sourceId} GROUP BY ordinal HAVING COUNT(*) > 1`,
@@ -769,10 +773,11 @@ it.effect("a thread with an unknown item continues, replays its commands and for
     const runId = RunId.make(`run:${sourceId}:1`);
     yield* insertUnknownItem(sourceId, "unknown", runId, 1_900_000, "waiting");
     // The command that created the thread also left an item event only another build knows.
-    yield* sql`INSERT INTO orchestration_events (event_id, aggregate_kind, stream_id, stream_version,
+    // Sequence 0 is free: the running server numbers its own events without reading the table.
+    yield* sql`INSERT INTO orchestration_events (sequence, event_id, aggregate_kind, stream_id, stream_version,
         event_type, occurred_at, command_id, actor_kind, payload_json, metadata_json,
         application_event_version)
-      VALUES ('event:unknown', 'thread', ${sourceId}, 1000, 'turn-item.updated',
+      VALUES (0, 'event:unknown', 'thread', ${sourceId}, 1000, 'turn-item.updated',
         '2026-01-01T00:00:01.000Z', ${create.commandId}, 'server',
         ${unknownPayload(sourceId, "unknown", runId, 1_900_000, "waiting")}, '{}', 2)`;
 

@@ -2797,7 +2797,7 @@ it.effect("a delegated result found during startup recovery leaves the parent a 
     yield* Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const outbox = yield* EffectOutbox.EffectOutboxV2;
-      yield* orchestrator.streamStoredEventsFrom().pipe(
+      yield* (yield* EventSink.EventSinkV2).stream().pipe(
         Stream.filter(
           ({ event }) =>
             event.type === "message.updated" &&

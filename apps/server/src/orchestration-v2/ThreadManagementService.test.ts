@@ -3649,10 +3649,11 @@ it.effect.each([
           streamStoredEventsFrom: (input) =>
             input?.throughSequence !== undefined
               ? Stream.empty
-              : Stream.fromEffect(Deferred.succeed(subscribed, undefined)).pipe(
-                  Stream.drain,
-                  Stream.concat(Stream.fromQueue(events)),
-                ),
+              : Stream.fromEffect(
+                  Deferred.succeed(subscribed, undefined).pipe(
+                    Effect.andThen(input?.liveOnly ?? Effect.void),
+                  ),
+                ).pipe(Stream.drain, Stream.concat(Stream.fromQueue(events))),
           getThreadRecords: (_threadId, _fields, filter) =>
             Effect.sync(
               () =>

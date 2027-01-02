@@ -2346,6 +2346,13 @@ it.layer(layerContinuationWorkerTest)("interrupted completion wakes", (it) => {
       Stream.take(1),
       Stream.runDrain,
     );
+    // That update reaches the test before its retry is armed. A command waits for the same lock.
+    yield* (yield* Orchestrator.OrchestratorV2).dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make(`command:${wake.id}:settled`),
+      threadId: wake.threadId,
+      title: "Settled",
+    });
   });
   const wakeOrigin = (threadId: ThreadId) => RunId.make(`${threadId}-origin`);
   const startFirstWake = Effect.fn("startFirstWake")(function* (key: string) {
@@ -5710,7 +5717,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
               (event.type === "run.created" || event.type === "run.updated") &&
               event.threadId === threadId &&
               event.payload.userMessageId === messageId &&
-              (event.payload.status !== "queued" || event.payload.queueHeld !== undefined),
+              (event.payload.status !== "queued" || event.payload.queueHeld === true),
           ),
           Stream.take(1),
           Stream.runDrain,
