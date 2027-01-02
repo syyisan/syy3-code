@@ -1841,7 +1841,9 @@ function makeInert(node: Root | Element) {
     }
     if (
       child.tagName === "code" &&
-      String(child.properties.className ?? "").includes("language-mermaid")
+      [child.properties.className]
+        .flat()
+        .some((name) => String(name).toLowerCase() === "language-mermaid")
     ) {
       child.properties.className = ["language-text"];
     }

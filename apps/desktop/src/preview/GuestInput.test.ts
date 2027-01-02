@@ -2,6 +2,10 @@ import * as NodeVM from "node:vm";
 
 import { describe, expect, it, vi } from "vite-plus/test";
 
+const electron = vi.hoisted(() => ({ fromId: vi.fn<(id: number) => unknown>() }));
+
+vi.mock("electron", () => ({ webContents: { fromId: electron.fromId } }));
+
 import {
   routeKeysToFrame,
   routeMouseToFrame,
@@ -281,6 +285,62 @@ describe("preview guest input", () => {
       stuckPressEnds.resolve();
       await stuck;
       expect(Object.keys(context)).toEqual(["document", "window"]);
+    },
+  );
+
+  it.each([
+    { personTab: "shown", ariaHidden: null, handedBack: true },
+    { personTab: "hidden meanwhile", ariaHidden: "true", handedBack: false },
+  ])(
+    "returns the keyboard to the page the person was in after a press in another tab ($personTab)",
+    async ({ ariaHidden, handedBack }) => {
+      const document = { activeElement: {} as object, body: {} };
+      const preview = (id: number) => ({
+        tagName: "WEBVIEW",
+        isConnected: true,
+        ariaHidden: id === 7 ? ariaHidden : null,
+        getWebContentsId: () => id,
+        blur: () => {
+          document.activeElement = document.body;
+        },
+      });
+      const person = preview(7);
+      const agent = preview(8);
+      document.activeElement = person;
+      const context = NodeVM.createContext({ document, window: new EventTarget() });
+      const host = {
+        isDestroyed: () => false,
+        executeJavaScript: async (script: string) => NodeVM.runInContext(script, context),
+      };
+      const personCommand = vi.fn(async () => ({}));
+      electron.fromId.mockReset().mockReturnValue({
+        debugger: { sendCommand: personCommand },
+        focusedFrame: null,
+      });
+      const debuggee = {
+        sendCommand: async () => {
+          document.activeElement = agent;
+          return {};
+        },
+      };
+      await sendPageCommand(
+        { id: 8, focusedFrame: null, hostWebContents: host } as unknown as Electron.WebContents,
+        debuggee as unknown as Electron.Debugger,
+        "Input.dispatchMouseEvent",
+        { type: "mousePressed", x: 10, y: 10, button: "left" },
+      );
+      expect(document.activeElement).toBe(document.body);
+      if (!handedBack) {
+        expect(electron.fromId).not.toHaveBeenCalled();
+        return;
+      }
+      expect(electron.fromId).toHaveBeenCalledExactlyOnceWith(7);
+      expect(personCommand).toHaveBeenCalledExactlyOnceWith("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x: -1,
+        y: -1,
+        button: "none",
+      });
     },
   );
 

@@ -181,8 +181,26 @@ const {
   writeClipboard: vi.fn(async () => undefined),
 }));
 
+const waylandCapture = vi.hoisted(() => ({
+  platform: "",
+  attach: vi.fn(),
+  sendCommand: vi.fn(async () => ({})),
+  close: vi.fn(),
+}));
+
 vi.mock("electron", () => ({
-  app: { getPath: vi.fn() },
+  app: {
+    getPath: vi.fn(),
+    commandLine: { getSwitchValue: () => waylandCapture.platform },
+  },
+  WebContentsView: class {
+    readonly webContents = {
+      debugger: { attach: waylandCapture.attach, sendCommand: waylandCapture.sendCommand },
+      isDestroyed: () => false,
+      close: waylandCapture.close,
+    };
+    setVisible() {}
+  },
   BrowserWindow: browserWindowConstructor,
   // oxlint-disable-next-line typescript/no-extraneous-class -- This constructor-only mock implements the browser ClipboardItem API.
   ClipboardItem: class {
@@ -2313,6 +2331,40 @@ describe("PreviewManager", () => {
           expect(wc.setBackgroundThrottling.mock.calls).toEqual([[false], [true]]);
         }),
       ),
+  );
+
+  effectIt.effect.each([
+    { ozone: "wayland", views: 1 },
+    { ozone: "x11", views: 0 },
+  ])("keeps the window drawing during a capture only on Wayland ($ozone)", ({ ozone, views }) =>
+    withManager(
+      (manager) =>
+        Effect.gen(function* () {
+          waylandCapture.platform = ozone;
+          yield* Effect.addFinalizer(() => Effect.sync(() => (waylandCapture.platform = "")));
+          waylandCapture.close.mockClear();
+          const { capturePage, image, capture } = yield* setupStill(manager);
+          const shot = Promise.withResolvers<typeof image>();
+          capturePage.mockResolvedValueOnce(image).mockReturnValueOnce(shot.promise);
+          const addChildView = vi.fn();
+          yield* manager.setMainWindow({
+            isDestroyed: () => false,
+            once: vi.fn(),
+            off: vi.fn(),
+            contentView: { addChildView },
+            webContents: { setBackgroundThrottling: vi.fn() },
+          } as never);
+          const running = yield* capture.pipe(Effect.forkChild({ startImmediately: true }));
+          yield* TestClock.adjust(0);
+          expect(addChildView).toHaveBeenCalledTimes(views);
+          expect(waylandCapture.close).not.toHaveBeenCalled();
+          shot.resolve(image);
+          yield* Fiber.join(running);
+          expect(addChildView).toHaveBeenCalledTimes(views);
+          expect(waylandCapture.close).toHaveBeenCalledTimes(views);
+        }),
+      "linux",
+    ),
   );
 
   effectIt.effect("keeps picture-in-picture rendering after a still image completes", () =>

@@ -296,6 +296,37 @@ describe("bounded binary previews", () => {
     }
   });
 
+  it("keeps an archive entry focused with the keyboard below the column headings", async () => {
+    const zip = new JSZip();
+    for (let index = 0; index < 60; index++) {
+      zip.file(`entry-${String(index).padStart(2, "0")}.txt`, "text");
+    }
+    const src = URL.createObjectURL(await zip.generateAsync({ type: "blob" }));
+    try {
+      await using screen = await render(
+        <div style={{ display: "flex", flexDirection: "column", height: 300, width: 500 }}>
+          <BinaryViewer src={src} name="many.zip" kind="archive" />
+        </div>,
+      );
+      const entries = () => [
+        ...screen.container.querySelectorAll<HTMLButtonElement>("tbody button"),
+      ];
+      await vi.waitFor(() => expect(entries()).toHaveLength(60), 10_000);
+      const list = screen.container.querySelector("table")!.parentElement!;
+      const headings = screen.container.querySelector("thead th")!.getBoundingClientRect();
+      const top = () => entries()[20]!.getBoundingClientRect().top;
+      // Scrolled so that the sticky headings cover the entry Shift+Tab goes to next.
+      list.scrollTop += top() - headings.top;
+      expect(top()).toBeLessThan(headings.bottom);
+      entries()[21]!.focus({ preventScroll: true });
+      await userEvent.tab({ shift: true });
+      expect(document.activeElement).toBe(entries()[20]);
+      expect(top()).toBeGreaterThanOrEqual(headings.bottom);
+    } finally {
+      URL.revokeObjectURL(src);
+    }
+  });
+
   it("names archive folders whose paths have leading slashes, repeated slashes or ./", async () => {
     const bytes = new Uint8Array(4608);
     const write = (offset: number, value: string) =>
@@ -2959,7 +2990,9 @@ it("toggles a Mermaid attachment between diagram and source through the lazy pre
 
 it("finds text in a rendered Markdown attachment while focus is on the panel header", async () => {
   const file = new Blob(
-    ["# Notes\n\nThe **quarter**master signs.\n\nA second quartermaster waits.\n"],
+    [
+      "# Notes\n\nThe **quarter**master signs.\n\nA second quartermaster waits.\n\nQuartermaster.\n",
+    ],
     { type: "text/markdown" },
   );
   await using screen = await render(
@@ -2978,14 +3011,32 @@ it("finds text in a rendered Markdown attachment while focus is on the panel hea
   await userEvent.keyboard("{ControlOrMeta>}f{/ControlOrMeta}");
   const find = screen.getByRole("searchbox", { name: "Find in file" });
   await expect.element(find).toHaveFocus();
-  // The first match starts in bold text and ends outside it.
-  await userEvent.keyboard("quartermaster");
-  await expect.element(screen.getByRole("search")).toHaveTextContent("1/2");
-  await userEvent.keyboard("{Enter}");
-  await expect.element(screen.getByRole("search")).toHaveTextContent("2/2");
-  // The match styles in index.css apply only under this marker.
   const marked = () => document.querySelector("[data-file-find-highlights]");
+  // Whitespace-only queries do not start a search, paint space highlights, or show a count.
+  await userEvent.keyboard("   ");
+  await vi.waitFor(() => expect(screen.getByRole("search").element().textContent).toBe(""));
+  expect(marked()).toBeNull();
+  expect(CSS.highlights.get("t3-file-find")?.size ?? 0).toBe(0);
+  await expect.element(screen.getByRole("button", { name: "Next match" })).toBeDisabled();
+  // The first match starts in bold text and ends outside it.
+  await find.fill("quartermaster");
+  await expect.element(screen.getByRole("search")).toHaveTextContent("1/3");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(screen.getByRole("search")).toHaveTextContent("2/3");
+  // The match styles in index.css apply only under this marker.
   expect(marked()?.textContent).toContain("A second quartermaster waits.");
+  // Literal leading/trailing spaces on meaningful queries exclude the standalone "Quartermaster." match.
+  await find.fill(" quartermaster");
+  await expect.element(screen.getByRole("search")).toHaveTextContent("1/2");
+  await find.fill("quartermaster ");
+  await expect.element(screen.getByRole("search")).toHaveTextContent("1/2");
+  await find.fill(" ");
+  await vi.waitFor(() => expect(screen.getByRole("search").element().textContent).toBe(""));
+  expect(marked()).toBeNull();
+  expect(CSS.highlights.get("t3-file-find")?.size ?? 0).toBe(0);
+  await expect.element(screen.getByRole("button", { name: "Next match" })).toBeDisabled();
+  await find.fill("quartermaster");
+  await expect.element(screen.getByRole("search")).toHaveTextContent("1/3");
   // Finding again from a step button must not make that soon-unmounted button the return target.
   await userEvent.click(screen.getByRole("button", { name: "Next match" }));
   await userEvent.keyboard("{ControlOrMeta>}f{/ControlOrMeta}");
