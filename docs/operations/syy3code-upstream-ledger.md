@@ -383,6 +383,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1162 Windows の起動、ファイル監視、スレッド移動とマイク音量](upstream-ledger/1162.md)
 - [#1166 再起動の復旧と待ち行列](upstream-ledger/syy3-1166-restart-queue.md)
 - [#1161 Linux の起動、終了、更新の修正](upstream-ledger/syy3-1161.md)
+- [#1296 終了・強制停止・復旧](upstream-ledger/syy3-1296-shutdown.md)
 - [#954 の組 F: 予約タスクとワークフロー](upstream-ledger/syy3-954-f.md)
 - [#954 の組 G: デバイスの案内](upstream-ledger/syy3-954-g.md)
 - [#954 の組 H: プレビュー・図・テーマ・録画](upstream-ledger/syy3-954-h.md)

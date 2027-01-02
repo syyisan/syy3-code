@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   ComposerContextId,
+  ContextHandoffId,
   ContextTransferId,
   EnvironmentId,
   MessageId,
@@ -960,3 +961,29 @@ it.effect("portable fork history keeps history past a restarted scheduled fresh 
     ]);
   }),
 );
+
+it("does not take a summary retired unsent as proof that a session was lost", () => {
+  const providerThreadId = ProviderThreadId.make("provider-thread:legacy");
+  const now = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
+  const summary = {
+    id: ContextHandoffId.make("handoff:legacy"),
+    threadId: ThreadId.make("thread:legacy"),
+    targetRunId: RunId.make("run:2"),
+    fromProviderThreadIds: [providerThreadId],
+    toProviderThreadId: providerThreadId,
+    coveredRunOrdinals: { from: 1, to: 1 },
+    strategy: "full_thread_summary" as const,
+    summaryMessageId: null,
+    summaryText: "",
+    createdByProviderInstanceId: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  // Older attempts did not record their native session.
+  const lost = (handoff: Parameters<typeof ContextHandoffService.isRecoverySummary>[0]) =>
+    ContextHandoffService.ranInLostSession({ providerThreadId }, 1, "native:1", [handoff]);
+  const delivery = { nativeThreadId: "native:1", status: "inline" as const, itemIds: [] };
+  assert.isFalse(lost({ ...summary, status: "superseded" }));
+  assert.isTrue(lost({ ...summary, status: "superseded", delivery }));
+  assert.isTrue(lost({ ...summary, status: "ready" }));
+});

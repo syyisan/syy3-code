@@ -707,6 +707,7 @@ interface HarnessOptions {
   readonly pullRequestSummary?: PullRequestService.PullRequestService["Service"]["summary"];
   readonly resolveRepositoryIdentity?: RepositoryIdentityResolver.RepositoryIdentityResolver["Service"]["resolve"];
   readonly existingWorktreePaths?: ReadonlyArray<string>;
+  readonly damagedThreadIds?: ReadonlySet<ThreadId>;
   readonly unreadablePaths?: ReadonlyArray<string>;
   readonly onExists?: (path: string) => Effect.Effect<void>;
   readonly onDispatch?: (command: AutoSettleCommand) => Effect.Effect<void>;
@@ -856,13 +857,12 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
               ),
           ),
         ),
-      getShellSnapshot: (snapshotOptions) => {
-        if (options.projections) return options.projections.getShellSnapshot(snapshotOptions);
+      getWorktreeUse: (projectId, worktreePath, isUsed) => {
+        if (options.projections) {
+          return options.projections.getWorktreeUse(projectId, worktreePath, isUsed);
+        }
         const inWorktree = (options.currentThreads ?? []).filter(
-          (thread) =>
-            thread.deletedAt === null &&
-            (snapshotOptions?.worktreePath === undefined ||
-              thread.worktreePath === snapshotOptions.worktreePath),
+          (thread) => thread.deletedAt === null && thread.worktreePath === worktreePath,
         );
         // Settle scripts read only ids, lineage and settlement fields from these shells.
         const shells = (archived: boolean) =>
@@ -870,10 +870,13 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
             (thread) => (thread.archivedAt !== null) === archived,
           ) as unknown as ReadonlyArray<OrchestrationV2ThreadShell>;
         return Effect.succeed({
-          schemaVersion: 1,
-          snapshotSequence: 0,
-          threads: shells(false),
-          archivedThreads: shells(true),
+          worktree: {
+            schemaVersion: 1,
+            snapshotSequence: 0,
+            threads: shells(false),
+            archivedThreads: shells(true),
+          },
+          unknownThreadIds: [...(options.damagedThreadIds ?? [])],
         });
       },
       getThread: (threadId) => {
@@ -3037,6 +3040,49 @@ describe("ThreadSettlementServiceV2 terminals", () => {
         );
         yield* service.drain;
         assert.isTrue(Option.isNone(yield* Queue.poll(fixture.scriptRuns)));
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("holds a settle script while a damaged thread may use its worktree", () =>
+    Effect.gen(function* () {
+      const settled = appThread("settled-beside-damaged", "settled", "/worktrees/damaged");
+      const other = appThread("other-thread", "active", "/worktrees/other");
+      const damagedThreadIds = new Set([ThreadId.make("damaged-thread")]);
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([]),
+        currentThreads: [settled, other],
+        existingWorktreePaths: ["/worktrees/damaged"],
+        damagedThreadIds,
+        onScriptRun: (input) =>
+          Effect.succeed({
+            status: "started",
+            scriptId: "clean",
+            scriptName: "Clean",
+            scriptCommand: "clean",
+            terminalId: `settle-${input.threadId}`,
+            cwd: input.worktreePath,
+            async: true,
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        yield* fixture.publishEvent(settledEvent(settled));
+        yield* service.drain;
+        assert.isTrue(Option.isNone(yield* Queue.poll(fixture.scriptRuns)));
+
+        // Repaired, moved or deleted: the next thread change checks the held script again.
+        damagedThreadIds.clear();
+        yield* fixture.publishEvent({
+          id: EventId.make("event:other-thread:renamed"),
+          type: "thread.metadata-updated",
+          threadId: other.id,
+          occurredAt: other.createdAt,
+          payload: other,
+        });
+        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, settled.id);
       }).pipe(Effect.provide(fixture.layer));
     }),
   );

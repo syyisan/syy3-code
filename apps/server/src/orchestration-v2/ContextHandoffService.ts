@@ -7,6 +7,7 @@ import {
   OrchestrationV2ContextHandoff,
   type OrchestrationV2TurnItem,
   type OrchestrationV2Run,
+  type OrchestrationV2RunAttempt,
   type OrchestrationV2ThreadProjection,
   ProviderInstanceId,
   ProviderThreadId,
@@ -370,6 +371,29 @@ export function makeSideChatContext(input: {
     footer,
   ].join("\n");
 }
+
+/** The summary that moves a thread to a fresh session of the same provider after its own was lost. */
+export const isRecoverySummary = (handoff: OrchestrationV2ContextHandoff): boolean =>
+  handoff.strategy === "full_thread_summary" &&
+  // Retired unsent, because the session still held its turns.
+  !(handoff.status === "superseded" && handoff.delivery === undefined) &&
+  handoff.fromProviderThreadIds.includes(handoff.toProviderThreadId);
+
+/** Whether the session a turn ran in was lost since, so the current one never held it natively. */
+export const ranInLostSession = (
+  attempt: Pick<OrchestrationV2RunAttempt, "providerThreadId" | "nativeThreadId">,
+  runOrdinal: number,
+  currentNativeThreadId: string | null | undefined,
+  handoffs: ReadonlyArray<OrchestrationV2ContextHandoff>,
+): boolean =>
+  (attempt.nativeThreadId === undefined || attempt.nativeThreadId !== currentNativeThreadId) &&
+  handoffs.some(
+    (handoff) =>
+      handoff.toProviderThreadId === attempt.providerThreadId &&
+      isRecoverySummary(handoff) &&
+      handoff.coveredRunOrdinals.from <= runOrdinal &&
+      handoff.coveredRunOrdinals.to >= runOrdinal,
+  );
 
 /** Side chat context is prepended to the provider prompt, never replayed as budgeted history. */
 export const isSideChatContextHandoff = (handoff: OrchestrationV2ContextHandoff): boolean =>

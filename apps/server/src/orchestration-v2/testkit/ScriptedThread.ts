@@ -9,6 +9,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2ServerCommand,
+  type ProviderSessionId,
   type RunAttemptId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -48,6 +49,7 @@ export const make = Effect.fn("ScriptedThread.make")(function* (
 ) {
   const cwd = yield* checkpointWorkspace(name);
   const started: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+  const closedSessions: Array<ProviderSessionId> = [];
   let nativeThreads = 0;
   const usage = new Map<RunAttemptId, OrchestrationV2ProviderTurn["tokenUsage"]>();
   const interrupts: Array<ProviderAdapter.ProviderAdapterV2InterruptInput> = [];
@@ -115,6 +117,9 @@ export const make = Effect.fn("ScriptedThread.make")(function* (
         const now = yield* DateTime.now;
         const opened = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event, Cause.Done>();
         events = opened;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => closedSessions.push(input.providerSessionId)),
+        );
         return {
           instanceId,
           driver,
@@ -217,11 +222,13 @@ export const make = Effect.fn("ScriptedThread.make")(function* (
   return {
     driver,
     started,
+    closedSessions,
     interrupts,
     drain,
     dispatch,
     settle,
     emit,
+    offerEnd,
     send,
     providerTurnId,
     projection: Effect.fnUntraced(function* (threadId: ThreadId) {
