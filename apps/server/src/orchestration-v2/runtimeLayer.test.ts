@@ -56,6 +56,7 @@ import {
 } from "@t3tools/contracts";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -7078,12 +7079,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       tool: true,
       wakes: ["#20: closed, stopped watching"],
     },
-    // A tool call that failed merged nothing, though some providers report it as completed.
+    // A tool call that failed merged nothing.
     {
       name: "failed-tool",
-      status: "completed",
+      status: "failed",
       tool: true,
-      output: { isError: true, content: [{ type: "text", text: "PR #19 is already merged." }] },
       wakes: ["#19: merged, stopped watching", "#20: closed, stopped watching"],
     },
     // A merge command that failed ended nothing itself.
@@ -7232,21 +7232,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
               startedAt: at,
               completedAt: status === "completed" ? at : null,
               updatedAt: at,
-              ...("tool" in row
-                ? {
-                    type: "dynamic_tool" as const,
-                    toolName: "mcp__t3-code__pull_request_merge",
-                    input: { number: 19, expectedHeadSha: "abc1234" },
-                    ...("output" in row && status !== "running" ? { output: row.output } : {}),
-                  }
-                : {
-                    type: "command_execution" as const,
-                    input: "gh pr merge 19 --squash",
-                    ...(status === "running" ? {} : row),
-                  }),
+              type: "command_execution" as const,
+              input: "gh pr merge 19 --squash",
+              ...(status === "running" ? {} : row),
             },
           }));
-        const reactor = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
+        const ends = yield* Layer.build(AgentPullRequestEnds.layer);
+        const reactor = yield* PullRequestWatchReactor.make.pipe(
+          Effect.provide(Layer.merge(host, Layer.succeedContext(ends))),
+        );
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         yield* reactor.start();
         // The first sweep has read both as open, and has not recorded that yet.
@@ -7254,11 +7248,29 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         yield* Queue.take(detailReads);
 
         // While the agent merges #19, someone else closes #20.
-        yield* PubSub.publish(agentEvents, yield* command("running"));
+        const hostMerged = yield* Deferred.make<void, "refused">();
+        if ("tool" in row) {
+          // The tool reports its own merge, which the timeline may not show.
+          yield* Context.get(ends, AgentPullRequestEnds.AgentPullRequestEnds)
+            .trackMerge(
+              threadId,
+              new Set(["github.com/pingdotgg/t3code#19"]),
+              Deferred.await(hostMerged),
+            )
+            .pipe(Effect.exit, Effect.forkScoped({ startImmediately: true }));
+        } else {
+          yield* PubSub.publish(agentEvents, yield* command("running"));
+        }
         states.set(19, "merged");
         states.set(20, "closed");
         // The command's end reads the thread's watches in full, after that sweep.
-        yield* PubSub.publish(agentEvents, yield* command(ended));
+        if ("tool" in row) {
+          yield* ended === "failed"
+            ? Deferred.fail(hostMerged, "refused")
+            : Deferred.succeed(hostMerged, undefined);
+        } else {
+          yield* PubSub.publish(agentEvents, yield* command(ended));
+        }
         yield* Deferred.await(agentRead);
         yield* TestClock.adjust("1 second");
         yield* Queue.take(detailReads);

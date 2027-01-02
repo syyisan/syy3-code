@@ -34,6 +34,7 @@ import * as Schema from "effect/Schema";
 import * as GitManager from "../../../git/GitManager.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import * as AgentPullRequestEnds from "../../../orchestration-v2/AgentPullRequestEnds.ts";
 import * as PullRequestSyncReactor from "../../../orchestration-v2/PullRequestSyncReactor.ts";
 import { PULL_REQUEST_ENDED_CLOSING } from "../../../orchestration-v2/pullRequestWatch.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
@@ -436,6 +437,7 @@ const make = Effect.gen(function* () {
   const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
   const watches = yield* PullRequestWatchService.PullRequestWatchService;
   const gitVcs = yield* GitVcsDriver.GitVcsDriver;
+  const agentEnds = yield* AgentPullRequestEnds.AgentPullRequestEnds;
   const pullRequests = yield* PullRequestService.PullRequestService;
   const pullRequestSync = yield* PullRequestSyncReactor.PullRequestSyncReactor;
   const git = yield* GitManager.GitManager;
@@ -1732,7 +1734,7 @@ const make = Effect.gen(function* () {
           input.stack === true && !(yield* pullRequests.mergeLandsStack(ref))
             ? yield* stackMergeScope(ref, merge, thread)
             : {};
-        const summary = yield* pullRequests
+        const run = pullRequests
           .runAction({
             replyWithSummary: true,
             ...ref,
@@ -1740,6 +1742,15 @@ const make = Effect.gen(function* () {
             ...stack,
           })
           .pipe(Effect.mapError(forgeFailure));
+        // The host merges later for `auto`, which is news to the thread.
+        const summary = yield* input.auto === true
+          ? run
+          : agentEnds.trackMerge(
+              thread.id,
+              // A stack merge also merges the layers below the one it names.
+              input.stack === true ? "any" : new Set([threadPullRequestKeyOf(target)]),
+              run,
+            );
         const mergeResult = (state: PullRequestState) => ({
           ...identityOf(target),
           state,

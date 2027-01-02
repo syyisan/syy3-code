@@ -41,6 +41,7 @@ import {
   type PullRequestTestThread,
   v2PullRequestThread,
 } from "../../../orchestration-v2/testkit/pullRequestFixtures.ts";
+import * as AgentPullRequestEnds from "../../../orchestration-v2/AgentPullRequestEnds.ts";
 import { PULL_REQUEST_ENDED_CLOSING } from "../../../orchestration-v2/pullRequestWatch.ts";
 import * as PullRequestSyncReactor from "../../../orchestration-v2/PullRequestSyncReactor.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
@@ -161,6 +162,7 @@ function makeLink(
 }
 
 interface HarnessOptions {
+  readonly agentEnds?: AgentPullRequestEnds.AgentPullRequestEnds["Service"];
   readonly thread?: PullRequestTestThread | null;
   readonly project?: OrchestrationProjectShell | null;
   readonly reject?: (command: OrchestrationCommand) => string | null;
@@ -203,6 +205,9 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       requestSync: (key) => Ref.update(syncRequests, (recorded) => [...recorded, key.number]),
     }),
     Layer.mock(PullRequestWatchService.PullRequestWatchService)({}),
+    options.agentEnds === undefined
+      ? AgentPullRequestEnds.layer
+      : Layer.succeed(AgentPullRequestEnds.AgentPullRequestEnds, options.agentEnds),
     Layer.mock(ProjectService.ProjectService)({
       getShell: () => Effect.succeed(Option.fromNullishOr(project)),
       listShells: () => Effect.succeed(options.projects ?? (project ? [project] : [])),
@@ -1714,6 +1719,45 @@ describe("source control tools", () => {
           expectedHeadSha: "abc123",
           mergeMethod: "squash",
         },
+      ]);
+    }),
+  );
+
+  it.effect("a merge is tracked as the thread's own while the host makes it, except auto", () =>
+    Effect.gen(function* () {
+      const agentEnds = Context.get(
+        yield* Layer.build(AgentPullRequestEnds.layer),
+        AgentPullRequestEnds.AgentPullRequestEnds,
+      );
+      const tracked: Array<ReadonlyArray<boolean>> = [];
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        agentEnds,
+        pullRequests: {
+          runAction: () =>
+            Effect.sync(() => {
+              const ends = [...(agentEnds.byThread.get(THREAD_ID)?.values() ?? [])];
+              tracked.push(
+                [42, 43].map((number) =>
+                  ends.some((end) =>
+                    AgentPullRequestEnds.endsPullRequest(end, {
+                      host: "github.com",
+                      repository: "t3tools/t3code",
+                      number,
+                    }),
+                  ),
+                ),
+              );
+              return undefined;
+            }),
+          summary: () => Effect.succeed({ state: "open" } as never),
+        },
+      });
+      yield* harness.call("pull_request_merge", { expectedHeadSha: "abc123", auto: true });
+      yield* harness.call("pull_request_merge", { expectedHeadSha: "abc123" });
+      expect(tracked).toEqual([
+        [false, false],
+        [true, false],
       ]);
     }),
   );
