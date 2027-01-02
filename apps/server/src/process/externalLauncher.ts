@@ -39,7 +39,7 @@ import { makeStaleWhileRevalidate } from "../environment/staleWhileRevalidate.ts
 import { unsetImportedCurrentDirectoryLookup } from "./currentDirectoryLookup.ts";
 import * as WindowsShellOpen from "./windowsShellOpen.ts";
 import * as DesktopHostChannel from "../resourceMonitor/DesktopHostChannel.ts";
-import { toHostDrivePath } from "../workspace/hostDrivePath.ts";
+import { gitBashPathToWindows, toHostDrivePath } from "../workspace/hostDrivePath.ts";
 import { WindowsVerbatimSpawn } from "./windowsVerbatimSpawn.ts";
 export {
   ExternalLauncherError,
@@ -1125,12 +1125,13 @@ const launchEditor = Effect.fn("externalLauncher.launchEditor")(function* (
 ) {
   // Clients send `~/` host paths as written, and launches run without a shell to expand them.
   const home = yield* HostProcess.HomeDirectory;
-  const cwd = expandHomePath(input.cwd, home);
-  const projectRoot =
-    input.projectRoot === undefined ? undefined : expandHomePath(input.projectRoot, home);
+  const platform = yield* HostProcess.Platform;
+  const editorPath = (path: string) =>
+    expandHomePath(platform === "win32" ? gitBashPathToWindows(path) : path, home);
+  const cwd = editorPath(input.cwd);
+  const projectRoot = input.projectRoot === undefined ? undefined : editorPath(input.projectRoot);
   const launch = yield* resolveEditorLaunch({ ...input, cwd, projectRoot });
   if (input.editor === "file-manager" && input.reveal === true) {
-    const platform = yield* HostProcess.Platform;
     if (
       platform === "linux" &&
       launch.command === "xdg-open" &&

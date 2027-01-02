@@ -147,6 +147,7 @@ import {
   deriveProviderExtensionStatuses,
   deriveReportedModelSelection,
   formatModelSelectionEffort,
+  makeBackgroundWorkTurnItemsSelector,
   presentProviderStarting,
   limitRecoveryOwnsSnooze,
   threadLimitNoticeResetAt,
@@ -159,6 +160,7 @@ import {
   getUserQueuedThreadRuns,
   hasPendingMergeBack,
   threadCanSteer,
+  threadProviderSwitchAwaitsWorktree,
   threadSupportsProviderHandoff,
 } from "@t3tools/client-runtime/state/thread-workflows";
 import { resolvePendingHandoff } from "@t3tools/client-runtime/handoff";
@@ -281,7 +283,7 @@ import {
   lockSelectionDuringTimelineDrag,
   TIMELINE_SELECTION_DRAG_LOCK_CLASS,
 } from "~/lib/timelineSelectionDragLock";
-import { useThreadPopoutStore } from "~/threadPopoutStore";
+import { onDragEndInAnyWindow, useThreadPopoutStore } from "~/threadPopoutStore";
 import {
   NO_PROVIDER_MODEL_SELECTION,
   providerInstanceEntriesFor,
@@ -352,7 +354,6 @@ import {
   useThreadOutline,
   useThreadNodes,
   useThreadStructureValue,
-  useQuietThreadProjection,
   useQuietThreadVisibleTurnItemsValue,
   useThreadUpdatedAt,
   useThreadLastVisitedAt,
@@ -517,7 +518,6 @@ import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplat
 import { APP_BASE_NAME } from "~/branding";
 
 const EMPTY_PROVIDER_SKILLS: ServerProvider["skills"] = [];
-const EMPTY_TURN_ITEMS: ThreadStructure["turnItems"] = [];
 const EMPTY_RUNS: ThreadStructure["runs"] = [];
 const EMPTY_AUTO_UPDATE_ENVIRONMENTS: ReadonlyArray<EnvironmentPresentation> = [];
 const EMPTY_COMPOSER_BANNER_ITEMS: ReadonlyArray<ComposerBannerStackItem> = [];
@@ -973,10 +973,8 @@ export default function ChatView(props: ChatViewProps) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window dragend listener that clears the workspace file drag state
   useEffect(() => {
     if (!isWorkspaceFileDragActive) return;
-    const clearWorkspaceFileDrag = () => setIsWorkspaceFileDragActive(false);
-    view.addEventListener("dragend", clearWorkspaceFileDrag);
-    return () => view.removeEventListener("dragend", clearWorkspaceFileDrag);
-  }, [isWorkspaceFileDragActive, view]);
+    return onDragEndInAnyWindow(() => setIsWorkspaceFileDragActive(false));
+  }, [isWorkspaceFileDragActive]);
   const prefersPlanSidebarSheet = useRightPanelSheetLayout();
   const isMobileViewport = useMediaQuery("max-sm");
   // Focusing the composer without a tap raises the on-screen keyboard on touch devices.
@@ -1129,7 +1127,9 @@ export default function ChatView(props: ChatViewProps) {
   const sideThreadKind = serverThread === null ? null : sideThreadKindOf(serverThread.source);
   const isProviderSubagent =
     sideThreadKind !== null && sideThreadComposer(sideThreadKind) === "read-only";
-  const supportsProviderSwitchingViaHandoff = threadSupportsProviderHandoff(serverProjection);
+  // A queued message hands off when its own turn starts, so the running turn never locks its edit.
+  const supportsProviderSwitchingViaHandoff =
+    queuedRunEdit.isEditing || threadSupportsProviderHandoff(serverProjection);
   const activeLatestRun = isServerThread ? serverLatestRun : (activeThread?.latestRun ?? null);
   const activeActivityRun = isServerThread ? serverActivityRun : (activeThread?.latestRun ?? null);
   const activeRuntime = isServerThread ? serverRuntime : (activeThread?.runtime ?? null);
@@ -1501,6 +1501,7 @@ export default function ChatView(props: ChatViewProps) {
   const logicalProjectEnvironments = useLogicalProjectEnvironments(
     activeProject,
     activeProjectIsScratch && draftId !== null,
+    draftId !== null,
   );
   const hasMultipleEnvironments = logicalProjectEnvironments.length > 1;
   const canAutoBalanceEnvironments = hasMultipleEnvironments && !activeProjectIsScratch;
@@ -1844,10 +1845,10 @@ export default function ChatView(props: ChatViewProps) {
     selectPendingBackgroundTasks,
   );
   const pendingBackgroundTasks = shellBackgroundTasks ?? projectedBackgroundTasks;
-  // The background work line shows each task's own item, so it follows the items while it shows.
-  const backgroundWorkTurnItems =
-    useQuietThreadProjection(pendingBackgroundTasks.length > 0 ? routeThreadDetailRef : null)
-      ?.projection.turnItems ?? EMPTY_TURN_ITEMS;
+  const backgroundWorkTurnItems = useThreadStructureValue(
+    pendingBackgroundTasks.length > 0 ? routeThreadDetailRef : null,
+    makeBackgroundWorkTurnItemsSelector(pendingBackgroundTasks),
+  );
   const activeWorkStartedAt =
     deriveActiveWorkStartedAt(activeActivityRun, activeRuntime, localDispatchStartedAt) ??
     runlessWorkStartedAt;
@@ -3612,6 +3613,7 @@ export default function ChatView(props: ChatViewProps) {
     providerStatuses,
     lockedProvider,
     supportsProviderSwitchingViaHandoff,
+    providerSwitchAwaitsWorktree: threadProviderSwitchAwaitsWorktree(serverProjection),
     multipleModelSelections,
     runtimeMode,
     isLocalDraftThread,
@@ -3864,7 +3866,11 @@ export default function ChatView(props: ChatViewProps) {
           isSavingEdit={queuedRunEdit.isSaving}
           workspaceMissing={missingWorkspace !== null}
           editBlockedReason={queuedRunEditBlockedReason(
-            { openQuestionCount: pendingUserInputs.length },
+            {
+              openQuestionCount: pendingUserInputs.length,
+              // The edited message's own row offers Cancel instead of Edit.
+              otherEditOpen: queuedRunEdit.isEditing,
+            },
             messages,
           )}
           onEditQueuedRun={queuedRunEdit.beginEdit}

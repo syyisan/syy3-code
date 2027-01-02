@@ -1878,6 +1878,42 @@ describe("PullRequestSyncReactor", () => {
     }),
   );
 
+  it.effect("takes the host's address for a link only when it still names that link", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const linkUrl = (number: number) => `http://127.0.0.1:3000/owner/repository/pulls/${number}`;
+      const subpathUrl = "http://127.0.0.1:3000/gitea/owner/repository/pulls/6";
+      const linkedThread = (id: string, number: number) =>
+        makeThread(id, {
+          pullRequests: [makeLink(number, null, { host: "127.0.0.1:3000", url: linkUrl(number) })],
+        });
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([linkedThread("other-host", 5), linkedThread("subpath", 6)]),
+        summary: (input) =>
+          Effect.succeed(
+            makeSummary(input, {
+              provider: SourceControlProviderKind.make("forgejo"),
+              url: input.number === 5 ? "http://forgejo:3000/owner/repository/pulls/5" : subpathUrl,
+              state: "merged",
+              mergedAt: "2026-08-27T00:00:00.000Z",
+            }),
+          ),
+      });
+
+      yield* Effect.gen(function* () {
+        yield* startAndSweep(fixture);
+        const commands = yield* Ref.get(fixture.syncCommands);
+        assert.sameDeepMembers(
+          commands.map((command) => [command.number, command.url, command.snapshot.state]),
+          [
+            [5, undefined, "merged"],
+            [6, subpathUrl, "merged"],
+          ],
+        );
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
   it.effect("keeps existing snapshots and continues when the host fails", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(NOW));
@@ -2362,6 +2398,49 @@ describe("PullRequestSyncReactor", () => {
       input:
         'gh pr create --base main --head feature --title "fix: 7 things" --body-file /tmp/body.md',
       output: "https://github.com/owner/repository/pull/124\n",
+      linked: [124],
+    },
+    {
+      name: "a create that runs every command by its full path",
+      input: "/opt/homebrew/bin/gh api user && /usr/bin/env /opt/homebrew/bin/gh pr create --fill",
+      output: "https://github.com/owner/repository/pull/124",
+      linked: [124],
+    },
+    {
+      name: "a create after reading the signed-in user",
+      input: "gh api user -q .login && gh pr create --fill",
+      output: "octocat\nhttps://github.com/owner/repository/pull/124",
+      linked: [124],
+    },
+    {
+      name: "a hidden create after printing the signed-in user's website",
+      input: "gh api user --jq .blog && gh pr create --fill >/dev/null",
+      output: "https://github.com/owner/repository/pull/124",
+      linked: [],
+    },
+    {
+      name: "a hidden create after filtering a captured account response",
+      input:
+        'profile=$(\n  gh api user\n)\njq -r .blog <<< "$profile" && gh pr create --fill >/dev/null',
+      output: "https://github.com/owner/repository/pull/124",
+      linked: [],
+    },
+    {
+      name: "a create alongside a gh api endpoint under user",
+      input: "gh api user/repos && gh pr create --fill",
+      output: "https://github.com/owner/repository/pull/124",
+      linked: [],
+    },
+    {
+      name: "a token read by a command",
+      input: "GH_TOKEN=$(gh auth token --user work) gh pr create --fill",
+      output: "https://github.com/owner/repository/pull/124",
+      linked: [124],
+    },
+    {
+      name: "a create that unsets a token for the command",
+      input: "env -u GITHUB_TOKEN gh pr create --fill",
+      output: "https://github.com/owner/repository/pull/124",
       linked: [124],
     },
     {

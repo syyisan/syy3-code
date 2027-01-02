@@ -48,7 +48,7 @@ vi.mock(import("../../state/orchestration"), async (original) => {
 });
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
-  useThreadProjection: () => null,
+  useThreadOutline: () => null,
   useThreadRelationshipShells: () => [child],
 }));
 vi.mock(import("../../state/environments"), async (original) => ({

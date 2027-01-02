@@ -1,4 +1,5 @@
 import * as NodeEvents from "node:events";
+import * as NodeNet from "node:net";
 import * as NodeVM from "node:vm";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Playwright download mocks perform real file operations outside the Effect runtime.
 import * as NodeFSP from "node:fs/promises";
@@ -19,6 +20,7 @@ import {
   type PreviewAutomationSnapshotMetadata,
   type PreviewAutomationStatus,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -750,16 +752,61 @@ it.effect("reports a closed tab when it closes during viewer takeover", () =>
       });
       const attaching = yield* browser
         .attachViewer(viewerInput(tabId, true))
-        .pipe(Effect.flip, Effect.forkScoped);
+        .pipe(Effect.forkScoped);
       yield* Effect.promise(() => takingControl.promise);
       context.page.emit("close");
       keyUp.resolve({});
-      expect(yield* Fiber.join(attaching)).toMatchObject({
-        _tag: "ServerBrowserTabNotFoundError",
-        tabId,
-      });
+      const viewer = yield* Fiber.join(attaching);
+      expect(yield* Queue.take(viewer.output)).toEqual({ _tag: "gone" });
     }),
   ).pipe(Effect.provide(layer)),
+);
+
+it.effect.each(["session", "screencast"] as const)(
+  "a viewer whose tab closes while its %s starts hears that the tab is gone",
+  (stuckOn) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const browser = yield* ServerBrowser.ServerBrowser;
+        const manager = yield* Manager.PreviewManager;
+        const { tabId } = yield* manager.open({
+          threadId: scope.thread.threadId,
+          runtime: "server",
+        });
+        yield* browser.attachViewer(viewerInput(tabId, false));
+        const context = contexts[0]!;
+        const reached = Promise.withResolvers<void>();
+        const never = () => {
+          reached.resolve();
+          return new Promise<never>(() => {});
+        };
+        const { newCDPSession } = context;
+        context.newCDPSession = async (target) => {
+          if (stuckOn === "session") return never();
+          const session = await newCDPSession(target);
+          const send = session.send.getMockImplementation()!;
+          session.send.mockImplementation((method, input) =>
+            method === "Page.startScreencast" ? never() : send(method, input),
+          );
+          return session;
+        };
+        const attaching = yield* browser
+          .attachViewer(viewerInput(tabId, true))
+          .pipe(Effect.exit, Effect.forkScoped);
+        yield* Effect.promise(() => reached.promise);
+        context.page.emit("close");
+        const attached = yield* Fiber.join(attaching);
+        if (Exit.isSuccess(attached)) {
+          const outputs = yield* Queue.takeAll(attached.value.output);
+          expect(outputs).toContainEqual({ _tag: "gone" });
+        } else {
+          expect(Cause.squash(attached.cause)).toMatchObject({
+            _tag: "ServerBrowserTabNotFoundError",
+          });
+        }
+        expect(Exit.isSuccess(attached)).toBe(stuckOn === "screencast");
+      }),
+    ).pipe(Effect.provide(layer)),
 );
 
 it.effect("tells the desktop once per thread when its agent turns start and end", () =>
@@ -1426,6 +1473,49 @@ it.effect("a desktop page that loaded before the server attached reports its loa
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect("a desktop page that never finishes loading still reports what it shows", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const events = yield* manager.subscribeEvents;
+      desktopRendersNext = true;
+      desktopSetup = async () => {
+        desktopConnections[0]!.context.page.waitForLoadState.mockReturnValueOnce(
+          new Promise(() => {}),
+        );
+      };
+      desktopPageUrl = "https://example.com/loaded";
+      const opened = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation: "open",
+        input: { reuseExistingTab: false, show: false },
+      });
+      const statuses: unknown[] = [];
+      yield* PubSub.take(events).pipe(
+        Effect.tap((event) =>
+          Effect.sync(() => {
+            if (event.type === "navigated" && event.tabId === opened.tabId)
+              statuses.push(event.snapshot.navStatus);
+          }),
+        ),
+        Effect.forever,
+        Effect.forkScoped,
+      );
+
+      yield* Effect.promise(() =>
+        vi.waitFor(() =>
+          expect(statuses).toContainEqual({
+            _tag: "Success",
+            url: "https://example.com/loaded",
+            title: "test page",
+          }),
+        ),
+      );
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect.each(["none", "during", "after-fragment", "same-url"])(
   "Stop settles an initial navigation with its request event $0",
   (requestTiming) =>
@@ -1884,6 +1974,87 @@ it.effect.each([
         expect(Exit.isSuccess(yield* Fiber.join(yield* send("recordingStop")))).toBe(recording);
       }),
     ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a person keeps control of an agent's tab when its page crashes", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const attach = (sessionId: string) =>
+        browser.attachViewer({ ...viewerInput(tabId, true), sessionId });
+      const act = broker.invoke<void>({
+        scope,
+        tabId,
+        operation: "evaluate",
+        input: { expression: "1" },
+      });
+      const refused = { reason: "humanControl" };
+      yield* (yield* attach("person")).input({ type: "takeControl" });
+      contexts[0]!.page.emit("crash");
+      expect(yield* act.pipe(Effect.flip)).toMatchObject(refused);
+
+      yield* (yield* attach("someone-else")).input({ type: "takeControl" });
+      const returned = yield* attach("person");
+      expect(yield* act.pipe(Effect.flip)).toMatchObject(refused);
+
+      yield* returned.input({ type: "releaseControl" });
+      expect(Exit.isSuccess(yield* act.pipe(Effect.exit))).toBe(true);
+
+      // An agent's close that ran out of time must not close the page that comes back later.
+      desktopRendersNext = true;
+      const desktopTab = PreviewTabId.make(
+        (yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          operation: "open",
+          input: { open: false, reuseExistingTab: false },
+        })).tabId!,
+      );
+      yield* Effect.promise(() => desktopDetachReady.promise);
+      desktopConnections[0]!.context.page.emit("crash");
+      const closing = yield* broker
+        .invoke<void>({ scope, tabId: desktopTab, operation: "close", input: {}, timeoutMs: 1 })
+        .pipe(Effect.flip, Effect.forkScoped({ startImmediately: true }));
+      yield* TestClock.adjust(1);
+      // "Not found" would make the broker forget a tab that is still open.
+      expect(yield* Fiber.join(closing)).toMatchObject({ _tag: "PreviewAutomationTimeoutError" });
+      // So would a status without the tab, and the next open would add a second one.
+      expect(yield* broker.invoke({ scope, operation: "status", input: {} })).toMatchObject({
+        tabId: desktopTab,
+      });
+      const key = { threadId: scope.thread.threadId, tabId: desktopTab };
+      desktopDetaches.emit("detach", key);
+      desktopDetaches.emit("attach", key);
+      yield* broker.invoke<void>({
+        scope,
+        tabId: desktopTab,
+        operation: "evaluate",
+        input: { expression: "1" },
+      });
+      const manager = yield* Manager.PreviewManager;
+      const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
+      expect(sessions.map((session) => session.tabId)).toContain(desktopTab);
+
+      // Closing the tab while an agent waits for its next page must not set it up again.
+      desktopConnections.at(-1)!.context.page.emit("crash");
+      const connections = desktopConnections.length;
+      const waiting = yield* broker
+        .invoke<void>({
+          scope,
+          tabId: desktopTab,
+          operation: "evaluate",
+          input: { expression: "1" },
+        })
+        .pipe(Effect.flip, Effect.forkScoped({ startImmediately: true }));
+      yield* broker.invoke({ scope, tabId: desktopTab, operation: "status", input: {} });
+      yield* manager.close(key);
+      desktopDetaches.emit("detach", key);
+      expect(yield* Fiber.join(waiting)).toMatchObject({
+        _tag: "PreviewAutomationTabNotFoundError",
+      });
+      expect(desktopConnections).toHaveLength(connections);
+    }),
+  ).pipe(Effect.provide(layer)),
 );
 
 it.effect("enforces provider ownership and explicit targets when a session has multiple tabs", () =>
@@ -3126,6 +3297,48 @@ it.effect.each(["agent", "client", "all", "concurrent"] as const)(
         }
       }),
     ).pipe(Effect.provide(layer)),
+);
+
+it.effect("closing a desktop tab does not wait for a page that closed without its report", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      desktopRendersNext = true;
+      const opened = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation: "open",
+        input: { reuseExistingTab: false, open: false },
+      });
+      const page = desktopConnections[0]!.context.page;
+      page.beforeUnload = "listen";
+      page.unloadGate = Promise.withResolvers<void>();
+      const graceEnded = vi.fn();
+      const { setTimeout: startTimer } = globalThis;
+      using _timers = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+        run: () => void,
+        delay?: number,
+      ) =>
+        startTimer(() => {
+          if (delay === 5_000) graceEnded();
+          run();
+        }, delay)) as typeof setTimeout);
+      const closing = yield* manager
+        .close({
+          threadId: testThread.threadId,
+          tabId: PreviewTabId.make(opened.tabId!),
+        })
+        .pipe(Effect.forkScoped);
+      yield* Effect.promise(() => page.pagehideWatched.promise);
+      page.pagehideBinding = null;
+
+      page.unloadGate.resolve();
+
+      yield* Fiber.join(closing);
+      expect(page.isClosed()).toBe(true);
+      expect(graceEnded).not.toHaveBeenCalled();
+    }),
+  ).pipe(Effect.provide(layer)),
 );
 
 it.effect("closing a tab with an unsaved-changes guard still closes it", () =>
@@ -4782,11 +4995,20 @@ it.live("a desktop tab's first snapshot lists what its page logged and requested
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const profile = yield* fs.makeTempDirectoryScoped();
+      // Chromium can write DevToolsActivePort after Playwright's launch resolves, so the port is chosen here.
+      const port = yield* Effect.promise(async () => {
+        const reserved = NodeNet.createServer().listen(0, "127.0.0.1");
+        await new Promise<void>((resolve) => reserved.once("listening", () => resolve()));
+        const { port } = reserved.address() as NodeNet.AddressInfo;
+        reserved.close();
+        await new Promise<void>((resolve) => reserved.once("close", () => resolve()));
+        return port;
+      });
       const desktop = yield* Effect.acquireRelease(
         Effect.promise(() =>
           chromium.launchPersistentContext(profile, {
             headless: true,
-            args: ["--remote-debugging-port=0"],
+            args: [`--remote-debugging-port=${port}`],
           }),
         ),
         (context) => Effect.promise(() => context.close()),
@@ -4802,7 +5024,6 @@ it.live("a desktop tab's first snapshot lists what its page logged and requested
             : route.fulfill({ status: 404 }),
         ),
       );
-      const [port] = (yield* fs.readFileString(`${profile}/DevToolsActivePort`)).split("\n");
       // The desktop loads the page itself, before the server connects to it.
       realDesktopPage = async () => {
         await desktop.pages()[0]!.goto(url, { waitUntil: "networkidle" });

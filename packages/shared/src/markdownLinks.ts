@@ -32,24 +32,25 @@ const ROOT_ONLY_PATH_PATTERN = /^(?:~\/|\.{1,2}\/|\/|[A-Za-z]:[\\/]|\\\\)$/;
 // here was percent-encoded in the link. The final segment is optional so an explicit
 // folder link may end in `/` (`patches/`, `docs/My Folder/`). A bare name with no slash still fails.
 const RELATIVE_FILE_PATH_PATTERN =
-  /^(?:[\p{L}\p{M}\p{N}._$+@()[\]&',!#%?-]+(?: +[\p{L}\p{M}\p{N}._$+@()[\]&',!#%?-]+)*\/)+(?:[\p{L}\p{M}\p{N}._$+@()[\]&',!#%?-]+(?: +[\p{L}\p{M}\p{N}._$+@()[\]&',!#%?-]+)*(?::\d+(?::\d+|-\d+)?)?)?$/u;
+  /^(?:[\p{L}\p{M}\p{N}._$+@()[\]&',!#%?-]+(?: +[\p{L}\p{M}\p{N}._$+@()[\]&',!#%?-]+)*\/)+(?:[\p{L}\p{M}\p{N}._$+@()[\]&',!#%?-]+(?: +[\p{L}\p{M}\p{N}._$+@()[\]&',!#%?-]+)*(?::\d+(?::\d+|[-\u2013]\d+)?)?)?$/u;
 
 // A bare dotfile (`.gitignore`, `.npmrc`) has no name before its only dot.
 const DOTFILE_NAME_PATTERN = /^\.[\p{L}\p{N}][\p{L}\p{M}\p{N}_-]*$/u;
 
 // No `@` here: `me@example.com` is an address, not a file.
 const RELATIVE_FILE_NAME_PATTERN =
-  /^[\p{L}\p{M}\p{N}._$+()[\]&',!#%?-]+(?: +[\p{L}\p{M}\p{N}._$+()[\]&',!#%?-]+)*\.[\p{L}\p{M}\p{N}_-]+(?::\d+(?::\d+|-\d+)?)?$/u;
+  /^[\p{L}\p{M}\p{N}._$+()[\]&',!#%?-]+(?: +[\p{L}\p{M}\p{N}._$+()[\]&',!#%?-]+)*\.[\p{L}\p{M}\p{N}_-]+(?::\d+(?::\d+|[-\u2013]\d+)?)?$/u;
 
 const EXTERNAL_SCHEME_PATTERN = /^([A-Za-z][A-Za-z0-9+.-]*):(.*)$/;
 
-const POSITION_SUFFIX_PATTERN = /:\d+(?::\d+|-\d+)?$/;
+const POSITION_SUFFIX_PATTERN = /:\d+(?::\d+|[-\u2013]\d+)?$/;
 
-const HASH_POSITION_PATTERN = /#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/i;
+const HASH_POSITION_PATTERN = /#L\d+(?:C\d+)?(?:[-\u2013]L?\d+(?:C\d+)?)?$/i;
 
-const INLINE_CODE_POSITION_PATTERN = /(?::\d+(?::\d+|-\d+)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/i;
+const INLINE_CODE_POSITION_PATTERN =
+  /(?::\d+(?::\d+|[-\u2013]\d+)?|#L\d+(?:C\d+)?(?:[-\u2013]L?\d+(?:C\d+)?)?)$/i;
 
-const POSITION_ONLY_PATTERN = /^\d+(?::\d+|-\d+)?$/;
+const POSITION_ONLY_PATTERN = /^\d+(?::\d+|[-\u2013]\d+)?$/;
 
 const INLINE_CODE_WHITESPACE_PATTERN = /\s/;
 
@@ -601,7 +602,11 @@ function parseFilePathLink(path: string, hash: string, isFileUrl = false): FileP
 
 const BACKTICK_RUN_PATTERN = /`+/g;
 
-function collectLineCodeSpans(line: string, spans: string[]) {
+/** `open` and `close` are where the span's two backtick runs start. */
+function visitLineCodeSpans(
+  line: string,
+  visit: (open: number, close: number, ticks: number) => void,
+) {
   const runs = line.includes("`") ? [...line.matchAll(BACKTICK_RUN_PATTERN)] : [];
   if (runs.length < 2) return;
   const runsByLength = new Map<number, number[]>();
@@ -626,8 +631,7 @@ function collectLineCodeSpans(line: string, spans: string[]) {
     cursorByLength.set(length, cursor);
     const close = candidates[cursor];
     if (length === 0 || close === undefined) continue;
-    const span = line.slice(run.index + run[0].length, runs[close]!.index).trim();
-    if (span) spans.push(span);
+    visit(run.index, runs[close]!.index, run[0].length);
     i = close;
     textStart = runs[close]!.index + runs[close]![0].length;
   }
@@ -682,9 +686,29 @@ export function extractInlineCodeSpans(text: string): string[] {
   const inlineMarkdown = copied > 0 ? masked + markdown.slice(copied) : undefined;
   visitMarkdownLines(markdown, (line, start, code) => {
     if (code) return;
-    collectLineCodeSpans(inlineMarkdown?.slice(start, start + line.length) ?? line, spans);
+    const source = inlineMarkdown?.slice(start, start + line.length) ?? line;
+    visitLineCodeSpans(source, (open, close, ticks) => {
+      const span = source.slice(open + ticks, close).trim();
+      if (span) spans.push(span);
+    });
   });
   return spans;
+}
+
+/** Fenced and indented code lines, and inline code that closes on its own line, in text order. */
+export function markdownCodeRanges(text: string) {
+  const ranges: Array<{ start: number; end: number }> = [];
+  if (!/`|~~~| {4}|\t/.test(text)) return ranges;
+  visitMarkdownLines(normalizeLoneCarriageReturns(text), (line, start, code) => {
+    if (code) {
+      ranges.push({ start, end: start + line.length });
+      return;
+    }
+    visitLineCodeSpans(line, (open, close, ticks) => {
+      ranges.push({ start: start + open, end: start + close + ticks });
+    });
+  });
+  return ranges;
 }
 
 function markdownRunEndFinder(markdown: string, delimiter: RegExp) {
@@ -791,6 +815,19 @@ function linkScanSource(text: string) {
   return { markdown: blanked + text.slice(copied), boundaries };
 }
 
+/** Blank code blocks and code spans, keeping every offset. */
+export function blankMarkdownCode(text: string): string {
+  const source = normalizeLoneCarriageReturns(text);
+  const { markdown } = linkScanSource(source);
+  let blanked = "";
+  let cursor = 0;
+  visitLinkTails(source, undefined, (start, end) => {
+    blanked += markdown.slice(cursor, start) + " ".repeat(end - start);
+    cursor = end;
+  });
+  return blanked + markdown.slice(cursor);
+}
+
 // Labels may nest balanced brackets (`[the [docs] guide](...)`), and the composer escapes them
 // (`[\[id\].tsx](...)`), so `\[` and `\]` never count. A blank line ends the paragraph and its labels.
 function visitLinkTails(
@@ -859,6 +896,15 @@ export function inlineCodeRanges(text: string): ReadonlyMap<number, number> {
     ranges.set(start, end);
   });
   return ranges;
+}
+
+/** Where each inline image starts, leaving out escaped ones and those in code. */
+export function markdownImageStarts(text: string): ReadonlySet<number> {
+  const starts = new Set<number>();
+  visitLinkTails(normalizeLoneCarriageReturns(text), (_href, _from, _to, start, image) => {
+    if (image) starts.add(start);
+  });
+  return starts;
 }
 
 export function extractMarkdownLinkHrefs(text: string): string[] {

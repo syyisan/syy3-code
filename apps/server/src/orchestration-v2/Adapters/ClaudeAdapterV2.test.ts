@@ -2642,20 +2642,32 @@ describe("ClaudeAdapterV2 resume compaction", () => {
       assert.isFunction(canUseTool);
       const shellSafetyReason =
         "Dangerous rm operation not ruled out — the shell may read this command differently than it was parsed";
-      for (const [safetyIndex, { askRule, reason }] of [
-        { askRule: false, reason: shellSafetyReason },
-        { askRule: true, reason: shellSafetyReason },
+      const shellCheck = {
+        toolName: "Bash",
+        command: "for pair in a b; do echo $pair; done",
+        askRule: false,
+      };
+      for (const [safetyIndex, { toolName, command, askRule, reason }] of [
+        { ...shellCheck, reason: shellSafetyReason },
+        { ...shellCheck, askRule: true, reason: shellSafetyReason },
         {
-          askRule: false,
+          ...shellCheck,
           reason:
             "Dangerous rm operation on possibly-empty variable path: $TARGET\nUse a literal absolute path instead.",
         },
-        { askRule: false, reason: "This shell -c script runs rm and could not be checked" },
-        { askRule: false, reason: "A permission rule denies a command in this shell -c script" },
+        { ...shellCheck, reason: "This shell -c script runs rm and could not be checked" },
+        { ...shellCheck, reason: "A permission rule denies a command in this shell -c script" },
         {
-          askRule: false,
+          ...shellCheck,
           reason:
             "Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous removal. Read the command, and don't go ahead if you can't tell what it does.",
+        },
+        // Claude Code sends no reason with its PowerShell check.
+        {
+          toolName: "PowerShell",
+          command: "Write-Output '#requires'",
+          askRule: false,
+          reason: undefined,
         },
       ].entries()) {
         const safetyRequest = yield* runtime.events.pipe(
@@ -2666,19 +2678,19 @@ describe("ClaudeAdapterV2 resume compaction", () => {
         const safetySignal = yield* Effect.abortSignal;
         const safetyDecision = yield* Effect.promise(() =>
           canUseTool!(
-            "Bash",
-            { command: "for pair in a b; do echo $pair; done" },
+            toolName,
+            { command },
             {
               signal: safetySignal,
               toolUseID: `tool-shell-safety-${safetyIndex}`,
               requestId: `request-shell-safety-${safetyIndex}`,
-              decisionReason: `\u001b[33m${reason}\u001b[39m`,
+              ...(reason === undefined ? {} : { decisionReason: `\u001b[33m${reason}\u001b[39m` }),
               suppressAlwaysAllowRule: true,
               ...(askRule
                 ? {
                     matchedAskRule: {
                       source: "userSettings" as const,
-                      toolName: "Bash",
+                      toolName,
                       ruleContent: "*",
                     },
                   }
@@ -2698,7 +2710,7 @@ describe("ClaudeAdapterV2 resume compaction", () => {
         if (safety.type === "decision") {
           assert.equal(safety.result?.behavior, "deny");
           if (safety.result?.behavior === "deny") {
-            assert.include(safety.result.message, reason);
+            assert.include(safety.result.message, reason ?? "PowerShell safety check denied");
             assert.notInclude(safety.result.message, "\u001b[");
           }
         } else if (

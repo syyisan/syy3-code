@@ -1531,6 +1531,11 @@ describe("MessagesTimeline work rows", () => {
       }
       expect(region?.querySelector('[aria-hidden="true"]')).toBeNull();
       expect(details?.textContent).not.toMatch(/L\d+-\d+/);
+      // Copy takes the selection's text, which must keep the file's blank lines.
+      const selection = document.getSelection()!;
+      selection.selectAllChildren(region!);
+      expect(selection.toString()).toBe(content);
+      selection.removeAllRanges();
     },
   );
 
@@ -2760,6 +2765,52 @@ describe("MessagesTimeline usage limit notice", () => {
     } finally {
       await session.send("Emulation.setTimezoneOverride", { timezoneId: "" });
     }
+  });
+
+  // regression: a message sent in a thread opened at its tail was pinned to the top over blank space
+  it("keeps a sent message at the end while earlier history is not loaded", async () => {
+    setup();
+    const tail = Array.from({ length: 12 }, (_, index) =>
+      message(
+        `Finding ${index}\n\n${"detail line\n\n".repeat(4)}`,
+        { role: "assistant" },
+        `tail-${index}`,
+      ),
+    );
+    const sent = message("Can you also check the mobile build?", {}, "sent");
+    const props = {
+      ...baseProps(),
+      historyControls: {
+        hasMoreHistory: true,
+        loading: false,
+        error: null,
+        onLoadEarlier: () => {},
+      },
+    };
+    const timeline = (sending: Partial<TimelineProps>, entries: Entry[]) => (
+      <div style={{ height: 480, width: 720 }}>
+        <MessagesTimeline {...props} {...sending} timelineEntries={entries} />
+      </div>
+    );
+    await using screen = await renderElement(timeline({}, tail));
+    const viewport = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+    const distanceFromEnd = () =>
+      viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+    await vi.waitFor(() => {
+      expect(viewport.scrollTop).toBeGreaterThan(200);
+      expect(distanceFromEnd()).toBeLessThan(2);
+    });
+    await screen.rerender(
+      timeline({ isWorking: true, anchorMessageId: MessageId.make("sent") }, [...tail, sent]),
+    );
+    await vi.waitFor(() => {
+      const row = screen.container.querySelector('[data-timeline-row-id="entry-sent"]');
+      expect(row).not.toBeNull();
+      const spaceUnderSent =
+        viewport.getBoundingClientRect().bottom - row!.getBoundingClientRect().bottom;
+      expect(spaceUnderSent + distanceFromEnd()).toBeLessThan(viewport.clientHeight / 2);
+      expect(distanceFromEnd()).toBeLessThan(2);
+    });
   });
 });
 

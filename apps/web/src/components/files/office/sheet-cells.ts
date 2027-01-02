@@ -215,9 +215,12 @@ function stepRange(previous: Selection, next: Selection, merges: readonly CellRa
 export type Span = { readonly start: number; readonly end: number };
 type HiddenSpans = { readonly rows: readonly Span[]; readonly columns: readonly Span[] };
 
-/** Hidden row spans such as "5:7", or column spans such as "C:D", as the export lists them. */
+/**
+ * Hidden row spans such as "5:7", or column spans such as "C:D", as the export lists them. Sorted, with touching spans
+ * merged, as `hiddenSpan` needs them.
+ */
 export function parseSpans(spans: readonly string[], axis: "rows" | "columns"): Span[] {
-  return spans.flatMap((span) => {
+  const parsed = spans.flatMap((span) => {
     const [first = "", last = first] = span.split(":");
     const start = axis === "rows" ? Number(first) - 1 : columnIndex(first);
     const end = axis === "rows" ? Number(last) - 1 : columnIndex(last);
@@ -226,6 +229,18 @@ export function parseSpans(spans: readonly string[], axis: "rows" | "columns"): 
       ? [{ start, end }]
       : [];
   });
+  parsed.sort((a, b) => a.start - b.start);
+
+  const merged: { start: number; end: number }[] = [];
+  for (const span of parsed) {
+    const previous = merged.at(-1);
+    if (previous && span.start <= previous.end + 1) {
+      previous.end = Math.max(previous.end, span.end);
+    } else {
+      merged.push(span);
+    }
+  }
+  return merged;
 }
 
 /**
@@ -364,8 +379,17 @@ function clear(from: number, to: number, spans: readonly Span[], last: number): 
   return clear(from, next, spans, last);
 }
 
-function hiddenSpan(index: number, spans: readonly Span[]) {
-  return spans.find((candidate) => index >= candidate.start && index <= candidate.end);
+/** The span holding an index, by binary search: `spans` must be sorted and disjoint, as `parseSpans` returns them. */
+export function hiddenSpan(index: number, spans: readonly Span[]) {
+  let low = 0;
+  let high = spans.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (spans[middle]!.end < index) low = middle + 1;
+    else high = middle;
+  }
+  const span = spans[low];
+  return span && span.start <= index ? span : undefined;
 }
 
 /** One step along an axis: past the merge's far edge in the direction of the move, or where it was. */

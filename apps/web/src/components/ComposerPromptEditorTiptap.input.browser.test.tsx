@@ -345,6 +345,17 @@ it("distinguishes text edits from caret moves in change notifications", async ()
 });
 
 // The mocked server keybindings bind Command-Up and Command-Down to thread navigation.
+it.each([
+  { caret: "end" as const, expected: "first\n" },
+  { caret: 1, expected: "irst\n" },
+])("keeps the last blank line on Delete with the caret at $caret", async ({ caret, expected }) => {
+  await using screen = await mountEditor("first\n");
+  const { editor } = screen;
+  await focusAt(editor, caret);
+  await userEvent.keyboard("{Delete}");
+  expect(serializeEditorDoc(editor.state.doc).value).toBe(expected);
+});
+
 it("leaves Command-arrow thread navigation bindings to the app on macOS", async () => {
   using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
   await using screen = await mountEditor("first\nsecond");
@@ -2387,12 +2398,17 @@ it.each([
 });
 
 it.each([
+  ["- [x] shipped", "shipped", "Ready\n", "- [ ] Ready\n- [x] shipped"],
+  ["- [x] done", "done", "Ready\n", "- [x] Ready\n- [ ] ", "replace"],
+  ["- [x] ", "", "Ready\n", "- [x] Ready\n- [ ] "],
+  ["- [ ] later", "later", "- [x] done\n- [ ] do ", "- [x] done\n- [ ] do later"],
   ["- [x] built", "built", "- [ ] test\n", "- [ ] test\n- [x] built"],
+  ["- [ ] next", "next", "- [x] built\n", "- [x] built\n- [ ] next"],
   ["- verbose\n- -help\n- version", "-help", "-", "- verbose\n- --help\n- version"],
   ["1. Intro\n2. May", "May", "2026. ", "1. Intro\n2. 2026. May"],
 ])(
   "keeps list markers when pasting at the start of an item in %j",
-  async (initial, target, pasted, result) => {
+  async (initial, target, pasted, result, mode = "insert") => {
     await using screen = await mountEditor(initial);
     const { editor } = screen;
     let at = -1;
@@ -2401,7 +2417,9 @@ it.each([
     });
     expect(at).toBeGreaterThan(0);
     await act(async () => {
-      editor.commands.setTextSelection(at);
+      editor.commands.setTextSelection(
+        mode === "replace" ? { from: at, to: at + target.length } : at,
+      );
       const clipboardData = new DataTransfer();
       clipboardData.setData("text/plain", pasted);
       editor.view.dom.dispatchEvent(
@@ -2627,5 +2645,30 @@ it("returns the caret to where each draft left it when drafts switch", async () 
   expect(editorRef.current?.waitForComposition(undefined, "caret-a")).toBeDefined();
   await act(async () => {
     editor.view.dom.dispatchEvent(new CompositionEvent("compositionend"));
+  });
+});
+
+it("tells dictation that Select All covers a draft that starts with a heading", async () => {
+  const editorRef = createRef<ComposerPromptEditorHandle>();
+  const value = "# Title\n\nBody";
+  await using screen = await render(
+    <Composer value={value} richTextEnabled skills={[]} editorRef={editorRef} />,
+  );
+  const editor = editorIn(screen.container);
+  await act(async () => void editor.commands.focus("end"));
+  await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}");
+  const { doc } = editor.state;
+  const native = TextSelection.between(doc.resolve(0), doc.resolve(doc.content.size));
+  await act(async () => editor.view.dispatch(editor.state.tr.setSelection(native)));
+  expect(editorRef.current?.readSelectionRange("dictation")).toEqual({
+    start: 0,
+    end: value.length,
+  });
+  await act(
+    async () => void editor.commands.setTextSelection({ from: native.from, to: native.from + 2 }),
+  );
+  expect(editorRef.current?.readSelectionRange("dictation")).not.toEqual({
+    start: 0,
+    end: value.length,
   });
 });

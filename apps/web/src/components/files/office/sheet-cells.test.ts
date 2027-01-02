@@ -10,8 +10,10 @@ import {
 import {
   coverMerges,
   extendSelection,
+  hiddenSpan,
   isSignedNumberDisplay,
   lastCell,
+  parseSpans,
   selectCell,
   settleMerges,
   skipHidden,
@@ -262,5 +264,24 @@ describe("extendSelection", () => {
       anchor: { row: 0, col: 1 },
       focus: { row: 0, col: 4 },
     });
+  });
+});
+
+describe("hiddenSpan", () => {
+  it("finds the hidden run holding a row, however the export orders or splits it", () => {
+    const spans = parseSpans(["20", "10:12", "2:8", "3:4", "9", "bad"], "rows");
+    expect(spans).toEqual([
+      { start: 1, end: 11 },
+      { start: 19, end: 19 },
+    ]);
+    expect([0, 1, 11, 12, 18, 19, 20].map((row) => hiddenSpan(row, spans)?.start)).toEqual([
+      undefined,
+      1,
+      1,
+      undefined,
+      undefined,
+      19,
+      undefined,
+    ]);
   });
 });

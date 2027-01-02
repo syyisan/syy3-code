@@ -368,6 +368,26 @@ describe("acpPerTurnPromptUsage", () => {
 });
 
 describe("acpToolCallDiffPatch", () => {
+  it("drops only the edits beyond the v1 limit", () => {
+    const diff = (path: string, oldText: string | null, newText: string) => ({
+      type: "diff" as const,
+      path,
+      oldText,
+      newText,
+    });
+    const anchor = "header\r\n";
+    const atLimit = anchor + "line\r\n".repeat(999) + "last";
+    const over = anchor + "line\r\n".repeat(1000) + "last";
+    const sibling = diff("/repo/other.ts", "a\n", "b\n");
+    assert.ok(acpToolCallDiffPatch([diff("/repo/a.ts", anchor, atLimit)])?.includes("+last"));
+    assert.ok(acpToolCallDiffPatch([diff("/repo/a.ts", atLimit, anchor)])?.includes("-last"));
+    assert.equal(
+      acpToolCallDiffPatch([diff("/repo/a.ts", anchor, over), sibling]),
+      acpToolCallDiffPatch([sibling]),
+    );
+    assert.ok(acpToolCallDiffPatch([diff("/repo/a.ts", null, over)])?.includes("+last"));
+  });
+
   it("keeps an unplaced snippet as recorded text instead of numbering it from line 1", () => {
     const content = [
       {
@@ -4503,6 +4523,20 @@ describe("AcpAdapterV2", () => {
         ["assistant_message", "B1"],
       ],
     },
+    // regression: text past the display limit was cut when an agent sent it in one piece
+    {
+      label: "one chunk or whole message is long",
+      steps: [
+        thought("thought", `${"t".repeat(70_000)}END`),
+        answer("a", `${"a".repeat(70_000)}END`),
+        agentMessage("b", `${"b".repeat(70_000)}END`),
+      ],
+      expected: [
+        ["reasoning", `${"t".repeat(70_000)}END`],
+        ["assistant_message", `${"a".repeat(70_000)}END`],
+        ["assistant_message", `${"b".repeat(70_000)}END`],
+      ],
+    },
     {
       label: "a resumed message continues from authoritative text",
       steps: [
@@ -5184,7 +5218,8 @@ describe("AcpAdapterV2", () => {
         'Monitor "019f44a5-87d1-7640-8e35-6a4667ffc873" ended: exit 0',
       );
       const first = yield* runtime.readThreadSnapshot({ providerThread });
-      yield* replay("agent_message_chunk", "a2", "done");
+      // regression: one chunk longer than the display limit lost its end
+      yield* replay("agent_message_chunk", "a2", `${"x".repeat(70_000)}done`);
       yield* replay("user_message_chunk", "u2", "\n");
       yield* replay("user_message_chunk", "u2", "\tone");
       yield* sessionUpdateHandler({
@@ -5211,7 +5246,7 @@ describe("AcpAdapterV2", () => {
         "user:next\n\tone",
         "assistant:\tcode with <monitor-event>",
         "user:Why did Monitor 0123abcd ended appear?",
-        "assistant:done",
+        `assistant:${"x".repeat(70_000)}done`,
       ]);
     }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
@@ -5713,6 +5748,108 @@ describe("AcpAdapterV2", () => {
       assert.equal(parentTools.length, 2);
       assert.equal(parentTools[0]?.title, "Parent tool finished");
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  // regression: a prompt to an agent that stayed busy kept the turn running until Stop
+  it.effect.each([
+    { agent: "stays silent", reports: false },
+    { agent: "keeps reporting output", reports: true },
+  ])("bounds the wait for a busy agent that $agent", ({ reports }) =>
+    Effect.gen(function* () {
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const mockAgentPath = yield* bundledMockAgentPath;
+      type Runtime = AcpSessionRuntime.AcpSessionRuntime["Service"];
+      let handler: Parameters<Runtime["handleSessionUpdate"]>[0] | undefined;
+      let busy = true;
+      const rejected = yield* Deferred.make<void>();
+      const instanceId = ProviderInstanceId.make("busy-agent");
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          makeRuntime: makeMockRuntime({
+            childProcessSpawner,
+            mockAgentPath,
+            wrapRuntime: (runtime) => ({
+              ...runtime,
+              handleSessionUpdate: (next) =>
+                Effect.sync(() => {
+                  handler = next;
+                }).pipe(Effect.andThen(runtime.handleSessionUpdate(next))),
+              prompt: () =>
+                busy
+                  ? Deferred.succeed(rejected, undefined).pipe(
+                      Effect.andThen(
+                        Effect.fail(
+                          new EffectAcpErrors.AcpRequestError({
+                            code: -32603,
+                            errorMessage: "Agent is already processing.",
+                          }),
+                        ),
+                      ),
+                    )
+                  : Effect.succeed({ stopReason: "end_turn" as const }),
+            }),
+          }),
+        },
+      });
+      const threadId = ThreadId.make("busy-agent-thread");
+      const modelSelection = { instanceId, model: "default" };
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("busy-agent-session"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const ended = yield* runtime.events.pipe(
+        Stream.filter((event) => event.type === "turn.terminal"),
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* runtime.startTurn(
+        makeTurnInput({
+          threadId,
+          providerThread,
+          instanceId,
+          runtimePolicy,
+          now: yield* DateTime.now,
+        }),
+      );
+      yield* Deferred.await(rejected);
+      if (reports) {
+        yield* TestClock.adjust("10 minutes");
+        yield* handler!({
+          sessionId: "mock-session-1",
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Still working." },
+          },
+        });
+        yield* TestClock.adjust("10 minutes");
+        busy = false;
+        yield* TestClock.adjust("1 second");
+      } else {
+        yield* TestClock.adjust("1 hour");
+        assert.isDefined(ended.pollUnsafe(), "the turn still runs after an hour of rejections");
+      }
+      const terminal = Option.getOrUndefined(yield* Fiber.join(ended));
+      assert.equal(
+        terminal?.type === "turn.terminal" && terminal.status,
+        reports ? "completed" : "failed",
+      );
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
 
   it.effect("emits coalesced subagent text before a failed turn's terminal", () =>
@@ -12627,22 +12764,54 @@ describe("AcpAdapterV2", () => {
       const prompt = `${"x".repeat(79_997)}END`;
       const envelope = t3AcpPromptWithInstructions({ prompt, state });
       const runtimeBlock = `\n${buildRuntimeInstructions({ harness: "acp", model: "default" })}`;
-      const replayed = (messageId: string, chunks: ReadonlyArray<string>) =>
+      const replayed = (
+        messageId: string,
+        chunks: ReadonlyArray<string | EffectAcpSchema.ContentBlock>,
+        whole = false,
+      ) =>
         Effect.gen(function* () {
-          for (const chunk of chunks) {
+          const blocks = chunks.map((chunk) =>
+            typeof chunk === "string" ? { type: "text" as const, text: chunk } : chunk,
+          );
+          const updates: ReadonlyArray<EffectAcpSchema.SessionUpdate> = whole
+            ? [{ sessionUpdate: "user_message", messageId, content: blocks }]
+            : blocks.map((content) => ({
+                sessionUpdate: "user_message_chunk" as const,
+                messageId,
+                content,
+              }));
+          for (const update of updates) {
             yield* sessionUpdateHandler!({
               sessionId: "mock-session-1",
               _meta: { isReplay: true },
-              update: {
-                sessionUpdate: "user_message_chunk",
-                messageId,
-                content: { type: "text", text: chunk },
-              },
+              update,
             });
           }
           const snapshot = yield* runtime.readThreadSnapshot({ providerThread });
           return snapshot.messages.findLast((m) => m.role === "user")?.text;
         });
+
+      const image = { type: "image", mimeType: "image/png", data: "aGVsbG8=" } as const;
+      const imageLabel = "[ACP image (image/png)]";
+      const imageOnlyEnvelope = t3AcpPromptWithInstructions({ prompt: "", state });
+      const quotedRuntime = `Explain this:${runtimeBlock}`;
+      const question = "\nWhy is this here?";
+      for (const whole of [false, true]) {
+        const separator = whole ? "\n" : "";
+        assert.equal(
+          yield* replayed(`image-${whole}`, [envelope, image, runtimeBlock], whole),
+          `${prompt.slice(0, 65_536)}${separator}${imageLabel}`,
+        );
+        assert.equal(
+          yield* replayed(`image-only-${whole}`, [imageOnlyEnvelope, image, runtimeBlock], whole),
+          imageLabel,
+        );
+        // Only a trailing runtime block is T3's: a quoted one before more content stays.
+        assert.equal(
+          yield* replayed(`image-quoted-${whole}`, [quotedRuntime, image, question], whole),
+          [quotedRuntime, imageLabel, question].join(separator),
+        );
+      }
 
       // A model change can resend just the runtime block after a plain follow-up.
       const followUp = prompt.slice(0, 65_000);
@@ -16759,6 +16928,23 @@ describe("AcpAdapterV2", () => {
             ...(outcome === "stopped" ? [] : [["Also say PINEAPPLE", undefined]]),
           ],
         );
+        // Declined, not failed: the server then runs the late message as its own turn.
+        const late = yield* runtime
+          .steerTurn({
+            threadId,
+            runId: RunId.make(`run:${threadId}:1`),
+            providerThread,
+            providerTurnId,
+            message: {
+              createdBy: "user",
+              creationSource: "web",
+              messageId: MessageId.make("steer-meta-late"),
+              text: "Too late",
+              attachments: [],
+            },
+          })
+          .pipe(Effect.flip);
+        assert.equal(late._tag, "ProviderAdapterSteerDeclinedError");
       }).pipe(Effect.provide(layerTest)),
   );
 

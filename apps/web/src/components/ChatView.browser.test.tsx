@@ -2749,6 +2749,38 @@ it("the alternate steer shortcut sends the first queued message from an empty co
   });
 });
 
+it("keeps another agent selected for a queued message edited while a turn starts", async () => {
+  const name = "queued-edit-agent";
+  const history = threadWithHistory(name, 2);
+  const thread = {
+    ...history,
+    runs: [
+      { ...history.runs[0]!, status: "starting" as const, startedAt: null, completedAt: null },
+      {
+        ...history.runs[1]!,
+        status: "queued" as const,
+        startedAt: null,
+        completedAt: null,
+        modelSelection: {
+          instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER.instanceId),
+          model: "claude-opus-4-6",
+        },
+      },
+    ],
+    items: history.items.filter((item) => item.type === "user_message"),
+  };
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    providers: [CODEX_PROVIDER, CLAUDE_PROVIDER],
+  });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await page.getByRole("button", { name: "Edit queued message" }).click();
+  const composer = page.elementLocator(
+    page.getByTestId("composer-editor").element().closest("form")!,
+  );
+  await expect.element(composer.getByRole("button", { name: /Claude|Opus/ })).toBeVisible();
+});
+
 it("keeps an edited queued message open when moving it to the stash fails", async () => {
   const name = "stash-queued-edit-refused";
   const history = threadWithHistory(name, 2);
@@ -3240,7 +3272,13 @@ it("shows and accepts a suggested prompt on touch-only iPad and collapsed phone 
   // At iPad width with no fine pointer, the expanded composer shows and accepts the suggestion.
   await page.viewport(820, 1180);
   await expect.element(page.getByText(/Check the touch composer tests/)).toBeVisible();
-  await page.getByRole("button", { name: "Use suggested prompt" }).click();
+  const hint = page.getByRole("button", { name: "Use suggested prompt" });
+  // A screen reader can focus the hint from browse mode; a letter typed there starts the draft.
+  hint.element().focus();
+  await userEvent.keyboard("h");
+  await vi.waitFor(() => expect(editor.element().textContent).toBe("h"));
+  await userEvent.keyboard("{Backspace}");
+  await hint.click();
   await expect.element(editor).toHaveTextContent("Check the touch composer tests");
 });
 
@@ -3468,7 +3506,33 @@ vi.mock(import("~/components/ChatView.logic"), async (original) => {
 it("a tool call's start and finish reach the timeline without rendering the chat screen", async () => {
   const history = threadWithHistory("tools", 1);
   const run = { ...history.runs[0]!, status: "running" as const, completedAt: null };
-  const thread = { ...history, runs: [run] };
+  const thread = {
+    ...history,
+    runs: [run],
+    pullRequests: [
+      {
+        host: "github.com",
+        repository: "example/repo",
+        number: 1,
+        url: "https://github.com/example/repo/pull/1",
+        source: "manual" as const,
+        linkedAt: "2026-01-01T00:00:00.000Z",
+        snapshot: null,
+        stack: null,
+        watch: {
+          startedAt: "2026-01-01T00:00:00.000Z",
+          headSha: null,
+          failedChecks: [],
+          passed: false,
+          passedChecks: [],
+          remarksThrough: "2026-01-01T00:00:00.000Z",
+          remarkIds: [],
+          conflicting: false,
+          wakes: 0,
+        },
+      },
+    ],
+  };
   using _environment = installFakeEnvironment([thread]);
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
@@ -3482,6 +3546,7 @@ it("a tool call's start and finish reach the timeline without rendering the chat
   // AppRoot brings its own router.
   await using _app = await render(<AppRoot router={router} />, { router: false });
   await expect.element(page.getByRole("button", { name: "Stop generation" })).toBeVisible();
+  await expect.element(page.getByText(/Watching pull request #1/)).toBeVisible();
   const command = (id: string, ordinal: number, status: "running" | "completed") =>
     pushThreadEvent({
       id: EventId.make(`event-${id}-${status}`),
@@ -3797,6 +3862,38 @@ async function renderIdleThread(name: string, prompt: string) {
   };
 }
 
+it("offers Cite after a touch long press and follows selection handle changes", async () => {
+  await page.viewport(1100, 780);
+  await using _app = await renderIdleThread("touch-selection", "");
+  const answer = page.getByText("Answer 0 for touch-selection.");
+  await expect.element(answer).toBeVisible();
+  const reply = answer.element();
+  const selection = window.getSelection()!;
+  const touch = { pointerType: "touch", isPrimary: true, bubbles: true, cancelable: true };
+  reply.dispatchEvent(new PointerEvent("pointerdown", touch));
+  selection.setBaseAndExtent(reply.firstChild!, 0, reply.firstChild!, 6);
+  const menu = new PointerEvent("contextmenu", touch);
+  reply.dispatchEvent(menu);
+  reply.dispatchEvent(new PointerEvent("pointercancel", touch));
+  // Android Chrome shows its Copy bar only when the page leaves this event alone.
+  expect(menu.defaultPrevented).toBe(false);
+  const cite = page.getByRole("button", { name: "Cite selection in composer" });
+  await expect.element(cite).toBeVisible();
+
+  // Chromium moves the selection handles without delivering mouseup.
+  const changed = new Promise<void>((resolve) => {
+    document.addEventListener("selectionchange", () => resolve(), { once: true });
+  });
+  selection.extend(reply.firstChild!, 12);
+  await changed;
+  // Android Chrome sends another contextmenu when the handle is let go.
+  reply.dispatchEvent(new PointerEvent("contextmenu", { bubbles: true, cancelable: true }));
+  await expect.element(cite).toBeVisible();
+  await userEvent.click(cite);
+  await expect.element(page.getByLabelText("Comment on selected text")).toHaveFocus();
+  await expect.element(page.getByText("Answer 0 for", { exact: true })).toBeVisible();
+});
+
 it.each([
   { caret: "in an empty prompt", prompt: "", back: 0, expected: "Continue!" },
   { caret: "at the end", prompt: "fix this bug", back: 0, expected: "fix this bug Continue!" },
@@ -3891,4 +3988,33 @@ it("archiving a side chat from its header does not add it to Reopen Closed Tab h
       .getState()
       .entries.map((entry) => (entry.kind === "panel-tab" ? entry.surface.id : entry.kind)),
   ).toEqual(["diff"]);
+});
+
+it("keeps an unused side chat with an unsent draft when closing its tab", async () => {
+  await page.viewport(1400, 900);
+  const parent = threadWithHistory("parent-draft", 1);
+  const sideChat = { ...threadWithHistory("side-draft", 0), sideChatOf: parent.id };
+  const parentRef = scopeThreadRef(ENVIRONMENT_ID, parent.id);
+  const sideChatRef = scopeThreadRef(ENVIRONMENT_ID, sideChat.id);
+  using _environment = installFakeEnvironment([parent, sideChat], { acceptCommands: true });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${parent.id}`);
+  await expect.element(page.getByText(`Answer 0 for ${parent.id}.`)).toBeVisible();
+  act(() => useRightPanelStore.getState().openThread(parentRef, sideChat.id));
+  const pane = page.getByTestId("side-thread-pane");
+  await userEvent.click(pane.getByTestId("composer-editor"));
+  await insertText("unfinished notes");
+  await vi.waitFor(() => expect(readComposerDraftPrompt(sideChatRef)).toBe("unfinished notes"));
+  await userEvent.click(page.getByRole("button", { name: `Close ${sideChat.title}`, exact: true }));
+  await expect.element(pane).not.toBeInTheDocument();
+  expect(dispatchedCommands().map((command) => command.type)).not.toContain("thread.delete");
+  await userEvent.keyboard("{ControlOrMeta>}{Shift>}t{/Shift}{/ControlOrMeta}");
+  await expect.element(pane.getByTestId("composer-editor")).toHaveTextContent("unfinished notes");
+
+  await userEvent.click(pane.getByTestId("composer-editor"));
+  await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}{Backspace}");
+  await vi.waitFor(() => expect(readComposerDraftPrompt(sideChatRef)).toBe(""));
+  await userEvent.click(page.getByRole("button", { name: `Close ${sideChat.title}`, exact: true }));
+  await vi.waitFor(() =>
+    expect(dispatchedCommands().map((command) => command.type)).toContain("thread.delete"),
+  );
 });

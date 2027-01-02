@@ -18,6 +18,8 @@ import {
   buildTiptapContent,
   ComposerCodeBlockExtension,
   ComposerListExtensions,
+  flatToMarkdown,
+  pmToFlat,
   serializeEditorDoc,
 } from "./composer-rich-text-doc";
 import {
@@ -156,14 +158,15 @@ describe("exitCodeBlockOnClosingFence", () => {
   const exit = (editor: Editor) =>
     exitCodeBlockOnClosingFence(editor.state, (tr) => editor.view.dispatch(tr));
 
-  it("ends the block at a typed closing fence and starts a line after it", () => {
-    const editor = codeEditor("const a = 1\n```");
+  it.each([
+    ["after code", "const a = 1\n```"],
+    ["on the first line", "```"],
+  ])("ends the block at a closing fence typed %s and starts a line after it", (_, code) => {
+    const editor = codeEditor(code);
     editor.view.dispatch(editor.state.tr.setNodeAttribute(0, "language", "ts"));
     expect(exit(editor)).toBe(true);
     editor.view.dispatch(editor.state.tr.insertText("explain this"));
-    expect(serializeEditorDoc(editor.state.doc).value).toBe(
-      "```ts\nconst a = 1\n```\nexplain this",
-    );
+    expect(serializeEditorDoc(editor.state.doc).value).toBe(`\`\`\`ts\n${code}\nexplain this`);
   });
 
   it("moves the lines after the fence out of the block", () => {
@@ -296,6 +299,10 @@ describe("convertCodeFenceOnEnter", () => {
     expect(block.attrs).toMatchObject({ fence, language, close: `\n${fence}` });
     expect(block.textContent).toBe("");
     expect(editor.state.selection.from).toBe(1);
+
+    const map = serializeEditorDoc(editor.state.doc);
+    const caret = flatToMarkdown(map, pmToFlat(map, editor.state.selection.from));
+    expect(caret).toBe(`${text}\n`.length);
   });
 
   it.each(["``", "text ```", "```a`b"])("leaves %s alone", (text) => {

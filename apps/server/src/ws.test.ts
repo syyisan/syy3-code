@@ -1580,7 +1580,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
     managedDirectory: "/unused",
     supported: true,
   }),
-  Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
+  Layer.mock(BackgroundPolicy.BackgroundPolicy)({ removeRpcClient: () => Effect.void }),
   Layer.mock(CheckpointDiffQuery.CheckpointDiffQuery)({}),
   Layer.mock(CheckpointStore.CheckpointStore)({
     prepareProjectCheckpoint: () => Effect.void,
@@ -3458,6 +3458,94 @@ it.effect("a local image opens without its thread; a network one needs the threa
       });
     }
   }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.fresh(layerConfigSources),
+        Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+        Layer.mock(ServerBrowser.ServerBrowser)({}),
+      ),
+    ),
+  ),
+);
+
+it.effect("each socket of one session reports its activity under its own id", () =>
+  Effect.gen(function* () {
+    const reported: Array<readonly [clientId: string, rpcClientId: number]> = [];
+    const removed: Array<number> = [];
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+        reportClientActivity: (_sessionId, rpcClientId, input) =>
+          Effect.sync(() => void reported.push([input.clientId, rpcClientId])),
+        removeRpcClient: (_sessionId, rpcClientId) =>
+          Effect.sync(() => void removed.push(rpcClientId)),
+      }),
+      Layer.mock(GitWorkflowService.GitWorkflowService)({}),
+      Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({}),
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+      Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getEnvironmentId: Effect.succeed(EnvironmentId.make("ws-policy-test")),
+      }),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+    );
+    const scopes = [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
+    const openTab = Effect.fn(function* (clientId: string) {
+      const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
+      const handlers = yield* Layer.build(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("two-tabs"),
+            subject: "two-tabs",
+            method: "browser-session-cookie",
+            scopes,
+          },
+          yield* ServerBrowser.ServerBrowser,
+          () => Effect.void,
+          { secretReferences: true },
+        ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+      );
+      const server = yield* RpcServer.makeNoSerialization(WsRpcGroup, {
+        ...WS_RPC_SERVER_OPTIONS,
+        onFromServer: (response) =>
+          response._tag === "Exit" ? Queue.offer(exits, response.exit) : Effect.void,
+      }).pipe(Effect.provide(handlers));
+      const report = Effect.gen(function* () {
+        // Every socket counts its own clients from 0.
+        yield* server.write(0, {
+          _tag: "Request",
+          id: RpcMessage.RequestId(`${clientId}-${reported.length}`),
+          tag: WS_METHODS.serverReportClientActivity,
+          payload: {
+            clientId,
+            clientKind: "web",
+            visible: true,
+            focused: true,
+            recentlyInteracted: true,
+            scopes: [],
+            observedAt: yield* DateTime.now,
+          },
+          headers: Headers.empty,
+        });
+        assert.isTrue(Exit.isSuccess(yield* Queue.take(exits)));
+      });
+      yield* report;
+      return report;
+    });
+    const reportFirst = yield* openTab("tab");
+    yield* openTab("tab").pipe(Effect.asVoid, Effect.scoped);
+    yield* reportFirst;
+    const [first, second, firstAgain] = reported.map(([, rpcClientId]) => rpcClientId);
+    assert.notEqual(first, second);
+    assert.equal(firstAgain, first);
+    assert.deepEqual(removed, [second]);
+  }).pipe(
+    Effect.scoped,
     Effect.provide(
       Layer.mergeAll(
         Layer.fresh(layerConfigSources),

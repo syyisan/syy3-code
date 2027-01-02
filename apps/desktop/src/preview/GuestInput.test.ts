@@ -96,6 +96,37 @@ describe("preview guest input", () => {
     expect(value).toBe("Original note");
   });
 
+  it.each([{ sessionId: undefined }, { sessionId: "frame" }])(
+    "reports a key as it is sent, so a refused one is never credited ($sessionId)",
+    async ({ sessionId }) => {
+      const order: string[] = [];
+      const sendCommand = vi.fn(async () => {
+        order.push("sent");
+        return {};
+      });
+      const send = (beforeDispatch: () => void) =>
+        sendPageCommand(
+          { focusedFrame: {} } as unknown as Electron.WebContents,
+          { sendCommand } as unknown as Electron.Debugger,
+          "Input.dispatchKeyEvent",
+          { type: "keyUp", key: "a", code: "KeyA" },
+          sessionId,
+          undefined,
+          beforeDispatch,
+        );
+
+      await send(() => order.push("dispatching"));
+      expect(order).toEqual(["dispatching", "sent"]);
+
+      await expect(
+        send(() => {
+          throw new Error("Refused");
+        }),
+      ).rejects.toThrow("Refused");
+      expect(sendCommand).toHaveBeenCalledOnce();
+    },
+  );
+
   it("stops the guest navigation without stopping its embedder", async () => {
     let guestLoading = true;
     let hostLoading = true;

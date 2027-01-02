@@ -77,7 +77,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
-import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
+import { matchSkillMentions } from "@t3tools/shared/composerInlineTokens";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
 import {
   htmlRenderFromToolItem,
@@ -599,6 +599,7 @@ const formQuestions = (
     if ((field.when?.length ?? 0) > 0) return { unsupported: "a field that depends on another" };
     const header = text(field.title, `Question ${index + 1}`);
     const minItems = field.type === "multiselect" ? (field.minItems ?? 0) : 0;
+    const maxItems = field.type === "multiselect" ? (field.maxItems ?? 0) : 0;
     if (minItems > new Set((field.options ?? []).map((option) => option.value)).size) {
       return { unsupported: "more choices than it offers" };
     }
@@ -615,6 +616,7 @@ const formQuestions = (
       allowCustomAnswer: field.custom === true || options.length === 0,
       ...(field.required === true || minItems > 0 ? { required: true } : {}),
       ...(minItems > 1 ? { minSelections: minItems } : {}),
+      ...(maxItems > 0 && maxItems < options.length ? { maxSelections: maxItems } : {}),
     });
   }
   return { questions };
@@ -928,7 +930,7 @@ const commandOf = (text: string) => {
 };
 
 const skillMentions = (text: string) => [
-  ...new Set([...text.matchAll(SKILL_MENTION_PATTERN)].flatMap((match) => match[2] ?? [])),
+  ...new Set(matchSkillMentions(text).map((match) => match.name)),
 ];
 
 const turnTokenUsage = (turn: ActiveTurn, status: OrchestrationV2ProviderTurn["status"]) => {

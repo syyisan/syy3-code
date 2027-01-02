@@ -190,13 +190,15 @@ export function collectComposerContextReferences(
   for (const match of text.matchAll(CONTEXT_LINK)) {
     const parsed = parseComposerContextHref(match[3]!);
     if (!parsed) continue;
+    const end = match.index + match[0].length;
+    const source = match[1] === "!" && parsed.kind !== "image" ? match[0].slice(1) : match[0];
     occurrences.push({
       ...parsed,
       label: sanitizeComposerContextLabel(match[2]!, parsed.kind),
-      image: match[1] === "!",
-      source: match[0],
-      start: match.index,
-      end: match.index + match[0].length,
+      image: source.startsWith("!"),
+      source,
+      start: end - source.length,
+      end,
     });
   }
   return occurrences;
@@ -327,7 +329,7 @@ function formatElementDetails(element: ElementContextDetails): string[] {
   return lines;
 }
 
-function formatComposerContextProviderPayload(record: KnownComposerContextRecord): string {
+export function formatComposerContextProviderPayload(record: KnownComposerContextRecord): string {
   switch (record.kind) {
     case "image":
     case "file":

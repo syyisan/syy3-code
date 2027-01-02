@@ -270,6 +270,23 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
     }),
   );
 
+  it.effect("retains no raw notifications when only handlers read them", () =>
+    Effect.gen(function* () {
+      const { stdio, input } = yield* makeInMemoryStdio();
+      const handled = yield* Queue.unbounded<void>();
+      const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+        stdio,
+        serverRequestMethods: new Set(),
+        rawNotifications: false,
+        onNotification: () => Queue.offer(handled, undefined).pipe(Effect.asVoid),
+      });
+      yield* Queue.offer(input, largeNotification(0, 10));
+      yield* Queue.take(handled);
+      const retained = yield* transport.incoming.pipe(Stream.take(1), Stream.runCollect);
+      assert.lengthOf(retained, 0);
+    }),
+  );
+
   it.effect("evicts unread raw notifications while a slow reader handles an earlier one", () =>
     Effect.gen(function* () {
       const { stdio, input } = yield* makeInMemoryStdio();

@@ -59,7 +59,8 @@ vi.mock(import("../../state/entities"), () => ({
   useThreadHasSubagents: (() => false) as never,
   useSideChatRowStatuses: (() => state.sideChatStatuses) as never,
   useQuietThreadShellSelector: (() => null) as never,
-  useQuietThreadProjection: ((ref: unknown) =>
+  useQuietThreadProjection: () => null,
+  useThreadOutline: ((ref: unknown) =>
     ref === null ? null : { projection: state.projection }) as never,
   useThreadRelationshipShells: (() =>
     state.projection === null

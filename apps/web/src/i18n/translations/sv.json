@@ -380,6 +380,9 @@
   "fc34e41fa0315912": "{names} reagerade med ögon-emoji",
   "0c982111ac348e9f": "Du",
   "766ea446df1695f7": "Svara på frågan för att redigera köade meddelanden",
+  "cd73fb0b7298a9f5": "Spara eller avbryt den aktuella redigeringen för att redigera ett annat meddelande",
+  "87cd67b2bec9d1a6": "Utkastet sparades inte",
+  "ee2cdbdabaf3edca": "Lagringsutrymmet kan vara fullt. Kopiera din text innan du laddar om eller stänger appen.",
   "257dc29de5b1f1f7": "Kontext, ingen kod",
   "edb97296086ba31e": "{count, plural, one {{count} fil} other {{count} filer}}",
   "556df31b330166ff": "Ange ett namn för den här vyn.",
@@ -8910,6 +8913,7 @@
   "6d0078b22dd48e5e": "Endast WSL",
   "35b6e498b04604fd": "Run only the WSL backend. {appName} restarts when this changes.",
   "2436c98b544eff80": "Kör endast WSL",
+  "2695f4cf80fc9919": "Pausad. Slås på igen när Tailscale är anslutet till {tailnet}.",
   "f060774ce36f44fb": "Använd Tailscale Serve för att exponera den här backenden via en HTTPS-URL i MagicDNS.",
   "ec43c3fd73a863f3": "Aktivera Tailscale HTTPS",
   "1d87b96f13c2dfd7": "Nås på {url}",
@@ -14915,5 +14919,8 @@
   "3fd8b34aae9fd883": "Språk att skicka på",
   "b3de225d994e2f0c": "Skickas som det är",
   "4515a0361e08b643": "Skicka som det är",
-  "37abd69141b47560": "Skicka översättningen"
+  "37abd69141b47560": "Skicka översättningen",
+  "58f807c88595bd34": "Återanslut eller välj en annan plats för transkribering i Röstinställningar.",
+  "86826bddd9a84be6": "Röstinställningar",
+  "e3aa4ebfe05afde9": "{provider} blir tillgänglig när trådens worktree har konfigurerats."
 }

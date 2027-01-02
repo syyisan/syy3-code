@@ -2,7 +2,12 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { IssueTrackerKind, ProjectId } from "@t3tools/contracts";
+import {
+  DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
+  IssueTrackerKind,
+  ProjectId,
+  ServerSettingsError,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -4131,6 +4136,55 @@ it.effect("the sweep deletes skipped runs past the number the settings keep", ()
     ).pipe(
       Effect.provide(
         ServerSettings.ServerSettingsService.layerTest({ workflowSkippedRunsKept: 0 }),
+      ),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("keeps every skipped run while the settings cannot be read", () =>
+  Effect.gen(function* () {
+    const exposed = exposedStore();
+    const { boot } = yield* harness(exposed.layer);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const store = yield* exposed.store;
+        const count = DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT + 1;
+        for (let index = 0; index < count; index++) {
+          const runId = `skipped-${index}`;
+          yield* store.runStarted({
+            runId,
+            workflow: "quiet",
+            version: 1,
+            engineTag: "quiet@1",
+            idempotencyKey: runId,
+            input: null,
+          });
+          yield* store.runEnded(runId, "skipped", "nothing to do", null);
+          yield* store.enginePruned(runId);
+        }
+        yield* workflows.sweep;
+        assert.isDefined(yield* store.run("skipped-0"));
+        assert.isDefined(yield* store.run(`skipped-${count - 1}`));
+      }),
+      [workflow("quiet", { version: 1, payload: Schema.Null }, () => Effect.void)],
+    ).pipe(
+      Effect.provide(
+        Layer.effect(
+          ServerSettings.ServerSettingsService,
+          ServerSettings.ServerSettingsService.pipe(
+            Effect.map((service) => ({
+              ...service,
+              getSettings: Effect.fail(
+                new ServerSettingsError({
+                  settingsPath: "settings.json",
+                  operation: "read-file",
+                  cause: "unreadable",
+                }),
+              ),
+            })),
+          ),
+        ).pipe(Layer.provide(ServerSettings.ServerSettingsService.layerTest())),
       ),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),

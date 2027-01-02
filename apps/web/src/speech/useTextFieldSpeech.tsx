@@ -25,6 +25,8 @@ export function useTextFieldSpeech(input: {
   readonly textareaRef: RefObject<HTMLTextAreaElement | null>;
   readonly onTextChange: (text: string) => void;
   readonly disabled?: boolean | undefined;
+  /** Blocks a new recording but keeps the running one. */
+  readonly startDisabled?: boolean | undefined;
 }) {
   const latest = useRef(input);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes committed field callbacks to the asynchronous recording controller
@@ -39,6 +41,7 @@ export function useTextFieldSpeech(input: {
     label: input.label,
     persistentDraft: input.persistentDraft,
     disabled: input.disabled,
+    startDisabled: input.startDisabled,
     offerSetup: false,
     readDraft: () => {
       const field = latest.current.textareaRef.current;
@@ -61,7 +64,8 @@ export function useTextFieldSpeech(input: {
   const shortcutLabel = useDictationShortcut({
     keybindings,
     speech,
-    disabled: input.disabled ?? false,
+    disabled:
+      input.disabled === true || (input.startDisabled === true && !speech.destinationDisconnected),
     terminalOpen: false,
     targetRef: input.textareaRef,
   });

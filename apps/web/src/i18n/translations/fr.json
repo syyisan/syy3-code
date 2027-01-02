@@ -380,6 +380,9 @@
   "fc34e41fa0315912": "{names} a réagi avec l’emoji yeux",
   "0c982111ac348e9f": "Vous",
   "766ea446df1695f7": "Répondez à la question pour modifier les messages en file d’attente",
+  "cd73fb0b7298a9f5": "Enregistrez ou annulez la modification en cours pour modifier un autre message",
+  "87cd67b2bec9d1a6": "Brouillon non enregistré",
+  "ee2cdbdabaf3edca": "Le stockage est peut-être plein. Copiez votre texte avant de recharger ou de fermer l’application.",
   "257dc29de5b1f1f7": "Contexte, sans code",
   "edb97296086ba31e": "{count, plural, one {{count} fichier} other {{count} fichiers}}",
   "556df31b330166ff": "Saisissez un nom pour cette vue.",
@@ -8905,6 +8908,7 @@
   "6d0078b22dd48e5e": "WSL uniquement",
   "35b6e498b04604fd": "Run only the WSL backend. {appName} restarts when this changes.",
   "2436c98b544eff80": "Exécuter uniquement WSL",
+  "2695f4cf80fc9919": "En pause. Se réactive lorsque Tailscale est sur {tailnet}.",
   "f060774ce36f44fb": "Utiliser Tailscale Serve pour exposer ce backend via une URL HTTPS MagicDNS.",
   "ec43c3fd73a863f3": "Activer Tailscale HTTPS",
   "1d87b96f13c2dfd7": "Joignable à l’adresse {url}",
@@ -14907,5 +14911,8 @@
   "3fd8b34aae9fd883": "Langue d’envoi",
   "b3de225d994e2f0c": "Envoyé tel quel",
   "4515a0361e08b643": "Envoyer tel quel",
-  "37abd69141b47560": "Envoyer la traduction"
+  "37abd69141b47560": "Envoyer la traduction",
+  "58f807c88595bd34": "Reconnectez-le ou choisissez un autre emplacement de transcription dans les Paramètres vocaux.",
+  "86826bddd9a84be6": "Paramètres vocaux",
+  "e3aa4ebfe05afde9": "{provider} sera disponible une fois le worktree du fil configuré."
 }

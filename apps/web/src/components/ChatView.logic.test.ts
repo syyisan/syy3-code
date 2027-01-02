@@ -107,6 +107,7 @@ import {
   hasCompactableConversation,
   hasServerAcknowledgedLocalDispatch,
   waitForRevertedMessage,
+  makeModelDisabledReason,
 } from "./ChatView.logic";
 
 const environmentId = EnvironmentId.make("environment-local");
@@ -1076,6 +1077,25 @@ describe("waitForRevertedMessage", () => {
       mimeType: "image/png",
       sizeBytes: 3,
     };
+    const snapshot = {
+      ...screenshot,
+      id: ChatAttachmentId.make("snapshot"),
+      name: "Editor.png",
+      source: {
+        kind: "snap-shot" as const,
+        capturedAt: "2026-03-29T00:00:08.000Z",
+        appName: "Editor",
+        windowTitle: "notes.txt",
+      },
+    };
+    const pasted = {
+      type: "file" as const,
+      id: ChatAttachmentId.make("pasted"),
+      name: "paste.txt",
+      mimeType: "text/plain",
+      sizeBytes: 3,
+      source: { _tag: "pasted-text" as const },
+    };
     const reply = responseContextRecord({
       citation: {
         version: 1,
@@ -1091,7 +1111,9 @@ describe("waitForRevertedMessage", () => {
       itemId: TurnItemId.make("item:sent-reply"),
       subagents: [],
     });
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(new Uint8Array([1, 2, 3])));
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () => new Response(new Uint8Array([1, 2, 3])),
+    );
     useComposerDraftStore.getState().addThreadContexts(threadRef, [drafted]);
     const draftPrompt = useComposerDraftStore.getState().getComposerDraft(threadRef)!.prompt;
     const sentPrompt = ensureInlineContextReferences("Review", [
@@ -1111,7 +1133,7 @@ describe("waitForRevertedMessage", () => {
         createdAt: "2026-03-29T00:00:10.000Z",
         updatedAt: "2026-03-29T00:00:10.000Z",
         text: `${formatInlineContextReference(responseContextReference(reply))} ${sentPrompt}`,
-        attachments: [screenshot],
+        attachments: [screenshot, snapshot, pasted],
         context: {
           version: 1,
           records: [
@@ -1166,7 +1188,11 @@ describe("waitForRevertedMessage", () => {
       reviewComments: [{ id: "review", filePath: "notes.txt", text: review.text }],
       previewAnnotations: [{ id: "button", comment: "Make this button blue" }],
       // The annotation finds its screenshot by this shared id.
-      images: [{ id: "button", name: "preview-annotation-button.png" }],
+      images: [
+        { id: "button", name: "preview-annotation-button.png" },
+        { name: snapshot.name, source: snapshot.source },
+      ],
+      files: [{ name: pasted.name, source: pasted.source }],
       replyTo: reply,
     });
   });
@@ -2607,5 +2633,31 @@ describe("reconcileProjectedSubagent", () => {
     expect(reconciled?.startedAt).toBe("2026-03-29T00:00:12.000Z");
     expect(reconciled?.completedAt).toBe("2026-03-29T00:00:20.000Z");
     expect(reconciled?.result).toBeNull();
+  });
+});
+
+describe("makeModelDisabledReason", () => {
+  const codex = ProviderInstanceId.make("codex");
+  const claude = ProviderInstanceId.make("claudeAgent");
+  const context = {
+    hasStartedSession: true,
+    currentModelSelection: { instanceId: codex, model: "gpt-5" },
+  };
+  const waiting = [
+    { instanceId: claude, driver: ProviderDriverKind.make("claudeAgent"), displayName: "Work" },
+  ] as unknown as ServerProvider[];
+
+  it("says the provider waits for the worktree instead of asking for a new thread", () => {
+    const reason = makeModelDisabledReason(context, undefined, waiting);
+    const expected = "Work is available once the thread's worktree is set up.";
+    expect(reason(claude, "opus")).toBe(expected);
+    expect(reason(claude, "")).toBe(expected);
+    expect(reason(codex, "gpt-5")).toBeNull();
+  });
+
+  it("keeps the new-thread reason for models once nothing is waiting", () => {
+    const reason = makeModelDisabledReason(context);
+    expect(reason(claude, "opus")).toContain("Start a new thread to use this model.");
+    expect(reason(claude, "")).toBeNull();
   });
 });

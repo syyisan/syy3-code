@@ -2068,6 +2068,9 @@ describe("head workflow runs", () => {
         pullRequest: {
           state: "OPEN",
           headRefOid: "abc123",
+          headRefName: "feat/page",
+          headRepositoryOwner: null,
+          isCrossRepository: false,
           commits: {
             nodes: [
               {

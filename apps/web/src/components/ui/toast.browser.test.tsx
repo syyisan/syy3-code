@@ -1,3 +1,4 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -53,6 +54,45 @@ describe("toastManager", () => {
     await expect
       .element(page.getByRole("button", { name: "Show less" }))
       .toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("keeps a toast visible and reachable among toasts of threads that are not open", async () => {
+    await using _screen = await render(<ToastProvider>{null}</ToastProvider>);
+    const ids: ReturnType<typeof toastManager.add>[] = [];
+    using _cleanup = {
+      [Symbol.dispose]() {
+        for (const id of ids) toastManager.close(id);
+      },
+    };
+    const addElsewhere = (index: number) =>
+      ids.push(
+        toastManager.add({
+          type: "error",
+          title: `Elsewhere ${index}`,
+          timeout: 0,
+          data: {
+            threadRef: {
+              environmentId: EnvironmentId.make("local"),
+              threadId: ThreadId.make(`elsewhere-${index}`),
+            },
+          },
+        }),
+      );
+    ids.push(toastManager.add({ type: "error", title: "Older error", timeout: 0 }));
+    for (const index of [1, 2, 3]) addElsewhere(index);
+
+    const older = page.getByRole("dialog", { name: "Older error" });
+    await expect.element(older).toBeInTheDocument();
+    expect(older.element()).not.toHaveAttribute("data-limited");
+
+    ids.push(toastManager.add({ type: "error", title: "Newer error", timeout: 0 }));
+    const newer = page.getByRole("dialog", { name: "Newer error" });
+    await expect.element(newer).toBeVisible();
+    await userEvent.keyboard("{F6}");
+    await userEvent.keyboard("{Tab}");
+    await expect.element(newer).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(older).toHaveFocus();
   });
 
   it("consumes Escape when dismissing a focused toast", async () => {

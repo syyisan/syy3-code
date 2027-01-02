@@ -1334,6 +1334,27 @@ describe("V2 session presentation", () => {
     expect(next.entries).toEqual(deriveTimelineEntriesFromVisibleTurnItems(nextInput));
     expect(next.entries.at(-1)?.attempt?.status).toBe("superseded");
     expect(previous.entries.at(-1)?.attempt?.status).toBe("running");
+
+    // A tool that starts or ends changes its node, not the attempt any row belongs to.
+    const settledNodes = {
+      ...input,
+      nodes: nodes.map((entry) => ({ ...entry, status: "completed" as const })),
+    };
+    expect(deriveTimelineEntriesFromVisibleTurnItemsWithState(settledNodes, previous).entries).toBe(
+      previous.entries,
+    );
+    // A row can arrive before its node, which then names the row's attempt.
+    const beforeNode = deriveTimelineEntriesFromVisibleTurnItemsWithState({
+      ...input,
+      nodes: nodes.filter((entry) => entry.id !== supersededChildNodeId),
+    });
+    expect(beforeNode.entries[0]?.attempt).toBeUndefined();
+    expect(
+      deriveTimelineEntriesFromVisibleTurnItemsWithState(
+        { ...input, nodes: [nodes[0]!, nodes[2]!, nodes[1]!] },
+        beforeNode,
+      ).entries[0]?.attempt?.id,
+    ).toBe(supersededAttemptId);
   });
 });
 

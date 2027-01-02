@@ -9,11 +9,13 @@ import {
   selectEnvironmentSpeechModel,
   speechModelDownloadErrorDetail,
   voiceInputBlocksSubmission,
+  type VoiceDraftSnapshot,
 } from "@t3tools/client-runtime/voice-input";
 import type {
   EnvironmentPresentation as BaseEnvironmentPresentation,
   PreparedConnection,
 } from "@t3tools/client-runtime/connection";
+import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { AuthOrchestrationOperateScope, CLOUD_SPEECH_LABELS } from "@t3tools/contracts";
 import type {
   EnvironmentId,
@@ -119,6 +121,7 @@ type HookInput = {
   readonly allowDraftEdits?: boolean | undefined;
   readonly waitForDraft?: VoiceInputTarget["waitForDraft"];
   readonly readDraft: () => DraftInput;
+  readonly appendBoundary?: VoiceDraftSnapshot["appendBoundary"];
   readonly commitDraft: (
     text: string,
     selection: { readonly start: number; readonly end: number },
@@ -133,6 +136,13 @@ type HookInput = {
    */
   readonly persistentDraft?: VoiceInputPersistentDraft | undefined;
 };
+
+/**
+ * True once the chosen environment is known to be out of reach: the mic stays and a press says so.
+ * The first connection attempt does not count, or every launch would call it disconnected.
+ */
+const voiceDestinationDisconnected = (phase: EnvironmentConnectionPhase | undefined) =>
+  phase !== undefined && phase !== "connected" && phase !== "connecting";
 
 /**
  * Microphone audio goes only to the environment chosen in Voice settings, never one inferred from
@@ -157,6 +167,9 @@ export function useVoiceTranscriptionDestination() {
   const environmentLabel = useAtomValue(
     environmentPresentationAtom,
     (presentation) => presentation?.entry.target.label ?? null,
+  );
+  const disconnected = useAtomValue(environmentPresentationAtom, (presentation) =>
+    voiceDestinationDisconnected(presentation?.connection.phase),
   );
   const connection = Option.getOrNull(usePreparedConnection(environmentId));
   const canDictate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
@@ -193,6 +206,8 @@ export function useVoiceTranscriptionDestination() {
           })
         : environmentLabel,
     prepared: supported && canDictate ? connection : null,
+    // Names the chosen environment while it is out of reach.
+    ...(disconnected && environmentLabel !== null ? { disconnectedLabel: environmentLabel } : {}),
     ...(scopeDenied || removed ? { accessLost: true } : {}),
     ...(acceptsLongRecordings ? { acceptsLongRecordings } : {}),
   };
@@ -367,6 +382,8 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     // Once this editor shows another draft, its environment and cleanup must not see this one.
     const startContext = readContext();
     const persistent = latestRef.current.input.persistentDraft ?? null;
+    // Belongs to the editor, not its selection, so it holds after the draft goes off screen.
+    const appendBoundary = latestRef.current.input.appendBoundary;
     // While this editor shows the owner, the live editor is the draft; otherwise the stored one.
     const live = () => mountedRef.current && latestRef.current.input.ownerKey === owner;
     return {
@@ -377,9 +394,11 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       waitForDraft: (signal) =>
         live() ? latestRef.current.input.waitForDraft?.(signal) : undefined,
       readDraft: () => {
-        if (live()) return latestRef.current.input.readDraft();
+        if (live()) return { ...latestRef.current.input.readDraft(), appendBoundary };
         const text = persistent?.readStoredText();
-        return text == null ? null : { text, selection: { start: text.length, end: text.length } };
+        return text == null
+          ? null
+          : { text, selection: { start: text.length, end: text.length }, appendBoundary };
       },
       commitDraft: (text, selection) => {
         if (!live()) return persistent?.commitStoredText(text) ?? false;
@@ -432,7 +451,31 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   );
 
   const start = useStableCallback(async () => {
-    if (latestRef.current.input.disabled || latestRef.current.input.startDisabled) return;
+    if (latestRef.current.input.disabled || (session && voiceInputBlocksSubmission(session.state)))
+      return;
+    if (destination.disconnectedLabel !== undefined) {
+      // Never another machine: that would send audio somewhere the person did not choose.
+      // Shown even for an offline draft, which may be on that same machine.
+      const notice = toastManager.add({
+        id: "voice-destination-disconnected",
+        type: "error",
+        title: m(
+          msg("{environment} is not connected.", { environment: destination.disconnectedLabel }),
+        ),
+        description: m(
+          msg("Reconnect it, or choose another place to transcribe in Voice settings."),
+        ),
+        actionProps: {
+          children: m(msg("Voice settings")),
+          onClick: () => {
+            toastManager.close(notice);
+            void navigate({ to: "/settings/voice", hash: "voice-transcription-destination" });
+          },
+        },
+      });
+      return;
+    }
+    if (latestRef.current.input.startDisabled) return;
     if (setup.downloading) {
       setSetup((current) => ({ ...current, open: true }));
       return;
@@ -450,7 +493,9 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       return;
     }
     if (!prepared) return;
-    if (cloudProvider) {
+    // A kept recording needs no model setup, and opening setup would discard it.
+    const retriesKept = session.ownerKey === owner && session.state.recordingKept === true;
+    if (cloudProvider || retriesKept) {
       await session.start(createTarget());
       return;
     }
@@ -574,6 +619,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     grantId === null
       ? Boolean(destination.offerFirstRunSetup) && input.offerSetup !== false
       : onDevice ||
+        destination.disconnectedLabel !== undefined ||
         (prepared !== null &&
           (cloudProvider !== undefined ||
             (status?.prepared === prepared && status.value?.supported !== false)));
@@ -589,6 +635,8 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     status: currentStatus,
     transcriptionEnvironmentId: destination.environmentId,
     transcriptionEnvironmentLabel: destination.label,
+    /** A press only explains that the chosen machine is not connected; it never records. */
+    ...(destination.disconnectedLabel !== undefined ? { destinationDisconnected: true } : {}),
     setup: {
       ...setup,
       setOpen: setSetupOpen,
