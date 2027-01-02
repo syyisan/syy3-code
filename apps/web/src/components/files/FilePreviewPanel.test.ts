@@ -1052,6 +1052,8 @@ Third}`;
       [String.raw`{\rtf1\ansi\ansicpg28595 \'bf\'e0\'d8}`, "При"],
       [String.raw`{\rtf1\ansi{\fonttbl{\f0\cpg28592 I;}}\f0 \'e8}`, "č"],
       [String.raw`{\rtf1\mac\ansicpg10001 \'93\'fa\'96\'7b\'a0ABC}`, "日本\u00a0ABC"],
+      [String.raw`{\rtf1\mac{\fonttbl{\f0\fcharset78 Osaka;}}\f0 \'93\'fa\'96\'7b}`, "日本"],
+      [String.raw`{\rtf1\mac{\fonttbl{\f0\fcharset102 S;}}\f0 \'d6\'d0\'fdA}`, "中©A"],
     ] as const) {
       const result = openRtf(bytes(source));
       if (result.type !== "document") throw new Error("Expected document");
