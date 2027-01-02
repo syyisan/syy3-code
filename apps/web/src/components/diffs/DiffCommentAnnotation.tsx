@@ -18,7 +18,7 @@ import {
 } from "~/speech/useTextFieldSpeech";
 import { markdownProseDirection } from "~/textDirection";
 
-import { isCommentSubmitShortcut } from "./commentSubmitShortcut";
+import { isCommentCancelShortcut, isCommentSubmitShortcut } from "./commentSubmitShortcut";
 
 interface DiffCommentSecondaryAction {
   readonly label: string;
@@ -145,6 +145,7 @@ export function DiffCommentAnnotation({
         }
         event.preventDefault();
         event.stopPropagation();
+        if (!isCommentCancelShortcut(event)) return;
         if (speech && speech.state.phase !== "idle") speech.cancel();
         else onCancel();
       }}
@@ -172,9 +173,10 @@ export function DiffCommentAnnotation({
             event.stopPropagation();
             return;
           }
-          if (isCommentSubmitShortcut(event, trimmedText, pending, speech?.blocksSubmission)) {
+          if (isCommentSubmitShortcut(event)) {
             event.preventDefault();
-            submit(speech, onComment);
+            event.stopPropagation();
+            if (!event.repeat) submit(speech, onComment);
           }
         }}
       />
