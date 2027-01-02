@@ -377,7 +377,12 @@ const nativeSessionMissesKeptTurns = (
   >,
   providerThread: OrchestrationV2ProviderThread,
   run: OrchestrationV2Run,
-  options: { readonly canRewindNatively: boolean; readonly allowPendingFreshSession?: boolean },
+  options: {
+    readonly canRewindNatively: boolean;
+    readonly allowPendingFreshSession?: boolean;
+    /** Whether this prompt sends the unsent summary, or the session already has its turns. */
+    readonly reachesSession: (handoff: OrchestrationV2ContextHandoff) => boolean;
+  },
 ): boolean => {
   const nativeId = providerThread.nativeThreadRef?.nativeId;
   if (nativeId === undefined && options.allowPendingFreshSession !== true) return false;
@@ -414,7 +419,8 @@ const nativeSessionMissesKeptTurns = (
           handoff.delivery === undefined &&
           ContextHandoffService.isRecoverySummary(handoff) &&
           handoff.coveredRunOrdinals.to >= ordinalOf(kept) &&
-          runsById.get(handoff.targetRunId)?.status !== "rolled_back",
+          runsById.get(handoff.targetRunId)?.status !== "rolled_back" &&
+          options.reachesSession(handoff),
       )
     )
       return false;
@@ -1494,6 +1500,8 @@ export const layer: Layer.Layer<
           (handoff.transferId == null || !subagentResultTransfers.has(handoff.transferId)) &&
           isPendingForRun(handoff),
       );
+      const reachesSession = (handoff: OrchestrationV2ContextHandoff) =>
+        handoffs.includes(handoff) || isHeldByNativeSession(handoff);
       // Carried forward until a provider turn accepts them, and re-sent when a fresh native
       // session rebuilds full history (provider switch, resume recovery, or rewind). A fresh
       // session starts without them, and an unscheduled fresh run retires them. A schedule's fresh
@@ -2096,6 +2104,7 @@ export const layer: Layer.Layer<
           (providerThread.nativeThreadRef === null &&
             nativeSessionMissesKeptTurns(projection, providerThread, run, {
               canRewindNatively,
+              reachesSession,
               allowPendingFreshSession: true,
             })))
       ) {
@@ -3205,6 +3214,7 @@ export const layer: Layer.Layer<
             canRewindNatively &&
             nativeSessionMissesKeptTurns(projection, providerThread, run, {
               canRewindNatively,
+              reachesSession,
               allowPendingFreshSession: true,
             });
           // Pass the stored provider row for adoption; adapter-minted duplicates make activeProviderThreadId flap.
@@ -3309,7 +3319,10 @@ export const layer: Layer.Layer<
         // A rewind can leave a native session that holds none of the kept turns.
         const nativeSessionLacksKeptTurns =
           rewoundHandoff === undefined &&
-          nativeSessionMissesKeptTurns(projection, providerThread, run, { canRewindNatively });
+          nativeSessionMissesKeptTurns(projection, providerThread, run, {
+            canRewindNatively,
+            reachesSession,
+          });
         // Dispatch prepares no import handoff for a session import: its history is in the native session.
         const importedNativeSession =
           projection.thread.historyOrigin === "v1_import" &&

@@ -368,6 +368,8 @@ export function makeSideChatContext(input: {
 /** The summary that moves a thread to a fresh session of the same provider after its own was lost. */
 export const isRecoverySummary = (handoff: OrchestrationV2ContextHandoff): boolean =>
   handoff.strategy === "full_thread_summary" &&
+  // Retired unsent, because the session still held its turns.
+  !(handoff.status === "superseded" && handoff.delivery === undefined) &&
   handoff.fromProviderThreadIds.includes(handoff.toProviderThreadId);
 
 /** Whether the session a turn ran in was lost since, so the current one never held it natively. */
