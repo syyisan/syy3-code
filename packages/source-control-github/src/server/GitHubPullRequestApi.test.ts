@@ -607,6 +607,9 @@ const checkContextsPage = (
         pullRequest: {
           state: "OPEN",
           headRefOid,
+          headRefName: "feat/page",
+          headRepositoryOwner: null,
+          isCrossRepository: false,
           commits: {
             nodes: [
               {
@@ -831,22 +834,16 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
-  it.effect("turns maintainer edits off without rewriting the pull request's text", () =>
+  it.effect("turns maintainer edits off in one request without rewriting the text", () =>
     Effect.gen(function* () {
-      mockedExecute.mockImplementation((call) =>
-        Effect.succeed(
-          output(
-            encodeJson(
-              call.kind === "graphql" && matches(call, NODE_ID_QUERY) ? nodeIdAnswer("PR_7") : {},
-            ),
-          ),
-        ),
-      );
+      mockedExecute.mockImplementation(() => Effect.succeed(output("{}")));
       const api = yield* GitHubPullRequestApi.GitHubPullRequestApi;
       yield* api.updatePullRequest({ ...pullRequestInput, maintainerCanModify: false });
-      expect(variablesOf("mutation UpdatePullRequest")).toEqual([
-        { pullRequestId: "PR_7", maintainerCanModify: false },
+      expect(mockedExecute).toHaveBeenCalledOnce();
+      expect(restCallsTo("pulls/7")).toMatchObject([
+        { method: "PATCH", path: "repos/acme/web/pulls/7" },
       ]);
+      expect(restCallsTo("pulls/7")[0]?.body).toEqual({ maintainer_can_modify: false });
     }),
   );
 
@@ -5221,7 +5218,9 @@ layer("GitHubPullRequestApi.layer", (it) => {
       expect(detail.checks.map((check) => check.name)).toEqual(["ci/status"]);
       // Unread runs send the provider to the runs API, as before.
       expect(detail.workflowRuns).toBeUndefined();
-      expect(yield* cli.getPullRequestChecks(pullRequestInput)).toBeNull();
+      const checks = yield* cli.getPullRequestChecks(pullRequestInput);
+      expect(checks?.checks.map((check) => check.name)).toEqual(["ci/status"]);
+      expect(checks?.workflowRuns).toBeUndefined();
     }),
   );
 
