@@ -1071,6 +1071,21 @@ export const layerWithOptions = (
           }
         } while ((yield* check) === "retry");
       });
+      const readDelegatedTaskWait = Effect.fn("ProviderSessionManager.readDelegatedTaskWait")(
+        function* (threadId: ThreadId) {
+          const { thread, subagents } = yield* projectionStore.getThreadRecords(
+            threadId,
+            ["subagents"],
+            { subagentStatuses: ACTIVE_SUBAGENT_STATUSES },
+          );
+          const runIds = subagents.flatMap((task) =>
+            task.origin === "app_owned" && task.runId !== null ? [task.runId] : [],
+          );
+          if (runIds.length === 0) return { thread, waiting: false };
+          const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], { runIds });
+          return { thread, waiting: delegatedTaskWillWake({ thread, runs, subagents }) };
+        },
+      );
       const maxIdlePinMs = Math.max(0, options.maxIdlePinMs ?? DEFAULT_MAX_IDLE_PIN_MS);
       interface PreparedMcpCredential {
         readonly mcpCredentialId: string | undefined;
@@ -1289,20 +1304,8 @@ export const layerWithOptions = (
                     const agentEnds = [
                       ...(agentPullRequestEnds.byThread.get(threadId)?.values() ?? []),
                     ];
-                    const { thread, subagents } = yield* projectionStore.getThreadRecords(
-                      threadId,
-                      ["subagents"],
-                      { subagentStatuses: ACTIVE_SUBAGENT_STATUSES },
-                    );
-                    const runIds = subagents.flatMap((task) =>
-                      task.origin === "app_owned" && task.runId !== null ? [task.runId] : [],
-                    );
-                    if (runIds.length > 0) {
-                      const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
-                        runIds,
-                      });
-                      if (delegatedTaskWillWake({ thread, runs, subagents })) return true;
-                    }
+                    const { thread, waiting } = yield* readDelegatedTaskWait(threadId);
+                    if (waiting) return true;
                     if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
                     const watches = threadPullRequestsOf(thread).flatMap((link) =>
                       link.watch !== undefined &&
@@ -2647,7 +2650,18 @@ export const layerWithOptions = (
                   Effect.map((child) => child === "awaiting_delivery"),
                 ),
               ),
-            );
+            ) ||
+            // agy resumed in a new process tells the agent that a restart stopped its subagents.
+            // Runtimes without their own idle time still close, so waiting parents free memory.
+            (probedRuntime.idleTimeoutMs !== undefined &&
+              Option.isSome(
+                yield* Effect.findFirst(entry.attachedThreadIds, (threadId) =>
+                  readDelegatedTaskWait(threadId).pipe(
+                    Effect.map(({ waiting }) => waiting),
+                    Effect.orElseSucceed(() => false),
+                  ),
+                ),
+              ));
           if (hasPendingWork) {
             if (input.keepIfPending === true) return;
             const now = yield* Clock.currentTimeMillis;

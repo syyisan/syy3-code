@@ -2749,6 +2749,185 @@ describe("AcpRegistryAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  // regression: a turn that went idle straight from requires_action kept the item waiting
+  it.effect("closes Action required when a v2 agent goes idle without running again", () =>
+    Effect.gen(function* () {
+      const session = yield* openClaudeReplaySession(
+        [
+          ...claudeFrames.open,
+          ...claudeFrames.prompt(1),
+          claudeFrames.update(CLAUDE_ROOT_SESSION, {
+            sessionUpdate: "state_update",
+            state: "requires_action",
+          }),
+          claudeFrames.idle("end_turn"),
+        ],
+        undefined,
+        true,
+        { source: "local", commandPath: "/opt/bin/qoder-acp" },
+      );
+      yield* session.runtime.startTurn(session.turnInput(1));
+      const events = yield* session.until((event) => event.type === "turn.terminal");
+      const terminal = events.at(-1);
+      assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+      const item = events.findLast(
+        (event) => event.type === "turn_item.updated" && event.turnItem.title === "Action required",
+      );
+      assert.equal(item?.type === "turn_item.updated" && item.turnItem.status, "completed");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  // regression: a v2 child's own model was dropped, so its card showed the parent's
+  it.effect.each([
+    { over: "its parent's", launched: false },
+    { over: "the one its launch tool asked for", launched: true },
+  ])("shows the model a v2 child reports on its own session over $over", ({ launched }) =>
+    Effect.gen(function* () {
+      const { update, childState } = claudeFrames;
+      const launch = (status: string) =>
+        launched
+          ? [
+              update(CLAUDE_ROOT_SESSION, {
+                sessionUpdate: "tool_call_update",
+                toolCallId: "agent-1",
+                name: "Agent",
+                title: "Review",
+                kind: "other",
+                status,
+                rawInput: {
+                  prompt: "Review the code",
+                  description: "Review",
+                  model: "requested-model",
+                },
+              }),
+            ]
+          : [];
+      const session = yield* openClaudeReplaySession(
+        [
+          ...claudeFrames.open,
+          ...claudeFrames.prompt(1),
+          ...launch("in_progress"),
+          childState(CLAUDE_ROOT_SESSION, "child-1", "running"),
+          update("child-1", {
+            sessionUpdate: "session_message",
+            messageId: "agent-1",
+            senderSessionId: CLAUDE_ROOT_SESSION,
+            recipientSessionId: "child-1",
+            content: [{ type: "text", text: "Review the code" }],
+          }),
+          update("child-1", {
+            sessionUpdate: "config_option_update",
+            configOptions: [
+              {
+                configId: "model",
+                name: "Model",
+                category: "model",
+                type: "select",
+                currentValue: "worker-model",
+                options: [{ value: "worker-model", name: "Worker model" }],
+              },
+            ],
+          }),
+          ...launch("completed"),
+          childState(CLAUDE_ROOT_SESSION, "child-1", "idle"),
+          claudeFrames.idle("end_turn"),
+        ],
+        undefined,
+        true,
+        launched ? "claude-acp" : { source: "local", commandPath: "/opt/bin/qoder-acp" },
+      );
+      yield* session.runtime.startTurn(session.turnInput(1));
+      const events = yield* session.until((event) => event.type === "turn.terminal");
+      const card = events.findLast((event) => event.type === "subagent.updated");
+      if (card?.type !== "subagent.updated") throw new Error("Missing subagent card");
+      assert.equal(card.subagent.status, "completed");
+      assert.equal(card.subagent.model, "worker-model");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  // regression: a child announced while the parent is idle stayed hidden until the next prompt
+  it.effect("shows a v2 child announced after a failed turn without failing its continuation", () =>
+    Effect.gen(function* () {
+      const { update, childState } = claudeFrames;
+      const delegate = (child: string) =>
+        update(child, {
+          sessionUpdate: "session_message",
+          messageId: `${child}-work`,
+          senderSessionId: CLAUDE_ROOT_SESSION,
+          recipientSessionId: child,
+          content: [{ type: "text", text: `${child} work` }],
+        });
+      const lateTool = (status: string) =>
+        update("late", {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "read-late",
+          name: "Read",
+          title: "Read package.json",
+          kind: "read",
+          status,
+          rawInput: { file_path: "package.json" },
+        });
+      const gate = makeProviderReplayGate(["late", "late-tool-ends"]);
+      const session = yield* openClaudeReplaySession(
+        [
+          ...claudeFrames.open,
+          ...claudeFrames.prompt(1),
+          childState(CLAUDE_ROOT_SESSION, "build", "running"),
+          delegate("build"),
+          update(CLAUDE_ROOT_SESSION, {
+            sessionUpdate: "state_update",
+            state: "idle",
+            stopReason: "error",
+            error: { code: -32603, message: "Earlier turn failed" },
+            background: [{ type: "session", sessionId: "build" }],
+          }),
+          {
+            ...update(CLAUDE_ROOT_SESSION, {
+              sessionUpdate: "subagent_update",
+              sessionId: "late",
+              title: "Late",
+              state: { state: "running" },
+            }),
+            label: "late",
+          },
+          delegate("late"),
+          lateTool("in_progress"),
+          { ...lateTool("completed"), label: "late-tool-ends" },
+        ],
+        gate,
+        true,
+        { source: "local", commandPath: "/opt/bin/qoder-acp" },
+      );
+      yield* session.runtime.startTurn(session.turnInput(1));
+      const failed = (yield* session.until((event) => event.type === "turn.terminal")).at(-1);
+      assert.equal(failed?.type === "turn.terminal" && failed.status, "failed");
+
+      gate.release("late");
+      yield* Queue.take(session.offered);
+      yield* session.runtime.startTurn(session.turnInput(2, { continuation: true }));
+      const wake = yield* session.until((event) => event.type === "turn.terminal");
+      const terminal = wake.at(-1);
+      assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+      const late = wake.findLast(
+        (event) => event.type === "subagent.updated" && event.subagent.title === "Late",
+      );
+      if (late?.type !== "subagent.updated") throw new Error("Missing late subagent card");
+      assert.equal(late.subagent.status, "running");
+
+      gate.release("late-tool-ends");
+      const tool = (yield* session.until(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "dynamic_tool" &&
+          event.turnItem.status === "completed",
+      )).at(-1);
+      assert.equal(
+        tool?.type === "turn_item.updated" && tool.turnItem.threadId,
+        late.subagent.childThreadId,
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   // claude-agent-acp 0.116 publishes each session_message on both sessions.
   it.effect("completes a v2 subagent whose reply is also published on the parent session", () =>
     Effect.gen(function* () {
