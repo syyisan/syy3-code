@@ -300,7 +300,7 @@ import * as OrchestrationHttp from "./orchestration-v2/http.ts";
 import * as ProjectHttp from "./project/http.ts";
 import * as NetService from "@t3tools/shared/Net";
 import * as RelayClient from "@t3tools/shared/relayClient";
-import { manageTailscaleServe } from "@t3tools/tailscale";
+import { makeTailscaleServeTailnetStore, manageTailscaleServe } from "@t3tools/tailscale";
 import * as ServerActivation from "./serverActivation.ts";
 
 // Skip Effect's default 20 s grace; WebSocket scope finalizers already close connections gracefully.
@@ -1251,7 +1251,11 @@ const layerMakeServer = Layer.unwrap(
               if (typeof address === "string" || !("port" in address)) {
                 return false;
               }
+              const tailnetStore = yield* makeTailscaleServeTailnetStore(config.stateDir);
               return yield* manageTailscaleServe({
+                tailnetStore: config.tailscaleServeRequested
+                  ? { ...tailnetStore, read: Effect.succeed(null) }
+                  : tailnetStore,
                 localPort: address.port,
                 servePort: config.tailscaleServePort,
                 localHost: loopbackUrlHostForAddress(address),

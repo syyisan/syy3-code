@@ -8912,6 +8912,7 @@
   "6d0078b22dd48e5e": "WSL only",
   "35b6e498b04604fd": "Run only the WSL backend. {appName} restarts when this changes.",
   "2436c98b544eff80": "Run WSL only",
+  "2695f4cf80fc9919": "Paused. Turns back on when Tailscale is on {tailnet}.",
   "f060774ce36f44fb": "Use Tailscale Serve to expose this backend through a MagicDNS HTTPS URL.",
   "ec43c3fd73a863f3": "Enable Tailscale HTTPS",
   "1d87b96f13c2dfd7": "Reachable at {url}",

@@ -8872,6 +8872,7 @@
   "6d0078b22dd48e5e": "WSL만",
   "35b6e498b04604fd": "Run only the WSL backend. {appName} restarts when this changes.",
   "2436c98b544eff80": "WSL만 실행",
+  "2695f4cf80fc9919": "일시 중지됨. Tailscale이 {tailnet}에 연결되면 다시 켜집니다.",
   "f060774ce36f44fb": "Tailscale Serve를 사용해 MagicDNS HTTPS URL로 이 백엔드를 노출합니다.",
   "ec43c3fd73a863f3": "Tailscale HTTPS 켜기",
   "1d87b96f13c2dfd7": "{url}에서 접근 가능",

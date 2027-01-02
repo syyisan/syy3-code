@@ -8849,6 +8849,7 @@
   "6d0078b22dd48e5e": "WSL のみ",
   "35b6e498b04604fd": "WSL バックエンドのみを実行します。変更すると {appName} が再起動します。",
   "2436c98b544eff80": "WSL のみを実行",
+  "2695f4cf80fc9919": "一時停止中。Tailscale が {tailnet} に接続されると再びオンになります。",
   "f060774ce36f44fb": "Tailscale Serve を使用して、このバックエンドを MagicDNS の HTTPS URL で公開します。",
   "ec43c3fd73a863f3": "Tailscale HTTPS を有効にする",
   "1d87b96f13c2dfd7": "接続先: {url}",
