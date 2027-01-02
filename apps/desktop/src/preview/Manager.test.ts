@@ -193,7 +193,6 @@ vi.mock("electron", () => ({
     getPath: vi.fn(),
     commandLine: { getSwitchValue: () => waylandCapture.platform },
   },
-  // oxlint-disable-next-line typescript/no-extraneous-class -- The manager constructs the view and reads only its webContents.
   WebContentsView: class {
     readonly webContents = {
       debugger: { attach: waylandCapture.attach, sendCommand: waylandCapture.sendCommand },
