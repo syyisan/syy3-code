@@ -150,7 +150,9 @@ describe("Forgejo repository pages", () => {
     expect(repositoryUrl("https://codeberg.org/forgejo/forgejo/src/commit/abc123")).toBe(
       "https://codeberg.org/forgejo/forgejo",
     );
-    expect(repositoryUrl("https://codeberg.org/forgejo/forgejo")).toBeNull();
+    expect(repositoryUrl("https://codeberg.org/forgejo/forgejo#usage")).toBe(
+      "https://codeberg.org/forgejo/forgejo",
+    );
   });
 });
 
