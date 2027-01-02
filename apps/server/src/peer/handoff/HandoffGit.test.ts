@@ -371,10 +371,11 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     });
 
   it.effect.each([
-    { mode: "--cone", box: "whole" },
-    { mode: "--no-cone", box: "whole" },
-    { mode: "--no-cone", box: "sparse" },
-  ] as const)("carries changes outside sparse patterns ($mode to a $box checkout)", (setup) =>
+    { mode: "--cone", box: "whole", index: "full" },
+    { mode: "--cone", box: "whole", index: "sparse" },
+    { mode: "--no-cone", box: "whole", index: "full" },
+    { mode: "--no-cone", box: "sparse", index: "full" },
+  ] as const)("carries changes outside sparse patterns ($mode, $index index, $box box)", (setup) =>
     Effect.scoped(
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -382,6 +383,9 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         const handoff = yield* HandoffGit.HandoffGit;
         const { laptop, box, outDir, root } = yield* repos;
         const write = yield* sparseLaptop(laptop, setup.mode);
+        if (setup.index === "sparse") {
+          yield* sh(laptop, ["sparse-checkout", "reapply", "--sparse-index"]);
+        }
         yield* sh(box, ["pull", "--quiet"]);
         if (setup.box === "sparse") yield* sh(box, ["sparse-checkout", "set", "--no-cone", "/a/"]);
 
@@ -438,6 +442,78 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         for (const file of ["b/gone", "b/moved", "b/d/rm-staged"]) {
           assert.isFalse(yield* fileSystem.exists(path.join(worktree, file)), file);
         }
+      }),
+    ),
+  );
+
+  it.effect("carries a staged deletion inside a folder a sparse index folds away", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, outDir } = yield* repos;
+        yield* sparseLaptop(laptop, "--cone");
+        yield* sh(laptop, ["rm", "--quiet", "--cached", "--sparse", "b/left"]);
+        yield* sh(laptop, ["sparse-checkout", "reapply", "--sparse-index"]);
+        const packed = yield* handoff.pack({ cwd: laptop, handoffId: "folded", outDir });
+        assert.equal(
+          yield* sh(laptop, ["diff", "--name-status", packed.tip, packed.snapshot]),
+          "D\tb/left",
+        );
+      }),
+    ),
+  );
+
+  it.effect("reads only the changed files of a sparse checkout when packing", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, outDir, root } = yield* repos;
+        const write = yield* sparseLaptop(laptop, "--no-cone");
+        yield* write("a/y", "unchanged\n");
+        yield* sh(laptop, ["add", "a/y"]);
+        yield* sh(laptop, ["commit", "--quiet", "-m", "another file"]);
+        // Older than the index, so Git may trust what it recorded about them.
+        for (const file of ["a/x", "a/y"]) {
+          yield* fileSystem.utimes(path.join(laptop, file), 1_000_000_000, 1_000_000_000);
+        }
+        yield* sh(laptop, ["update-index", "--refresh"]);
+        const read = path.join(root, "read.log").replaceAll("\\", "/");
+        yield* fileSystem.writeFileString(read, "");
+        yield* sh(laptop, ["config", "filter.log.clean", `echo %f >> '${read}'; cat`]);
+        yield* fileSystem.writeFileString(
+          path.join(laptop, ".git", "info", "attributes"),
+          "a/* filter=log\n",
+        );
+        yield* write("a/x", "edited in view\n");
+        const packed = yield* handoff.pack({ cwd: laptop, handoffId: "cached", outDir });
+        assert.equal(
+          yield* sh(laptop, ["diff", "--name-status", packed.tip, packed.snapshot]),
+          "M\ta/x",
+        );
+        assert.notInclude(yield* fileSystem.readFileString(read), "a/y");
+      }),
+    ),
+  );
+
+  it.effect("keeps the source checkout's split index readable after packing", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, outDir } = yield* repos;
+        yield* sh(laptop, ["config", "core.splitIndex", "true"]);
+        yield* sh(laptop, ["config", "splitIndex.sharedIndexExpire", "now"]);
+        yield* sh(laptop, ["config", "splitIndex.maxPercentChange", "0"]);
+        yield* sh(laptop, ["update-index", "--split-index"]);
+        yield* fileSystem.writeFileString(
+          path.join(laptop, "app.ts"),
+          "export const version = 2;\n",
+        );
+        yield* handoff.pack({ cwd: laptop, handoffId: "split-index", outDir });
+        assert.deepEqual(yield* status(laptop), [" M app.ts"]);
       }),
     ),
   );
@@ -3144,6 +3220,38 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
           .pipe(Effect.flip);
         assert.equal(tooLarge._tag, "HandoffTooLargeError");
         assert.isFalse(yield* fileSystem.exists(path.join(outDir, "h5.bundle")));
+      }),
+    ),
+  );
+
+  it.effect("moves a branch its remote deleted, without fetching every remote", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, box, outDir, root, origin } = yield* repos;
+        yield* workOnLaptop(laptop);
+        // Merged and deleted there; the laptop still has the remote-tracking branch.
+        yield* sh(laptop, ["push", "--quiet", "origin", "fix/login"]);
+        yield* sh(root, ["--git-dir", origin, "update-ref", "-d", "refs/heads/fix/login"]);
+        yield* sh(box, ["remote", "add", "fork", path.join(root, "seed")]);
+        // Asked first, and lacks the commit.
+        yield* sh(box, ["config", "branch.fix/login.remote", "fork"]);
+
+        const packed = yield* handoff.pack({ cwd: laptop, handoffId: "deleted", outDir });
+        const worktree = path.join(root, "box-worktree");
+        const applied = yield* handoff.apply({
+          repoRoot: box,
+          worktreePath: worktree,
+          handoffId: "deleted",
+          bundlePath: packed.bundlePath,
+          branch: packed.branch,
+          tip: packed.tip,
+          snapshot: packed.snapshot,
+        });
+        assert.equal(applied.branch, "fix/login");
+        assert.equal(yield* sh(worktree, ["rev-parse", "HEAD"]), packed.tip);
+        assert.equal(yield* sh(box, ["for-each-ref", "refs/remotes/fork"]), "");
       }),
     ),
   );

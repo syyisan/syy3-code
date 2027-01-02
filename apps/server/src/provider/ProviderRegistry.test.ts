@@ -21,6 +21,7 @@ import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Scheduler from "effect/Scheduler";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
@@ -4042,6 +4043,19 @@ it.layer(
             expect.objectContaining({ ...provider, version: "1.0.6" }),
           ]);
           assert.strictEqual(yield* Ref.get(refreshCalls), 6);
+
+          // Yielding after every step lets the interrupt land between any two of them.
+          for (let steps = 0; steps < 200; steps++) {
+            const canceled = yield* registry
+              .refresh()
+              .pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1), Effect.forkChild);
+            for (let step = 0; step < steps; step++) yield* Effect.yieldNow;
+            yield* Fiber.interrupt(canceled);
+            const next = yield* registry
+              .refresh()
+              .pipe(Effect.timeoutOption("5 seconds"), TestClock.withLive);
+            assert.isTrue(Option.isSome(next), `stuck after a cancel at step ${steps}`);
+          }
         }).pipe(Effect.provide(runtimeServices));
       }),
     );
