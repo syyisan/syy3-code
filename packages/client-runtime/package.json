@@ -299,6 +299,10 @@
       "types": "./src/state/revisionedQuery.ts",
       "default": "./src/state/revisionedQuery.ts"
     },
+    "./state/same-data": {
+      "types": "./src/state/sameData.ts",
+      "default": "./src/state/sameData.ts"
+    },
     "./state/auth": {
       "types": "./src/state/auth.ts",
       "default": "./src/state/auth.ts"
