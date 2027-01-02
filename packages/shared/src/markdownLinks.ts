@@ -791,6 +791,19 @@ function linkScanSource(text: string) {
   return { markdown: blanked + text.slice(copied), boundaries };
 }
 
+/** Blank code blocks and code spans, keeping every offset. */
+export function blankMarkdownCode(text: string): string {
+  const source = normalizeLoneCarriageReturns(text);
+  const { markdown } = linkScanSource(source);
+  let blanked = "";
+  let cursor = 0;
+  visitLinkTails(source, undefined, (start, end) => {
+    blanked += markdown.slice(cursor, start) + " ".repeat(end - start);
+    cursor = end;
+  });
+  return blanked + markdown.slice(cursor);
+}
+
 // Labels may nest balanced brackets (`[the [docs] guide](...)`), and the composer escapes them
 // (`[\[id\].tsx](...)`), so `\[` and `\]` never count. A blank line ends the paragraph and its labels.
 function visitLinkTails(
