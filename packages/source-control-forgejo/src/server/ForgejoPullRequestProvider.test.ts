@@ -141,6 +141,7 @@ const fastForwardOnlyProvider = (
   mergeSettings: object = fastForwardOnlySettings,
   timeline: ReadonlyArray<{ id?: number; type: string } | null> = [],
   missing: ReadonlySet<string> = new Set(),
+  pullFields: object = {},
 ) =>
   ForgejoPullRequestProvider.make.pipe(
     Effect.provide(
@@ -194,6 +195,7 @@ const fastForwardOnlyProvider = (
                 closed_at: null,
                 merged_at: null,
                 labels: [],
+                ...pullFields,
               });
             case "repos/maria/project/branches/main":
               return reply({});
@@ -241,6 +243,24 @@ it.effect("merges with Forgejo's fast-forward-only style", () =>
         body: { Do: "fast-forward-only", delete_branch_after_merge: false },
       },
     ]);
+  }),
+);
+
+it.effect("lists teams asked to review alongside people", () =>
+  Effect.gen(function* () {
+    const provider = yield* fastForwardOnlyProvider([], fastForwardOnlySettings, [], new Set(), {
+      requested_reviewers: [{ login: "sam" }],
+      requested_reviewers_teams: [
+        null,
+        { name: "Docs", organization: { username: "acme" } },
+        { name: "Infra" },
+      ],
+    });
+    const detail = yield* provider.getChangeRequest(fastForwardOnly);
+    assert.deepStrictEqual(
+      detail.reviewers.map((reviewer) => reviewer.login),
+      ["sam", "acme/Docs", "Infra"],
+    );
   }),
 );
 
