@@ -714,7 +714,7 @@ const relationshipShellsAtomFamily = Atom.family((key: string) => {
   return Atom.make((get) => {
     const next = selectThreadRelationshipShells(
       ref.threadId,
-      get(environmentThreadDetails.quietThreadAtom(ref))?.projection ?? null,
+      get(environmentThreadDetails.threadOutlineAtom(ref))?.projection ?? null,
       get(environmentThreadShells.environmentThreadsAtom(ref.environmentId)),
     ).map(
       (thread) =>
@@ -810,7 +810,7 @@ const threadNeedsFamilyAtomFamily = Atom.family((key: string) => {
   const ref = parseThreadKey(key);
   return Atom.make((get) =>
     threadSubagentsNeedFamily(
-      get(environmentThreadDetails.quietThreadAtom(ref))?.projection,
+      get(environmentThreadDetails.threadOutlineAtom(ref))?.projection,
       get(environmentThreadShells.quietThreadShellAtom(ref))?.source ?? null,
     ),
   ).pipe(Atom.withLabel(`web-thread-subagents-needs-family:${key}`));
@@ -876,7 +876,7 @@ const threadHasSubagentsAtomFamily = Atom.family((key: string) => {
     hasAnyThreadSubagents({
       currentThreadId: ref.threadId,
       projection: withSettledDelegations(
-        get(environmentThreadDetails.quietThreadAtom(ref))?.projection ?? null,
+        get(environmentThreadDetails.threadOutlineAtom(ref))?.projection ?? null,
         ref.threadId,
         get(settledDelegationsAtomFamily(key)),
       ),
@@ -904,7 +904,7 @@ const reopenedRemoteTasksAtomFamily = Atom.family((key: string) => {
     const seen = new Set<string>();
     const tasks =
       withSettledDelegations(
-        get(environmentThreadDetails.quietThreadAtom(ref))?.projection ?? null,
+        get(environmentThreadDetails.threadOutlineAtom(ref))?.projection ?? null,
         ref.threadId,
         get(settledDelegationsAtomFamily(key)),
       )?.subagents ?? [];
