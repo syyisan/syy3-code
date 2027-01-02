@@ -19,6 +19,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import { TestClock } from "effect/testing";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -1026,3 +1027,82 @@ describe("CodexAdapterV2 archived threads", () => {
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 });
+
+it.effect("resumes a thread once the force-stopped app-server holding it has ended", () =>
+  Effect.gen(function* () {
+    const ended = yield* Deferred.make<void>();
+    const refused = yield* Deferred.make<void>();
+    let resumes = 0;
+    const fake = yield* makeFakeCodexClient({
+      onRequest: (method, params, _ctrl, fallback) => {
+        if (method !== "thread/resume") return fallback();
+        resumes++;
+        if (Deferred.isDoneUnsafe(ended)) return fallback();
+        const { threadId } = params as { readonly threadId: string };
+        return Deferred.succeed(refused, undefined).pipe(
+          Effect.andThen(
+            Effect.fail(
+              codexRpcError(method, -32600, `thread ${threadId} already has an active writer`),
+            ),
+          ),
+        );
+      },
+    });
+    let opened = 0;
+    const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
+      instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+      settings: DEFAULT_CODEX_SETTINGS,
+      environment: {},
+      clientFactory: {
+        open: () =>
+          Effect.acquireRelease(
+            Effect.sync(() => {
+              opened++;
+              return opened === 1;
+            }),
+            // The first app-server is frozen: it only ends once it is killed.
+            (frozen) => (frozen ? Deferred.await(ended) : Effect.void),
+          ).pipe(Effect.as(fake.client)),
+      },
+      digest: yield* Digest.Digest,
+      fileSystem: yield* FileSystem.FileSystem,
+      idAllocator: yield* IdAllocator.IdAllocatorV2,
+      serverConfig: yield* ProviderReplayHarness.makeReplayServerConfig("force-stop-resume").pipe(
+        Effect.orDie,
+      ),
+    });
+    const threadId = ThreadId.make("thread-force-stop-resume");
+    const open = adapter.openSession({
+      threadId,
+      providerSessionId: ProviderSessionId.make("provider-session-force-stop-resume"),
+      modelSelection: CODEX_TEST_MODEL_SELECTION,
+      runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+    });
+    const frozenScope = yield* Scope.make();
+    const frozen = yield* open.pipe(Effect.provideService(Scope.Scope, frozenScope));
+    const providerThread = yield* frozen.ensureThread({
+      threadId,
+      modelSelection: CODEX_TEST_MODEL_SELECTION,
+      runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+    });
+    const closing = yield* Scope.close(frozenScope, Exit.void).pipe(
+      Effect.forkChild({ startImmediately: true }),
+    );
+
+    const replacement = yield* open;
+    const resuming = yield* replacement
+      .resumeThread({
+        providerThread,
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+      })
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Deferred.await(refused);
+    assert.equal(resumes, 1);
+    yield* Deferred.succeed(ended, undefined);
+    yield* Fiber.join(closing);
+    const resumed = yield* Fiber.join(resuming);
+    assert.equal(resumed.nativeThreadRef?.nativeId, providerThread.nativeThreadRef?.nativeId);
+    assert.equal(resumes, 2);
+  }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+);
