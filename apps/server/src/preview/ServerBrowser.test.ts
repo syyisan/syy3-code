@@ -2353,6 +2353,36 @@ it.effect("keeps a tab's zoom when its viewer resizes", () =>
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect("status and resize report a zoomed tab's size in CSS pixels", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const { tabId } = yield* manager.open({
+        threadId: scope.thread.threadId,
+        runtime: "server",
+        zoomFactor: 2,
+      });
+      const status = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        tabId,
+        operation: "status",
+        input: {},
+      });
+      const size = contexts[0]!.page.viewportSize()!;
+      const css = { width: size.width / 2, height: size.height / 2 };
+      expect(status.viewport).toEqual(css);
+      const resized = yield* broker.invoke({
+        scope,
+        tabId,
+        operation: "resize",
+        input: { mode: "freeform", width: 800, height: 600 },
+      });
+      expect(resized).toMatchObject({ viewport: { width: 400, height: 300 } });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("a recording of a zoomed page scales its cursor by the page's CSS width", () =>
   Effect.scoped(
     Effect.gen(function* () {
