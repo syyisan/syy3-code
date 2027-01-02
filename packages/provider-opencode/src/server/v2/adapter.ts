@@ -316,6 +316,10 @@ interface ActiveTurn {
   promptId: string | undefined;
   /** OpenCode queued `promptId`, so it runs even if its request is cut off. */
   promptQueued: boolean;
+  /** An end read before `promptQueued`. It is this turn's own if the prompt's events were lost. */
+  passedEnd:
+    | { readonly end: TurnTerminal; readonly marker: ExecutionMarker | undefined }
+    | undefined;
   /** Neither the prompt nor an earlier message of this turn is known to be in history yet. */
   awaitingFirstMessage: boolean;
   /** `ThreadState.starts` when a bare `/goal` began on an idle session. */
@@ -809,6 +813,7 @@ const RECONNECT_ATTEMPTS = 5;
 const RECONNECT_DELAY = Duration.seconds(2);
 const RECONCILE_TIMEOUT = "15 seconds";
 const RECONNECT_WAIT = "30 seconds";
+const MAX_ABORTED_SENDS = 8;
 const MAX_REOPEN_DELAY = Duration.seconds(15);
 const RECOVERY_BACKOFF = Schedule.exponential(RECONNECT_DELAY).pipe(
   Schedule.modifyDelay(({ duration }) =>
@@ -2176,6 +2181,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       submitting: false,
       promptId: undefined,
       promptQueued: false,
+      passedEnd: undefined,
       awaitingFirstMessage: false,
       goalShowStarts: undefined,
       steers: new Map(),
@@ -3029,12 +3035,22 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       );
     };
 
+    const takeBackSend = (state: ThreadState, inboxID: string) =>
+      client.session.inbox
+        .cancel({
+          sessionID: Session.ID.make(state.sessionId),
+          inboxID: SessionMessage.ID.make(inboxID),
+        })
+        .pipe(
+          Effect.timeout(INTERRUPT_TIMEOUT),
+          Effect.ignore({ log: true }),
+          Effect.forkIn(sessionScope),
+        );
+
     // Stop lists background work before its interrupt lands, and the turn can launch more until then.
     // Every launch precedes the turn's end, so what that list missed is known here.
-    const stopLateLaunches = Effect.fnUntraced(function* (
-      state: ThreadState,
-      stoppedJobs: ReadonlySet<string>,
-    ) {
+    // Picked under the event lock; the returned stops run without it.
+    const lateStops = (state: ThreadState, stoppedJobs: ReadonlySet<string>) => {
       const callers = sessionsOf(state);
       const lateShells = [...shells].flatMap(([id, shell]) =>
         shell.running && !stoppedJobs.has(id) && callers.includes(shell.state)
@@ -3051,27 +3067,29 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       }
       const lateCalls = runningCalls(state)
         .filter((call) => call.background && !call.stopped)
-        .map(
-          Effect.fnUntraced(function* (call) {
-            call.stopped = true;
-            const reached = yield* Effect.forEach(
-              childrenOf(call),
-              (id) => stopChild(call.state, id),
-              { concurrency: "unbounded" },
-            );
-            if (reached.every(Boolean)) yield* settleCall(call, "interrupted");
-          }),
-        );
-      // The event lock is held here, so one slow stop must not add to the next one's wait.
-      yield* Effect.all(
-        [
-          ...[...lateShells, ...lateScripts].map((stop) => stop.pipe(Effect.ignore({ log: true }))),
-          ...lateCalls,
-        ],
-        { concurrency: "unbounded", discard: true },
-      );
-      yield* syncRosterAncestors(state);
-    });
+        .map((call) => {
+          call.stopped = true;
+          const children = childrenOf(call);
+          // Marked now, so a report that overtakes its stop's reply is not offered.
+          for (const id of children) call.state.stoppedChildren.add(id);
+          return Effect.forEach(children, (id) => stopChild(call.state, id), {
+            concurrency: "unbounded",
+          }).pipe(
+            Effect.flatMap((reached) =>
+              reached.every(Boolean)
+                ? lock.withPermit(settleCall(call, "interrupted"))
+                : Effect.void,
+            ),
+          );
+        });
+      return [
+        ...[...lateShells, ...lateScripts].map((stop) => stop.pipe(Effect.ignore({ log: true }))),
+        ...lateCalls,
+      ];
+    };
+
+    /** Terminals waiting for their turn's late stops. Each is emitted once, under the event lock. */
+    const waitingTerminals = new Set<Effect.Effect<void>>();
 
     const finishTurn = Effect.fnUntraced(function* (
       state: ThreadState,
@@ -3232,46 +3250,66 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         updatedAt: completedAt,
       };
       yield* emitProviderThread(state);
+      const late =
+        turn.stoppedJobs !== undefined && !endsBackground && state.publishedBackgroundWork
+          ? lateStops(state, turn.stoppedJobs)
+          : [];
+      const emitTerminal = Effect.gen(function* () {
+        yield* syncRosterAncestors(state);
+        const anyActive = [...threads.values()].some(
+          (candidate) => candidate.subagent === undefined && candidate.active !== undefined,
+        );
+        yield* setSessionStatus(
+          pending.size > 0 ? "waiting" : anyActive ? "running" : "ready",
+          null,
+        );
+        const base = {
+          type: "turn.terminal" as const,
+          driver,
+          // Native forks change thread IDs; terminal events must retain the recorded start identity.
+          providerThreadId: turn.providerTurn.providerThreadId,
+          providerTurnId: turn.providerTurn.id,
+          runOrdinal: turn.input.runOrdinal,
+          threadDisposition,
+          ...promptDropped,
+          ...retainedRequestsOf(turn),
+        };
+        yield* emit(
+          terminal.status === "failed"
+            ? {
+                ...base,
+                status: "failed",
+                failure: terminal.failure,
+                failureItemOrdinal: ordinalOf(turn, `terminal-failure:${turn.providerTurn.id}`),
+                ...(!endsBackground && runningCalls(state).some((call) => call.background)
+                  ? { childTurnsContinue: true as const }
+                  : {}),
+                ...(turn.retry === undefined
+                  ? {}
+                  : { retry: turn.retry.retry, retryStartedAt: turn.retry.startedAt }),
+              }
+            : { ...base, status: terminal.status, failure: null },
+        );
+        // Cold servers list models lazily; refresh unknown windows off-stream for the next turn.
+        if (window === undefined && !waitedForModels && threadDisposition === "reusable") {
+          yield* startModelRefresh(directory);
+        }
+      });
+      if (late.length === 0) return yield* emitTerminal;
       // The turn's end is already recorded, so slow stops cannot extend it. The terminal waits for
       // them: once it is out, the server no longer reads how this turn's background work ended.
-      if (turn.stoppedJobs !== undefined && !endsBackground && state.publishedBackgroundWork) {
-        yield* stopLateLaunches(state, turn.stoppedJobs);
-      }
-      const anyActive = [...threads.values()].some(
-        (candidate) => candidate.subagent === undefined && candidate.active !== undefined,
+      // Other threads share the event lock, so the stops run outside it.
+      waitingTerminals.add(emitTerminal);
+      yield* Effect.all(late, { concurrency: "unbounded", discard: true }).pipe(
+        Effect.ensuring(
+          lock.withPermit(
+            Effect.suspend(() =>
+              waitingTerminals.delete(emitTerminal) ? emitTerminal : Effect.void,
+            ),
+          ),
+        ),
+        Effect.forkIn(sessionScope),
       );
-      yield* setSessionStatus(pending.size > 0 ? "waiting" : anyActive ? "running" : "ready", null);
-      const base = {
-        type: "turn.terminal" as const,
-        driver,
-        // Native forks change thread IDs; terminal events must retain the recorded start identity.
-        providerThreadId: turn.providerTurn.providerThreadId,
-        providerTurnId: turn.providerTurn.id,
-        runOrdinal: turn.input.runOrdinal,
-        threadDisposition,
-        ...promptDropped,
-        ...retainedRequestsOf(turn),
-      };
-      yield* emit(
-        terminal.status === "failed"
-          ? {
-              ...base,
-              status: "failed",
-              failure: terminal.failure,
-              failureItemOrdinal: ordinalOf(turn, `terminal-failure:${turn.providerTurn.id}`),
-              ...(!endsBackground && runningCalls(state).some((call) => call.background)
-                ? { childTurnsContinue: true as const }
-                : {}),
-              ...(turn.retry === undefined
-                ? {}
-                : { retry: turn.retry.retry, retryStartedAt: turn.retry.startedAt }),
-            }
-          : { ...base, status: terminal.status, failure: null },
-      );
-      // Cold servers list models lazily; refresh unknown windows off-stream for the next turn.
-      if (window === undefined && !waitedForModels && threadDisposition === "reusable") {
-        yield* startModelRefresh(directory);
-      }
     });
 
     // OpenCode waits forever on unanswered requests; stop that run and keep its end from settling the next.
@@ -4296,7 +4334,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         !turn.missedEvents &&
         turn.before === undefined &&
         promptOf(turn.providerTurn) !== turn.promptId;
-      if ((turn.unsent || inFlight) && !turn.interrupted) return;
+      if (!turn.interrupted) {
+        // A cut-off prompt starts nothing that could end this turn later, even if its Stop failed.
+        if (turn.unsent && turn.promptId !== undefined && state.abortedSends.has(turn.promptId)) {
+          return yield* finishTurn(state, { status: "interrupted" });
+        }
+        if (inFlight && !turn.unsent) turn.passedEnd = { end, marker };
+        if (turn.unsent || inFlight) return;
+      }
       if (end.status === "completed" && shouldHoldTurn(state, turn)) {
         yield* stopSteerReconciliation(turn);
         turn.heldEnd = marker === undefined ? end : { ...end, marker };
@@ -4745,6 +4790,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           state.abortedSends.clear();
         } else if (state.abortedSends.has(event.data.inboxID)) {
           state.abortedSends.set(event.data.inboxID, true);
+          // The run under way is not this prompt's, so only the prompt is taken back.
+          if (busy.has(state.sessionId)) yield* takeBackSend(state, event.data.inboxID);
         }
       }
       if (
@@ -4763,7 +4810,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       if (event.type === "session.inbox.cancelled" || event.type === "session.inbox.delivered") {
         const report = state.reports.get(event.data.inboxID);
         state.reports.delete(event.data.inboxID);
-        if (event.type === "session.inbox.cancelled") state.abortedSends.delete(event.data.inboxID);
+        state.abortedSends.delete(event.data.inboxID);
+        if (
+          event.type === "session.inbox.delivered" &&
+          state.active?.promptId === event.data.inboxID
+        ) {
+          state.active.promptQueued = true;
+          state.active.unsent = false;
+        }
         const external = state.externalPrompts.get(event.data.inboxID);
         state.externalPrompts.delete(event.data.inboxID);
         const turn = state.active;
@@ -4833,7 +4887,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       if (stoppedSends.length > 0) {
         for (const id of stoppedSends) state.abortedSends.delete(id);
         // Stop already ended this prompt's turn, so its run is stopped instead of offered as a continuation.
-        if (state.active === undefined) {
+        // A run that also brings reports or another client's prompt goes on without it.
+        if (
+          state.active !== undefined ||
+          state.reports.size > 0 ||
+          state.externalPrompts.size > 0
+        ) {
+          for (const id of stoppedSends) yield* takeBackSend(state, id);
+        } else {
           markUnsettled(state);
           yield* client.session
             .interrupt({ sessionID: Session.ID.make(state.sessionId) })
@@ -4893,6 +4954,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         state.reports.clear();
         yield* syncRosterAncestors(state);
       }
+      for (const terminal of waitingTerminals) yield* terminal;
+      waitingTerminals.clear();
       yield* setSessionStatus("error", message);
       yield* Queue.end(events);
     });
@@ -6476,6 +6539,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           if (state.active !== turn || turn.unsent || turn.promptQueued) return;
           turn.unsent = true;
           state.abortedSends.set(id, false);
+          // Most never arrive, and only the newest can still be on its way.
+          for (const old of state.abortedSends.keys()) {
+            if (state.abortedSends.size <= MAX_ABORTED_SENDS) break;
+            state.abortedSends.delete(old);
+          }
         }),
       );
       const text = turnInput.message.text.trim();
@@ -6555,6 +6623,29 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         })
         .pipe(Effect.asVoid, cutOff);
       recordAppNotes(state.deliveredAppNotes, appNotes);
+    });
+
+    // OpenCode took the prompt, but neither its admission nor its delivery was read.
+    const settlePassedEnd = Effect.fnUntraced(function* (state: ThreadState, turn: ActiveTurn) {
+      const passed = turn.passedEnd;
+      const { starts } = state;
+      const current = () =>
+        state.active === turn &&
+        !turn.promptQueued &&
+        state.starts === starts &&
+        !busy.has(state.sessionId) &&
+        streamFailure === undefined;
+      if (passed === undefined || !current()) return;
+      const ended = yield* backfill(state.sessionId, state).pipe(
+        Effect.timeout(ACTIVE_CHECK_TIMEOUT),
+        Effect.orElseSucceed(() => undefined),
+      );
+      if (ended === undefined) return;
+      yield* lock.withPermit(
+        Effect.suspend(() =>
+          current() ? endExecution(state, turn, passed.end, passed.marker) : Effect.void,
+        ),
+      );
     });
 
     const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
@@ -6904,6 +6995,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             Effect.tapError((cause) => failSubmission(state, turn, cause)),
             Effect.catchTags({ SessionNotFoundError: () => Effect.void }),
           );
+          yield* settlePassedEnd(state, turn);
         },
         (effect, turnInput) =>
           effect.pipe(
@@ -7099,6 +7191,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           const reply = yield* client.session
             .interrupt({ sessionID: Session.ID.make(sessionId) })
             .pipe(
+              // An unsent prompt on an idle session leaves nothing that Stop would have to reach.
+              Effect.catchIf(
+                () => state.active === turn && turn.unsent && !busy.has(sessionId),
+                () => Effect.succeed({ interrupted: false }),
+              ),
               Effect.timeoutOption(INTERRUPT_TIMEOUT),
               Effect.tapError(() => Effect.sync(releaseInterruptAttempt)),
             );
