@@ -3006,7 +3006,7 @@ describe("pullCurrentBranch", () => {
             : yield* environmentWithOlderGit;
 
         const error = yield* driver
-          .pullCurrentBranch(cwd, { autostash })
+          .pullCurrentBranch(cwd, autostash ? undefined : { autostash })
           .pipe(Effect.flip, Effect.provideService(HostProcess.Environment, environment));
 
         assert.include(
@@ -4130,11 +4130,8 @@ it.effect("a refreshed ref list reads the current branch and repository paths on
       );
       const cwd = yield* makeTmpDir();
       yield* initRepoWithCommit(cwd).pipe(Effect.provideService(GitVcsDriver.GitVcsDriver, driver));
-      yield* git(cwd, ["checkout", "-b", "outside-checkout"]).pipe(
-        Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
-      );
-      // A packed branch cannot be read from HEAD alone, so Git answers for it.
-      yield* git(cwd, ["pack-refs", "--all"]).pipe(
+      // Git answers for a name that is not plain enough to read from HEAD alone.
+      yield* git(cwd, ["checkout", "-b", "outside@checkout"]).pipe(
         Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
       );
       spawnedArgs.length = 0;
@@ -4148,8 +4145,8 @@ it.effect("a refreshed ref list reads the current branch and repository paths on
         { concurrency: 2 },
       );
 
-      assert.equal(first.refs.find((ref) => ref.current)?.name, "outside-checkout");
-      assert.equal(second.refs.find((ref) => ref.current)?.name, "outside-checkout");
+      assert.equal(first.refs.find((ref) => ref.current)?.name, "outside@checkout");
+      assert.equal(second.refs.find((ref) => ref.current)?.name, "outside@checkout");
       assert.equal(spawnedArgs.filter((args) => args[0] === "symbolic-ref").length, 1);
       assert.equal(spawnedArgs.filter((args) => args[0] === "rev-parse").length, 1);
     }),
