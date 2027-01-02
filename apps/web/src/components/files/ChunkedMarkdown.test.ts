@@ -15,15 +15,23 @@ const count = (
   markdown: string,
   query: string,
   extensions?: Parameters<typeof renderedMarkdownText>[3],
+  math = false,
 ) =>
   countThreadSearchOccurrences(
-    renderedMarkdownText(markdown, false, { cwd: "/repo", dir: "/repo" }, extensions),
+    renderedMarkdownText(markdown, math, { cwd: "/repo", dir: "/repo" }, extensions),
     query,
   );
 
 it("counts a phrase across repeated spaces in a block, but not across two blocks", () => {
   expect(count("Please deploy  Café today", "deploy Café")).toBe(1);
   expect(count("deploy\n\nCafé", "deploy Café")).toBe(0);
+});
+
+it("counts typeset formulas by the source that find shows", () => {
+  const markdown = "Energy $E = mc^2$ holds.\n\n$$\n\\alpha\n$$";
+  expect(count(markdown, "Energy $E = mc^2$ holds", undefined, true)).toBe(1);
+  expect(count(markdown, "holds. $$", undefined, true)).toBe(0);
+  expect(count(markdown, "\\alpha", undefined, true)).toBe(1);
 });
 
 it("skips the footnotes label that only screen readers get", () => {

@@ -40,6 +40,7 @@ import { toastManager } from "~/components/ui/toast";
 import { namedClipboardTarget, useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useClientSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
+import { focusFullscreenVideo } from "~/lib/videoFullscreenFocus";
 
 import { localFileUrl } from "./archiveImageUrl";
 import type { AttachPreviewFile } from "../media/mediaContent";
@@ -108,9 +109,10 @@ function renderedToggleLabel(
   return rendered ? resolve(msg("Show HTML source")) : resolve(msg("Show rendered page"));
 }
 
-// Removing a video leaves its download open. React can reattach the ref in the same commit.
-function cancelDetachedVideo(video: HTMLVideoElement | null) {
+function attachVideo(video: HTMLVideoElement | null) {
   if (!video) return;
+  video.onfullscreenchange = () => focusFullscreenVideo(video);
+  // Removing a video leaves its download open. React can reattach the ref in the same commit.
   return () =>
     queueMicrotask(() => {
       if (video.isConnected) return;
@@ -519,7 +521,7 @@ export function AttachmentFilePreview(props: {
   ) : kind === "video" ? (
     <div className="flex min-h-0 flex-1 items-center justify-center bg-black">
       <video
-        ref={cancelDetachedVideo}
+        ref={attachVideo}
         controls
         playsInline
         src={url}

@@ -17,6 +17,7 @@ import { ChevronDownIcon, ChevronUpIcon, MinusIcon, PlusIcon, ScanIcon } from "l
 import { Input } from "~/components/ui/input";
 import { observeResize } from "~/lib/observeResize";
 import { useOwnerWindow } from "~/lib/ownerWindow";
+import { useOwnerPixelRatio } from "~/lib/pixelRatio";
 import { registerCommands } from "~/shortcuts/dispatcher";
 import {
   FileSurfaceAction,
@@ -79,6 +80,7 @@ function PdfPage(props: {
   document: PDFDocumentProxy;
   index: number;
   width: number;
+  pixelRatio: number;
   query: string;
   onSize: (index: number, ratio: number) => void;
   onPageLink: (index: number) => void;
@@ -91,7 +93,7 @@ function PdfPage(props: {
   const painted = useRef<PDFDocumentProxy>(null);
   // A broken page fails alone; the pages around it stay readable.
   const [failed, setFailed] = useState(false);
-  const { document: pdf, index, width, onSize } = props;
+  const { document: pdf, index, width, pixelRatio, onSize } = props;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Render the PDF page canvas and text layer, cancelling tasks and releasing pdf.js page resources on cleanup.
   useEffect(() => {
     let cancelled = false;
@@ -113,8 +115,7 @@ function PdfPage(props: {
       onSize(index, natural.height / natural.width);
       const viewport = page.getViewport({ scale: width / natural.width });
       const ratio = Math.min(
-        2,
-        window.devicePixelRatio || 1,
+        pixelRatio,
         Math.sqrt((8 * 1024 * 1024) / (viewport.width * viewport.height)),
       );
       // Resizing a canvas blanks it, so the page paints off screen and replaces the old one whole.
@@ -179,7 +180,7 @@ function PdfPage(props: {
       // Release operator lists when virtual pages leave the viewport.
       void Promise.allSettled([paint?.promise]).then(() => loadedPage?.cleanup());
     };
-  }, [pdf, index, width, onSize]);
+  }, [pdf, index, width, pixelRatio, onSize]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Highlight pdf.js-owned text nodes and observe asynchronous text layer mutations for the current search query.
   useEffect(() => {
     const node = text.current;
@@ -319,6 +320,7 @@ export default function PdfViewer(props: {
   const [findError, setFindError] = useState<string | null>(null);
   const [match, setMatch] = useState(0);
   const view = useOwnerWindow();
+  const pagePixelRatio = Math.min(2, useOwnerPixelRatio());
   const root = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const find = useRef<HTMLInputElement>(null);
@@ -881,6 +883,7 @@ export default function PdfViewer(props: {
                   document={pdf}
                   index={index}
                   width={width}
+                  pixelRatio={pagePixelRatio}
                   query={findError ? "" : query}
                   onSize={onSize}
                   onPageLink={showPage}

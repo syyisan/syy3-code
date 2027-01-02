@@ -259,13 +259,7 @@ const handlers = {
   }),
   preview_act: McpToolAccess.actsAsCaller(({ action, ...input }) =>
     decodePreviewActInput({ action, ...input }).pipe(
-      Effect.flatMap((decoded) =>
-        invokeTargeted<object>(
-          action,
-          decoded,
-          "timeoutMs" in decoded ? decoded.timeoutMs : undefined,
-        ),
-      ),
+      Effect.flatMap((decoded) => invokeTargeted<object>(action, decoded, decoded.timeoutMs)),
     ),
   ),
   preview_evaluate: McpToolAccess.actsAsCaller(({ tabId, ...input }) =>

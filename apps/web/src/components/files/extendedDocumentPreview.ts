@@ -36,9 +36,10 @@ import {
   joinNotebookText,
   notebookAttachedImages,
   notebookImage,
+  notebookJsonText,
   notebookRecord as record,
 } from "@t3tools/client-runtime/notebook-images";
-import { isSignedNumberDisplay } from "./office/sheet-cells";
+import { isSignedNumberDisplay } from "@t3tools/client-runtime/signed-number";
 
 const TABLE_PREVIEW_MAX_ROWS = 500;
 const TABLE_PREVIEW_MAX_COLUMNS = 50;
@@ -652,18 +653,10 @@ function odsColumnRunEnd(node: XmlNode, start: number): number {
   return end;
 }
 
-export type ParsedOdsWorkbook = {
-  readonly type: "ods";
-  readonly sheets: (Extract<OfficeWorkerResult, { type: "ods" }>["sheets"][number] & {
-    /** Visible row and column offsets of signed numeric values. */
-    readonly signedNumberColumns: Partial<Record<number, number[]>>;
-  })[];
-};
-
 export async function openDocument(
   archive: JSZip,
   kind: "odt" | "ods" | "odp",
-): Promise<Extract<OfficeWorkerResult, { type: "document" }> | ParsedOdsWorkbook> {
+): Promise<Extract<OfficeWorkerResult, { type: "document" | "ods" }>> {
   markupBytes = 0;
   const content = await archive.file("content.xml")?.async("uint8array");
   if (!content?.length) throw new PreviewError({ code: "odf-no-content" });
@@ -862,22 +855,35 @@ function notebookOutputText(output: Record<string, unknown>, data: Record<string
   const trimmedPlain = plain.trim();
   const plainIsBlank = !trimmedPlain;
   if (!plainIsBlank && output.text == null && output.output_type !== "stream") {
-    if (trimmedPlain === "<IPython.core.display.Markdown object>") {
-      // This Markdown is optional; when oversized, keep the label instead of failing the preview.
-      const raw = notebookText(data["text/markdown"], Infinity);
-      const markdown = raw.length > NOTEBOOK_TEXT_LIMIT ? "" : terminalOutputPlainText(raw);
-      if (markdown.trim()) return markdown;
+    const label = /^<IPython\.core\.display\.(JSON|Markdown|Math|Latex) object>$/.exec(
+      trimmedPlain,
+    );
+    if (label?.[1] === "JSON") {
+      return notebookJsonText(data["application/json"], NOTEBOOK_TEXT_LIMIT) || plain;
+    }
+    if (label) {
+      // This source is optional; when oversized, keep the label instead of failing the preview.
+      const mime = label[1] === "Markdown" ? "text/markdown" : "text/latex";
+      const raw = notebookText(data[mime], Infinity);
+      const source = raw.length > NOTEBOOK_TEXT_LIMIT ? "" : terminalOutputPlainText(raw);
+      if (source.trim()) return source;
     }
     return plain;
   }
+  // Oversized LaTeX is left out instead of failing the preview.
+  const latexFits = notebookText(data["text/latex"], Infinity).length <= NOTEBOOK_TEXT_LIMIT;
   const raw = notebookText(
     output.text ??
       (plainIsBlank ? undefined : data["text/plain"]) ??
       data["text/markdown"] ??
+      (latexFits ? data["text/latex"] : undefined) ??
       tracebackLines(output.traceback),
   );
   const text = terminalOutputPlainText(raw);
-  if (text.trim() || output.output_type !== "error") return text;
+  if (text.trim()) return text;
+  if (output.output_type !== "error") {
+    return notebookJsonText(data["application/json"], NOTEBOOK_TEXT_LIMIT);
+  }
   return [output.ename, output.evalue]
     .filter((part) => typeof part === "string")
     .map((part) => terminalOutputPlainText(notebookText(part)))

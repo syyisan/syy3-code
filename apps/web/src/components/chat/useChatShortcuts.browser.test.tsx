@@ -1006,3 +1006,21 @@ it("closes an open menu when modelPicker.toggle opens and toggles the picker off
   await userEvent.keyboard("{Control>}{Shift>}M{/Shift}{/Control}");
   await expect.element(searchInput).not.toBeInTheDocument();
 });
+
+it("keeps Space out of the composer while a video is fullscreen", async () => {
+  const composerKeys: string[] = [];
+  await using screen = await render(
+    <>
+      <Chat composerKeys={composerKeys} />
+      <video controls aria-label="clip" />
+    </>,
+    options,
+  );
+  const video = screen.getByLabelText("clip").element();
+  using _fullscreen = vi.spyOn(document, "fullscreenElement", "get").mockReturnValue(video);
+
+  await userEvent.keyboard(" ");
+
+  expect(document.activeElement).toBe(document.body);
+  expect(composerKeys).toEqual([]);
+});

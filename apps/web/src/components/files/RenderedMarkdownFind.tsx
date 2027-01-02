@@ -16,9 +16,11 @@ import { MarkdownFindContext } from "~/components/chat/markdownFindContext";
 import { formatThreadFindCount } from "~/components/chat/threadFind";
 import {
   collectFindRuns,
+  findMatchRect,
   type FindRun,
   findRunRange,
   revealFolded,
+  splitMathRange,
 } from "~/components/chat/threadFindHighlights";
 import { FindBar } from "~/components/FindBar";
 import { useOwnerWindow } from "~/lib/ownerWindow";
@@ -52,8 +54,10 @@ interface RowMatches {
   readonly lengths: Int32Array;
   /** The index of each run's first match, then the row's match count. */
   readonly runStarts: Int32Array;
-  /** The registered ranges of the row's matches; none when there are too many. */
+  /** The registered text ranges of the row's matches; none when there are too many. */
   readonly painted: readonly Range[];
+  /** Typeset formula elements touched by the row's painted matches. */
+  readonly paintedMath: ReadonlySet<HTMLElement>;
 }
 
 function matchRange(
@@ -74,7 +78,7 @@ function matchRange(
 }
 
 function indexRowMatches(row: Element, query: string): RowMatches {
-  const runs = collectFindRuns(row, true);
+  const runs = collectFindRuns(row, true, true);
   const foundLengths = runs.map((): number[] => []);
   const found = runs.map((run, index) =>
     findThreadSearchOccurrences(run.text, query, foundLengths[index]),
@@ -90,41 +94,38 @@ function indexRowMatches(row: Element, query: string): RowMatches {
     lengths.set(foundLengths[index]!, runStarts[index]!);
   }
   const painted: Range[] = [];
+  const paintedMath = new Set<HTMLElement>();
   if (offsets.length <= MAX_PAINTED_PER_ROW) {
     for (let index = 0; index < offsets.length; index++) {
       const range = matchRange({ runs, offsets, lengths, runStarts }, index);
-      if (range) painted.push(range);
+      if (!range) continue;
+      const parts = splitMathRange(range);
+      painted.push(...parts.text);
+      for (const element of parts.math) paintedMath.add(element);
     }
   }
-  return { runs, offsets, lengths, runStarts, painted };
+  return { runs, offsets, lengths, runStarts, painted, paintedMath };
 }
 
 /** The first match whose bottom is below `top`, or the match count when there is none. */
-function firstMatchBelow(matches: RowMatches, top: number): number {
+function firstMatchBelow(row: Element, matches: RowMatches, top: number): number {
   const count = matches.offsets.length;
-  const isBelow = (index: number) =>
-    (matchRange(matches, index)?.getBoundingClientRect().bottom ?? 0) > top;
+  const isBelow = (index: number) => {
+    const range = matchRange(matches, index);
+    return range !== null && findMatchRect(range, row).bottom > top;
+  };
   if (count <= MAX_SCANNED_FOR_VIEW) {
     for (let index = 0; index < count; index++) if (isBelow(index)) return index;
     return count;
   }
-  // A hidden match, such as one in a diagram's searchable source, has an empty box out of order.
-  const firstShown = (index: number, end: number): [number, DOMRect | null] => {
-    for (; index < end; index++) {
-      const rect = matchRange(matches, index)?.getBoundingClientRect();
-      if (rect?.height) return [index, rect];
-    }
-    return [end, null];
-  };
   let low = 0;
   let high = count;
   while (low < high) {
     const mid = (low + high) >>> 1;
-    const [probe, rect] = firstShown(mid, high);
-    if (!rect || rect.bottom > top) high = mid;
-    else low = probe + 1;
+    if (isBelow(mid)) high = mid;
+    else low = mid + 1;
   }
-  return firstShown(low, count)[0];
+  return low;
 }
 
 // File searches in the same window share registrations but remove only their own ranges.
@@ -146,7 +147,10 @@ function fileFindHighlights(doc: Document) {
 /** Scrolls every scroller around a match, such as the list and a wide code block, to show it. */
 function scrollRangeIntoView(range: Range, surface: HTMLElement) {
   for (
-    let element = range.startContainer.parentElement;
+    let element =
+      range.startContainer instanceof Element
+        ? range.startContainer
+        : range.startContainer.parentElement;
     element && element !== surface;
     element = element.parentElement
   ) {
@@ -205,6 +209,7 @@ export function RenderedMarkdownFind(props: {
   const loading = props.loading === true;
   const searching = open && hasQuery && !loading;
   const indexes = props.rowText !== undefined;
+  const searchComplete = indexes ? search.indexed !== null : search.measured.size >= rowCount;
   const findBarRef = useRef<HTMLDivElement | null>(null);
   const previousFocus = useRef<Element | null>(null);
   // Set by the reader's own searches and steps; text that only changes must not scroll.
@@ -212,7 +217,11 @@ export function RenderedMarkdownFind(props: {
   const controller = useRef<{ sync: () => void; firstInView: () => FindMatch } | null>(null);
   // The list's jump to a row outside the DOM, while it is in progress.
   const jump = useRef<Promise<void> | null>(null);
-  const latest = useEffectEvent(() => ({ active: search.active, showRow: props.showRow }));
+  const latest = useEffectEvent(() => ({
+    active: search.active,
+    complete: searchComplete,
+    showRow: props.showRow,
+  }));
   const readRowText = useEffectEvent((row: number) => props.rowText?.(row) ?? "");
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Paints CSS Highlight ranges for the query over the mounted rows, follows their DOM mutations, and scrolls the list to the active match.
@@ -225,21 +234,31 @@ export function RenderedMarkdownFind(props: {
       readonly row: HTMLElement;
       readonly index: number;
       readonly range: Range;
+      readonly text: readonly Range[];
+      readonly math: readonly HTMLElement[];
     } | null = null;
     let requestedRow: number | null = null;
     let frame: number | null = null;
     const rowIndex = (row: HTMLElement) => Number(row.dataset.markdownFindRow);
     const clearActive = () => {
-      if (active) highlights?.active.delete(active.range);
+      if (!active) return;
+      for (const part of active.text) highlights?.active.delete(part);
+      const rowMath = rows.get(active.row)?.paintedMath;
+      for (const element of active.math) {
+        if (rowMath?.has(element)) element.dataset.fileFindMatch = "match";
+        else delete element.dataset.fileFindMatch;
+      }
       active = null;
     };
     const drop = (row: HTMLElement) => {
-      for (const range of rows.get(row)?.painted ?? []) highlights?.all.delete(range);
-      if (active?.row === row) clearActive();
+      const existing = rows.get(row);
+      for (const range of existing?.painted ?? []) highlights?.all.delete(range);
+      for (const element of existing?.paintedMath ?? []) delete element.dataset.fileFindMatch;
       rows.delete(row);
+      if (active?.row === row) clearActive();
     };
     const sync = () => {
-      const { active: match, showRow } = latest();
+      const { active: match, complete, showRow } = latest();
       const row = match
         ? surface.querySelector<HTMLElement>(`[data-markdown-find-row="${match.row}"]`)
         : null;
@@ -250,13 +269,19 @@ export function RenderedMarkdownFind(props: {
         clearActive();
         const range = matchRange(matches, index);
         if (range) {
-          active = { row, index, range };
-          highlights?.active.add(range);
+          const parts = splitMathRange(range);
+          active = { row, index, range, text: parts.text, math: parts.math };
+          for (const part of parts.text) highlights?.active.add(part);
+          for (const element of parts.math) element.dataset.fileFindMatch = "active";
         }
+      }
+      if (!match) {
+        if (complete) pendingReveal.current = false;
+        return;
       }
       // The list finishes one jump before the next reveal, so an old jump cannot move the view
       // after it. When the jump ends, this runs again for the match that is active by then.
-      if (!match || !pendingReveal.current || jump.current) return;
+      if (!pendingReveal.current || jump.current) return;
       if (!row) {
         if (requestedRow === match.row) return;
         requestedRow = match.row;
@@ -283,7 +308,7 @@ export function RenderedMarkdownFind(props: {
         last = rowIndex(row);
         if (row.getBoundingClientRect().bottom <= top) continue;
         const matches = rows.get(row)!;
-        const occurrence = firstMatchBelow(matches, top);
+        const occurrence = firstMatchBelow(row, matches, top);
         if (occurrence < matches.offsets.length) return { row: last, occurrence };
       }
       return { row: last + 1, occurrence: 0 };
@@ -298,6 +323,7 @@ export function RenderedMarkdownFind(props: {
         if (!matches) {
           rows.set(row, (matches = indexRowMatches(row, query)));
           for (const range of matches.painted) highlights?.all.add(range);
+          for (const element of matches.paintedMath) element.dataset.fileFindMatch = "match";
         }
         const count = matches.offsets.length;
         const index = rowIndex(row);
@@ -335,7 +361,7 @@ export function RenderedMarkdownFind(props: {
       childList: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ["hidden", "data-wrap"],
+      attributeFilter: ["hidden", "data-wrap", "data-thread-find-math"],
     });
     controller.current = { sync, firstInView };
     repaint();
@@ -343,6 +369,7 @@ export function RenderedMarkdownFind(props: {
       observer.disconnect();
       if (frame !== null) cancelAnimationFrame(frame);
       for (const row of rows.keys()) drop(row);
+      clearActive();
       controller.current = null;
     };
   }, [
@@ -391,8 +418,9 @@ export function RenderedMarkdownFind(props: {
   useEffect(() => {
     controller.current?.sync();
   }, [
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The controller reads the active match itself; these say when it changed or was stepped to again.
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The controller reads the active match itself; these say when it changed, completed, or was stepped to again.
     search.active,
+    searchComplete,
     search.revealId,
   ]);
 

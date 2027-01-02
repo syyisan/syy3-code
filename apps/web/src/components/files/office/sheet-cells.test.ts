@@ -11,7 +11,6 @@ import {
   coverMerges,
   extendSelection,
   hiddenSpan,
-  isSignedNumberDisplay,
   lastCell,
   parseSpans,
   selectCell,
@@ -225,34 +224,6 @@ describe("settleMerges", () => {
     expect(press(a1, ["ArrowRight"], [box(0, 0, 0, 4)], jump)).toEqual(a1);
     expect(press(a1, ["Enter"], [box(0, 0, 2, 0)], jump)).toEqual(selectionAt(cell(3, 0)));
   });
-});
-
-it("copies signed numbers as numbers unless their text could run as a formula", () => {
-  const numbers = [
-    "-12.50",
-    "-€.50",
-    "-1 234,50 €",
-    "-50 %",
-    "-1.2E5",
-    "+1.5e+3",
-    "-1.E5",
-    "-5 kg",
-    "-1'234.50",
-    "-1٬234٫50",
-  ];
-  const formulas = [
-    "=1+1",
-    "+1+1",
-    "-A1",
-    "-$E1",
-    "+Budget",
-    "- Budget",
-    "-1-SUM(1)",
-    "-1!A1",
-    "-1'2'!A1",
-    "-1'A",
-  ];
-  expect([...numbers, ...formulas].filter(isSignedNumberDisplay)).toEqual(numbers);
 });
 
 describe("extendSelection", () => {

@@ -1012,7 +1012,7 @@ Third}`;
     }
   });
 
-  it("decodes DOS PC-8 (437) and PC-850 RTF text like LibreOffice", () => {
+  it("decodes DOS RTF text from document and font code pages", () => {
     const dos = String.raw`R\'82sum\'82: Price 10\'9b`;
     for (const [source, text] of [
       [String.raw`{\rtf1\pc ${dos}}`, "Résumé: Price 10¢"],
@@ -1020,6 +1020,8 @@ Third}`;
       [String.raw`{\rtf1\pca ${dos}}`, "Résumé: Price 10ø"],
       [String.raw`{\rtf1\ansi\ansicpg850 ${dos}}`, "Résumé: Price 10ø"],
       [String.raw`{\rtf1\ansi{\fonttbl{\f0\cpg850 D;}}\f0 ${dos}}`, "Résumé: Price 10ø"],
+      [String.raw`{\rtf1\ansi\ansicpg852 Hello, \'9d\'a2d\'ab!}`, "Hello, Łódź!"],
+      [String.raw`{\rtf1\ansi\ansicpg850{\fonttbl{\f1\cpg852 D;}}{\f1 \'9d}\'9d}`, "ŁØ"],
     ] as const) {
       const result = openRtf(bytes(source));
       if (result.type !== "document") throw new Error("Expected document");
@@ -1049,6 +1051,9 @@ Third}`;
       [String.raw`{\rtf1\ansi\ansicpg54936 \'81\'30\'84\'36}`, "\u00a5"],
       [String.raw`{\rtf1\ansi\ansicpg28595 \'bf\'e0\'d8}`, "При"],
       [String.raw`{\rtf1\ansi{\fonttbl{\f0\cpg28592 I;}}\f0 \'e8}`, "č"],
+      [String.raw`{\rtf1\mac\ansicpg10001 \'93\'fa\'96\'7b\'a0ABC}`, "日本\u00a0ABC"],
+      [String.raw`{\rtf1\mac{\fonttbl{\f0\fcharset78 Osaka;}}\f0 \'93\'fa\'96\'7b}`, "日本"],
+      [String.raw`{\rtf1\mac{\fonttbl{\f0\fcharset102 S;}}\f0 \'d6\'d0\'fdA}`, "中©A"],
     ] as const) {
       const result = openRtf(bytes(source));
       if (result.type !== "document") throw new Error("Expected document");
@@ -1123,6 +1128,36 @@ Third}`;
     });
     expect(read.mock.calls.filter(([type]) => type === "base64")).toHaveLength(2);
     expect(read).toHaveBeenCalledTimes(5);
+  });
+
+  it("shows the saved equation or JSON that a notebook output only labels", () => {
+    const big = "a".repeat(256_001);
+    const label = (name: string) => `<IPython.core.display.${name} object>`;
+    for (const [data, text] of [
+      [
+        { "text/plain": label("Math"), "text/latex": ["$\\displaystyle ", "x^2$"] },
+        "$\\displaystyle x^2$",
+      ],
+      [{ "text/plain": label("Latex"), "text/latex": "$y$" }, "$y$"],
+      [{ "text/plain": "x**2", "text/latex": "$x^{2}$" }, "x**2"],
+      [{ "text/latex": ["$$\\frac{a}", "{b}$$"] }, "$$\\frac{a}{b}$$"],
+      [
+        { "text/plain": label("JSON"), "application/json": { rows: ["a", "b"] } },
+        '{"rows":["a","b"]}',
+      ],
+      [{ "text/plain": label("JSON"), "application/json": big }, label("JSON")],
+      [{ "text/plain": label("Latex"), "text/latex": big }, label("Latex")],
+      [{ "application/json": ["a", "b"] }, '["a","b"]'],
+    ] as const) {
+      const cell = {
+        cell_type: "code",
+        source: "",
+        outputs: [{ output_type: "display_data", data }],
+      };
+      expect(
+        openNotebook(bytes(JSON.stringify({ nbformat: 4, metadata: {}, cells: [cell] }))),
+      ).toMatchObject({ cells: [{ outputs: [{ kind: "text", text }] }] });
+    }
   });
 
   it("reads saved notebook cells and preferred outputs without executing code", () => {

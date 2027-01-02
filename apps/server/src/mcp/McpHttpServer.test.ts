@@ -11,6 +11,7 @@ import {
   EnvironmentId,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
+  type PreviewAutomationRequest,
   PreviewTabId,
   ProjectId,
   ProviderInstanceId,
@@ -160,11 +161,11 @@ const serveSnapshots = (clientId: string, result: unknown) =>
   Effect.gen(function* () {
     const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
     const connected = yield* Deferred.make<void>();
-    const inputs: Array<unknown> = [];
+    const requests: PreviewAutomationRequest[] = [];
     const events = yield* broker.connect({ clientId, environmentId });
     yield* Stream.runForEach(events, (event) => {
       if (event.type === "connected") return Deferred.succeed(connected, undefined);
-      inputs.push(event.request.input);
+      requests.push(event.request);
       return broker.respond({
         clientId,
         connectionId: event.connectionId,
@@ -174,7 +175,7 @@ const serveSnapshots = (clientId: string, result: unknown) =>
       });
     }).pipe(Effect.forkScoped);
     yield* Deferred.await(connected);
-    return inputs;
+    return requests;
   });
 
 /** Records every span and the order spans start and end in, by span ID. */
@@ -642,12 +643,14 @@ it.effect("names the screenshot destination when saving it fails", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
       yield* (yield* FileSystem.FileSystem).writeFileString(config.browserArtifactsDir, "occupied");
-      const inputs = yield* serveSnapshots("mcp-save-failure-client", snapshotResult);
+      const requests = yield* serveSnapshots("mcp-save-failure-client", snapshotResult);
 
       const snapshot = yield* callSnapshot({ tabId: alternateTabId, save: true });
       const text = snapshot.content[0]?.type === "text" ? snapshot.content[0].text : "";
 
-      expect(inputs).toEqual([{ fullScreenshot: true, pageDetailsRequired: false }]);
+      expect(requests.map(({ input }) => input)).toEqual([
+        { fullScreenshot: true, pageDetailsRequired: false },
+      ]);
       expect(snapshot.isError).toBe(true);
       expect(text).toMatch(/^Preview snapshot failed: Could not save preview screenshot to /);
       expect(text).toContain(config.browserArtifactsDir);
@@ -693,11 +696,11 @@ it.effect("advertises the compact input schema for every registered tool", () =>
 it.effect("checks each preview_act action against that action's own input", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const inputs = yield* serveSnapshots("mcp-act-client", {});
+      const requests = yield* serveSnapshots("mcp-act-client", {});
 
       const missingKey = yield* callTool("preview_act", { action: "press" });
       expect(missingKey.isError).toBe(true);
-      expect(inputs).toEqual([]);
+      expect(requests).toEqual([]);
 
       const click = yield* callTool("preview_act", {
         action: "click",
@@ -705,10 +708,16 @@ it.effect("checks each preview_act action against that action's own input", () =
         key: "Enter",
       });
       expect(click.isError).toBe(false);
-      expect(inputs[0]).toEqual({ locator: "text=Send" });
+      expect(requests[0]?.input).toEqual({ locator: "text=Send" });
 
       yield* callTool("preview_act", { action: "type", selector: "#name", text: "Ada" });
-      expect(inputs.at(-2)).toEqual({ selector: "#name", text: "Ada" });
+      expect(requests.at(-2)?.input).toEqual({ selector: "#name", text: "Ada" });
+
+      yield* callTool("preview_act", { action: "press", key: "Enter", timeoutMs: 2_000 });
+      expect(requests.at(-2)).toMatchObject({ operation: "press", timeoutMs: 2_000 });
+
+      yield* callTool("preview_act", { action: "scroll", deltaY: 200, timeoutMs: 30_000 });
+      expect(requests.at(-2)).toMatchObject({ operation: "scroll", timeoutMs: 30_000 });
     }),
   ).pipe(Effect.provide(layerTest)),
 );
@@ -716,11 +725,11 @@ it.effect("checks each preview_act action against that action's own input", () =
 it.effect("rejects a hand-registered tool's undeclared argument before asking the browser", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const inputs = yield* serveSnapshots("mcp-excess-argument-client", snapshotResult);
+      const requests = yield* serveSnapshots("mcp-excess-argument-client", snapshotResult);
 
       const snapshot = yield* callSnapshot({ includeImages: true });
 
-      expect(inputs).toEqual([]);
+      expect(requests).toEqual([]);
       expect(snapshot.isError).toBe(true);
       expect(snapshot.content).toEqual([
         { type: "text", text: expect.stringContaining('Unknown argument "includeImages"') },
