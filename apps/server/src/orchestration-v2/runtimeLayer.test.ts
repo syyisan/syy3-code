@@ -6428,16 +6428,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
-  it.effect.each(["manual", "automatic"])("settling ends every pull request watch: %s", (mode) =>
+  it.effect("settling by hand ends every pull request watch", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const maintenance = yield* ProjectionReplay.ProjectionReplay;
-      const threadId = ThreadId.make(`pr-watch-settle-${mode}`);
+      const threadId = ThreadId.make("pr-watch-settle");
       yield* orchestrator.dispatch({
         type: "thread.create",
         createdBy: "user",
         creationSource: "web",
-        commandId: CommandId.make(`pr-watch-settle-create-${mode}`),
+        commandId: CommandId.make("pr-watch-settle-create"),
         threadId,
         projectId: ProjectId.make("pr-watch-settle-project"),
         title: "Settle watched PRs",
@@ -6451,7 +6451,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       for (const number of [7, 8]) {
         yield* orchestrator.dispatch({
           type: "thread.pull-request.watch",
-          commandId: CommandId.make(`pr-watch-settle-start-${mode}-${number}`),
+          commandId: CommandId.make(`pr-watch-settle-start-${number}`),
           threadId,
           ...key,
           number,
@@ -6464,10 +6464,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       assert.isDefined(started);
       if (started === undefined || before === null) return;
       yield* orchestrator.dispatch({
-        ...(mode === "manual"
-          ? { type: "thread.settle" as const }
-          : { type: "thread.auto-settle" as const, snapshotAt: before.updatedAt }),
-        commandId: CommandId.make(`pr-watch-settle-${mode}`),
+        type: "thread.settle",
+        commandId: CommandId.make("pr-watch-settle"),
         threadId,
       });
       const expected = before.pullRequests?.map(({ watch, ...link }) => ({
@@ -6481,7 +6479,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       for (const wake of [
         undefined,
         {
-          messageId: MessageId.make(`pr-watch-settle-late-wake-${mode}`),
+          messageId: MessageId.make("pr-watch-settle-late-wake"),
           text: "Update",
           notification: {
             source: { kind: "monitor" as const },
@@ -6493,7 +6491,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const late = yield* orchestrator
           .dispatch({
             type: "thread.pull-request-watch.sync",
-            commandId: CommandId.make(`pr-watch-settle-late-${mode}-${wake !== undefined}`),
+            commandId: CommandId.make(`pr-watch-settle-late-${wake !== undefined}`),
             threadId,
             ...key,
             number: 7,
@@ -6514,20 +6512,20 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const blocked = yield* orchestrator
         .dispatch({
           ...restart,
-          commandId: CommandId.make(`pr-watch-settle-blocked-${mode}`),
+          commandId: CommandId.make("pr-watch-settle-blocked"),
         })
         .pipe(Effect.flip);
       assert.equal(blocked._tag, "OrchestratorDispatchError");
       assert.deepEqual((yield* orchestrator.getThreadRecords(threadId, ["messages"])).messages, []);
       yield* orchestrator.dispatch({
         type: "thread.unsettle",
-        commandId: CommandId.make(`pr-watch-settle-unsettle-${mode}`),
+        commandId: CommandId.make("pr-watch-settle-unsettle"),
         threadId,
         reason: "user",
       });
       yield* orchestrator.dispatch({
         ...restart,
-        commandId: CommandId.make(`pr-watch-settle-restart-${mode}`),
+        commandId: CommandId.make("pr-watch-settle-restart"),
       });
       assert.isDefined((yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch);
     }),
@@ -6600,7 +6598,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     });
 
   // regression: #29898 settle on merge cancelled a watch wake queued behind the finished run
-  it.effect("automatic settlement refuses a held wake only within the queued-turn grace", () =>
+  it.effect("automatic settlement keeps a watched pull request and its held wake", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const eventSink = yield* EventSink.EventSinkV2;
@@ -6639,10 +6637,12 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       assert.equal(early._tag, "Failure");
 
       yield* TestClock.adjust(Orchestrator.QUEUED_TURN_START_GRACE_MS);
-      yield* autoSettle("pr-watch-held-wake-late");
+      const late = yield* autoSettle("pr-watch-held-wake-late").pipe(Effect.exit);
+      assert.equal(late._tag, "Failure");
       const after = yield* orchestrator.getThreadProjection(threadId);
-      assert.isNotNull(after.thread.settledAt);
-      assert.equal(after.runs.find((run) => run.id === wakeRun.id)?.status, "cancelled");
+      assert.isNull(after.thread.settledAt);
+      assert.exists(after.thread.pullRequests?.[0]?.watch);
+      assert.equal(after.runs.find((run) => run.id === wakeRun.id)?.status, "queued");
     }),
   );
 
