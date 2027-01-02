@@ -120,24 +120,26 @@ async function mountSidebar(initial: readonly EnvironmentThreadShell[], narrow =
     localStorage.removeItem("t3code:sidebar:collapsed-groups");
     localStorage.removeItem("t3code:sidebar:settled-shelf-expanded");
   });
-  const list = <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />;
-  const tree = () => (
-    <SidebarProvider>
-      {narrow ? (
-        <>
-          <SidebarFrame>{list}</SidebarFrame>
-          <SidebarTrigger />
-        </>
-      ) : (
-        <div style={{ width: 300 }}>{list}</div>
-      )}
-      <div
-        {...threadContextDropTargetProps()}
-        data-testid="composer"
-        style={{ position: "fixed", right: 0, top: 0, width: 200, height: 200 }}
-      />
-    </SidebarProvider>
-  );
+  const tree = () => {
+    const list = <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />;
+    return (
+      <SidebarProvider>
+        {narrow ? (
+          <>
+            <SidebarFrame>{list}</SidebarFrame>
+            <SidebarTrigger />
+          </>
+        ) : (
+          <div style={{ width: 300 }}>{list}</div>
+        )}
+        <div
+          {...threadContextDropTargetProps()}
+          data-testid="composer"
+          style={{ position: "fixed", right: 0, top: 0, width: 200, height: 200 }}
+        />
+      </SidebarProvider>
+    );
+  };
   const screen = stack.use(await render(tree(), { router: "/" }));
   const cleanup = stack.move();
   const row = (shell: EnvironmentThreadShell) =>
