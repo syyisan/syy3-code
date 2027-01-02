@@ -708,6 +708,10 @@ export class BootServiceUnsupportedError extends Schema.TaggedError<BootServiceU
   override get message(): string {
     return `Background setup supports Linux with systemd, macOS with launchd, and Windows with Task Scheduler; this machine reports '${this.platform}'.`;
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class BootServiceCommandError extends Schema.TaggedError<BootServiceCommandError>()(
@@ -780,6 +784,10 @@ export class BootServicePrerequisiteError extends Schema.TaggedError<BootService
   override get message(): string {
     return `[${this.problem}] ${formatBootServiceProblem(this.problem)}`;
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class BootServiceUpdatePendingError extends Schema.TaggedError<BootServiceUpdatePendingError>()(
@@ -807,6 +815,10 @@ export class BootServiceDowngradeRefusedError extends Schema.TaggedError<BootSer
 ) {
   override get message(): string {
     return `Refusing to replace ${APP_NAME}@${this.installedVersion} with older ${APP_NAME}@${this.targetVersion}. Run the command again with --allow-downgrade to continue.`;
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 

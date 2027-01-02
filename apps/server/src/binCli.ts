@@ -7,6 +7,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as References from "effect/References";
 import * as Runtime from "effect/Runtime";
 import { Argument, Command } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
@@ -131,6 +132,8 @@ export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
       triageCommand,
       cloudEnabled ? connectCommand : connectUnavailableCommand,
     ]),
+    // Scripts read a command's result from stdout. runServerCommand switches this back.
+    Command.provideSync(References.LogToStderr, true),
   );
 
 export const cli = makeCli();

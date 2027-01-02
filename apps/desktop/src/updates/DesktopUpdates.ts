@@ -361,14 +361,9 @@ function isOffered(state: DesktopUpdateState): boolean {
 }
 
 function shouldBroadcastDownloadProgress(
-  currentState: DesktopUpdateState,
+  currentPercent: number | null,
   nextPercent: number,
 ): boolean {
-  if (currentState.status !== "downloading") {
-    return true;
-  }
-
-  const currentPercent = currentState.downloadPercent;
   if (currentPercent === null) {
     return true;
   }
@@ -1244,10 +1239,11 @@ export const make = Effect.gen(function* () {
           Effect.catchTags({
             ElectronUpdaterQuitAndInstallError: Effect.fn("desktop.updates.handleInstallFailure")(
               function* (error) {
-                yield* recoverFailedInstall(error.message);
+                const cause = describeUpdateErrorCause(error.cause);
+                yield* recoverFailedInstall(`${error.message} ${cause}`);
                 yield* logUpdaterError(error.message, {
                   errorTag: error._tag,
-                  cause: describeUpdateErrorCause(error.cause),
+                  cause,
                   channel: error.channel,
                   isSilent: error.isSilent,
                   isForceRunAfter: error.isForceRunAfter,
@@ -1509,10 +1505,11 @@ export const make = Effect.gen(function* () {
       cause,
     });
     if (Option.isSome(activeAction) && activeAction.value === "install") {
-      yield* recoverFailedInstall(error.message);
+      const reason = describeUpdateErrorCause(error.cause);
+      yield* recoverFailedInstall(`${error.message} ${reason}`);
       yield* logUpdaterError(error.message, {
         errorTag: error._tag,
-        cause: describeUpdateErrorCause(error.cause),
+        cause: reason,
         operation: error.operation,
       });
       return;
@@ -1548,9 +1545,9 @@ export const make = Effect.gen(function* () {
           const outcome = yield* stateMutex.withPermits(1)(
             Effect.gen(function* () {
               const state = yield* Ref.get(updateStateRef);
-              if (state.status === "downloaded") return "ignored" as const;
+              if (state.status !== "downloading") return "ignored" as const;
               if (
-                !shouldBroadcastDownloadProgress(state, progress.percent) &&
+                !shouldBroadcastDownloadProgress(state.downloadPercent, progress.percent) &&
                 state.message === null
               ) {
                 return "unchanged" as const;
@@ -1598,7 +1595,7 @@ export const make = Effect.gen(function* () {
               version: info.version,
               channel: state.channel,
             });
-            // Its progress events left the updater "downloading", which would block every check.
+            // Staying "downloading" would block every check.
             if (state.status === "downloading") {
               yield* setState(
                 reduceDesktopUpdateStateOnNoUpdate(state, yield* currentIsoTimestamp),
@@ -1616,10 +1613,21 @@ export const make = Effect.gen(function* () {
           return Effect.void;
         }
         const error = new DesktopUpdateEventHandlingError({ event: "update-downloaded", cause });
-        return logUpdaterWarning(error.message, {
-          errorTag: error._tag,
-          cause: describeUpdateErrorCause(error.cause),
-          event: error.event,
+        return Effect.gen(function* () {
+          const recovered = yield* stateMutex.withPermits(1)(
+            Effect.gen(function* () {
+              const state = yield* Ref.get(updateStateRef);
+              if (state.status !== "downloading") return false;
+              yield* commitState(reduceDesktopUpdateStateOnDownloadFailure(state, error.message));
+              return true;
+            }),
+          );
+          if (recovered) yield* emitState;
+          yield* logUpdaterWarning(error.message, {
+            errorTag: error._tag,
+            cause: describeUpdateErrorCause(error.cause),
+            event: error.event,
+          });
         });
       }),
     );

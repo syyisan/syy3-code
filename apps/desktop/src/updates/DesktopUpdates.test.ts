@@ -1207,6 +1207,10 @@ describe("DesktopUpdates", () => {
           assert.equal(interruptedState.status, "available");
           assert.isNull(interruptedState.message);
 
+          harness.emit("download-progress", { percent: 45 });
+          yield* flushCallbacks;
+          assert.deepEqual(yield* updates.getState, interruptedState);
+
           const retry = yield* updates.download;
           assert.isTrue(retry.accepted);
           assert.isTrue(retry.completed);
@@ -1214,6 +1218,36 @@ describe("DesktopUpdates", () => {
       ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
     }),
   );
+
+  it.effect("allows checks and a retry after a download that ended in an unreadable event", () => {
+    let downloads = 0;
+    const harness = makeHarness({
+      downloadUpdate: Effect.sync(() => {
+        downloads += 1;
+        harness.emit("update-downloaded", downloads === 1 ? {} : { version: "1.2.4" });
+      }),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        harness.emit("update-available", { version: "1.2.4" });
+        yield* flushCallbacks;
+
+        yield* updates.download;
+        yield* flushCallbacks;
+        const failed = yield* updates.getState;
+        assert.equal(failed.status, "available");
+        assert.equal(failed.errorContext, "download");
+        assert.isTrue(failed.canRetry);
+
+        yield* updates.download;
+        yield* flushCallbacks;
+        assert.equal((yield* updates.getState).status, "downloaded");
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
 
   it.effect("clears quitting state after an unexpected install setup failure", () => {
     const harness = makeHarness({
@@ -1415,6 +1449,10 @@ describe("DesktopUpdates", () => {
 
         const result = yield* updates.install;
         assert.isTrue(result.accepted);
+        assert.equal(
+          result.state.message,
+          "Electron updater failed to quit and install the update on channel latest (silent: true, force run after: true). Error: installer refused",
+        );
         assert.isFalse(yield* Ref.get(desktopState.quitting));
         assert.deepEqual(harness.installSteps, [
           "closeSshTunnels",
@@ -1503,7 +1541,12 @@ describe("DesktopUpdates", () => {
         const recovered = yield* Stream.runHead(changes).pipe(Effect.forkChild);
         yield* flushCallbacks;
         harness.emit("error", new Error("native installer refused"));
-        assert.equal(Option.getOrThrow(yield* Fiber.join(recovered)).errorContext, "install");
+        const failed = Option.getOrThrow(yield* Fiber.join(recovered));
+        assert.equal(failed.errorContext, "install");
+        assert.equal(
+          failed.message,
+          "Desktop updater install operation reported an error. Error: native installer refused",
+        );
 
         assert.deepEqual(starts, [wsl.id]);
         assert.isFalse((yield* primary.snapshot).desiredRunning);

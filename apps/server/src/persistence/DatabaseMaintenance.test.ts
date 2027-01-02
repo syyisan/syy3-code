@@ -11,6 +11,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as CliError from "effect/cli/CliError";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as DatabaseMaintenance from "./DatabaseMaintenance.ts";
@@ -91,6 +92,7 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
           return failure;
         }).pipe(Effect.provide(openLegacy));
         assert.equal(refused._tag, "DatabaseInUseError");
+        assert.equal(CliError.getUserMessage(refused), refused.message);
         assert.isTrue(yield* fs.exists(legacy));
 
         yield* Effect.flatMap(DatabaseMaintenance.DatabaseMaintenance, (service) =>
@@ -143,6 +145,7 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
           Effect.flip,
         );
         assert.strictEqual(refused._tag, "DatabaseInsufficientSpaceError");
+        assert.equal(CliError.getUserMessage(refused), refused.message);
       }),
     );
 

@@ -4,6 +4,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as References from "effect/References";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 import { Command, GlobalFlag } from "effect/cli";
@@ -35,43 +36,46 @@ class IncompatibleDatabaseError extends Schema.TaggedError<IncompatibleDatabaseE
   }
 }
 
-const runServerCommand = Effect.fn("server.runServerCommand")(function* (
-  flags: CliServerFlags,
-  options?: {
-    readonly startupPresentation?: ServerConfig.StartupPresentation;
-    readonly forceAutoBootstrapProjectFromCwd?: boolean;
-    readonly rejectRunningServer?: boolean;
+const runServerCommand = Effect.fn("server.runServerCommand")(
+  function* (
+    flags: CliServerFlags,
+    options?: {
+      readonly startupPresentation?: ServerConfig.StartupPresentation;
+      readonly forceAutoBootstrapProjectFromCwd?: boolean;
+      readonly rejectRunningServer?: boolean;
+    },
+  ) {
+    // First: a supervisor can also stop the server while it is still starting.
+    yield* markServerRunning;
+    // Before config resolution, which claims a port and creates directories.
+    const { runServer } = yield* Effect.promise(() => import("../server.ts"));
+    const logLevel = yield* GlobalFlag.LogLevel;
+    const selectAutomaticPort = yield* AutomaticPort.make.pipe(Effect.provide(ProcessRunner.layer));
+    const config = yield* resolveServerConfig(flags, logLevel, { ...options, selectAutomaticPort });
+    // Stored project roots are trimmed, so bootstrapping here could open a sibling instead.
+    if (config.autoBootstrapProjectFromCwd && config.cwd !== config.cwd.trimEnd()) {
+      return yield* new CliError.UserError({
+        cause:
+          "Project paths cannot end in whitespace. Rename the folder or start syy3code from another directory.",
+      });
+    }
+    const run = Effect.raceFirst(
+      DatabaseMaintenance.withReclaimOnExit(
+        config,
+        runServer.pipe(Effect.provideService(ServerConfig.ServerConfig, config)),
+      ),
+      awaitServiceLauncherStop().pipe(Effect.andThen(Effect.interrupt)),
+    );
+    if (config.mode !== "desktop" || config.desktopBootstrapToken === undefined) return yield* run;
+    return yield* stopOnLauncherLoss(run).pipe(
+      Effect.catchTags({
+        MigrationError: (cause) =>
+          Effect.fail(cause.kind === "BadState" ? new IncompatibleDatabaseError({ cause }) : cause),
+      }),
+    );
   },
-) {
-  // First: a supervisor can also stop the server while it is still starting.
-  yield* markServerRunning;
-  // Before config resolution, which claims a port and creates directories.
-  const { runServer } = yield* Effect.promise(() => import("../server.ts"));
-  const logLevel = yield* GlobalFlag.LogLevel;
-  const selectAutomaticPort = yield* AutomaticPort.make.pipe(Effect.provide(ProcessRunner.layer));
-  const config = yield* resolveServerConfig(flags, logLevel, { ...options, selectAutomaticPort });
-  // Stored project roots are trimmed, so bootstrapping here could open a sibling instead.
-  if (config.autoBootstrapProjectFromCwd && config.cwd !== config.cwd.trimEnd()) {
-    return yield* new CliError.UserError({
-      cause:
-        "Project paths cannot end in whitespace. Rename the folder or start syy3code from another directory.",
-    });
-  }
-  const run = Effect.raceFirst(
-    DatabaseMaintenance.withReclaimOnExit(
-      config,
-      runServer.pipe(Effect.provideService(ServerConfig.ServerConfig, config)),
-    ),
-    awaitServiceLauncherStop().pipe(Effect.andThen(Effect.interrupt)),
-  );
-  if (config.mode !== "desktop" || config.desktopBootstrapToken === undefined) return yield* run;
-  return yield* stopOnLauncherLoss(run).pipe(
-    Effect.catchTags({
-      MigrationError: (cause) =>
-        Effect.fail(cause.kind === "BadState" ? new IncompatibleDatabaseError({ cause }) : cause),
-    }),
-  );
-});
+  Effect.provideService(References.LogToStderr, false),
+);
 
 export const runDefaultServerCommand = Effect.fn("server.runDefaultServerCommand")(function* (
   flags: CliServerFlags,

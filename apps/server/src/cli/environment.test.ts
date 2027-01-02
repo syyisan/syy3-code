@@ -83,6 +83,7 @@ it.effect("links a file of environments, reports each line, and fails when one d
 
       const failed = yield* link(file).pipe(Effect.flip);
       expect(failed).toMatchObject({ _tag: "EnvironmentLinkBatchError", failed: 1, total: 3 });
+      expect(CliError.getUserMessage(failed)).toBe("1 of 3 environments were not linked.");
       const report = (yield* reports).at(-1) ?? "";
       expect(report).toContain(`${one.url}: linked VM 1 (environment-vm-1) with auto access`);
       expect(report).toContain(`${two.url}: code refused: `);
@@ -162,9 +163,9 @@ it.effect("names the environment in settings, keeps other settings, and resets t
       expect((yield* TestConsole.logLines).at(-1)).toBe("Big Box\n");
 
       for (const refused of [["   "], ["x".repeat(65)], ["Other", "--reset"]]) {
-        expect(yield* name(...refused).pipe(Effect.flip)).toMatchObject({
-          _tag: "EnvironmentNameUsageError",
-        });
+        const error = yield* name(...refused).pipe(Effect.flip);
+        expect(error).toMatchObject({ _tag: "EnvironmentNameUsageError" });
+        expect(CliError.getUserMessage(error)).toBeTruthy();
       }
       expect(yield* saved).toEqual({ keptByOlderVersions: 1, environmentName: "Big Box" });
 

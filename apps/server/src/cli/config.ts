@@ -605,8 +605,8 @@ export const resolveCliAuthConfig = (
       allowUpstreamHome: options?.allowUpstreamHome === true,
     },
   );
-  // Logs go to stdout, where --json and --token-only print, and resolving can
-  // log, for example when it sweeps abandoned attachment uploads.
+  // Keeps --json and --token-only quiet when resolving logs, for example when it sweeps
+  // abandoned attachment uploads.
   return options?.quietLogs === true
     ? resolved.pipe(Effect.provideService(References.MinimumLogLevel, "Error"))
     : resolved;

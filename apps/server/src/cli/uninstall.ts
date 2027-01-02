@@ -47,6 +47,7 @@ import {
   resolveLauncherPath,
 } from "../cloud/pinnedRuntime.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
+import { plainError } from "./plainError.ts";
 import * as CliService from "./service.ts";
 import { awaitDetachedSpawn } from "../process/windowsVerbatimSpawn.ts";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
@@ -56,6 +57,7 @@ export class CliUninstallError extends Schema.TaggedError<CliUninstallError>()(
   "CliUninstallError",
   { reason: Schema.String, cause: Schema.optional(Schema.Defect()) },
 ) {
+  readonly [plainError] = this.cause === undefined;
   override get message(): string {
     return this.reason;
   }
