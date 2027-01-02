@@ -3360,8 +3360,10 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
                   if (step === 0) {
                     yield* queue.retry({ ...lease, error: "busy", delayMs: 0 });
                   } else if (step < 7) {
-                    assert.isTrue(yield* queue.succeed(lease));
+                    // Recorded first: once it commits, another worker can finish the next job
+                    // before this call returns.
                     finished.push(job.value.id);
+                    assert.isTrue(yield* queue.succeed(lease));
                   }
                 }
               }),
@@ -3397,8 +3399,8 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
               const job = yield* queue.claimNext({ workerId, lane: "housekeeping" });
               // Another worker can hold the last threads' jobs, and takes the rest of them.
               if (Option.isNone(job)) return;
-              assert.isTrue(yield* queue.succeed({ effectId: job.value.id, workerId }));
               finished.push(job.value.id);
+              assert.isTrue(yield* queue.succeed({ effectId: job.value.id, workerId }));
             }
           }),
         { concurrency: "unbounded", discard: true },
