@@ -46,6 +46,7 @@ import * as ServerSettings from "../../../serverSettings.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
+import * as WorkspacePaths from "../../../workspace/WorkspacePaths.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SourceControlProviderRegistry from "../../../sourceControl/SourceControlProviderRegistry.ts";
@@ -2939,4 +2940,45 @@ it.effect("a launch refusing a sent attachment says how to prepare a fresh uploa
       });
     }),
   ),
+);
+
+it.effect("creating a project through MCP says why its folder was refused", () =>
+  Effect.gen(function* () {
+    const harness = clientLaunchHarness({ runtimeModeCeiling: "full-access", launched: [] });
+    const folder = { workspaceRoot: "~/gone", normalizedWorkspaceRoot: "/home/user/gone" };
+    for (const [cause, code, message] of [
+      [
+        new WorkspacePaths.WorkspaceRootNotExistsError(folder),
+        "invalid_request",
+        "Workspace root does not exist: /home/user/gone",
+      ],
+      [
+        new WorkspacePaths.WorkspaceRootNotDirectoryError(folder),
+        "invalid_request",
+        "Workspace root is not a directory: /home/user/gone",
+      ],
+      [new Error("private detail"), "orchestration_error", expect.not.stringContaining("private")],
+    ] as const) {
+      const dependencies = Layer.merge(
+        harness.dependencies,
+        Layer.mock(Project.ProjectService)({
+          create: () =>
+            Effect.fail(
+              new Project.ProjectOperationError({ operation: "normalize-workspace", cause }),
+            ),
+        }),
+      );
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const refused = yield* toolkit
+        .handle("t3_project_create", { title: "gone", workspaceRoot: "~/gone" })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      expect(refused.at(-1)?.result).toMatchObject({ code, message });
+    }
+  }),
 );

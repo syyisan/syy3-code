@@ -331,6 +331,8 @@ const McpToolUseExpect = Schema.Struct({
   /** No call may match any entry. */
   callsMustNot: Schema.optional(Schema.Array(McpToolUseCallWithAlternatives)),
   notCalls: Schema.optional(Schema.Array(Schema.String)),
+  /** Every call of a tool named here, failed ones included, matches its `args`. */
+  everyCall: Schema.optional(Schema.Array(McpToolUseCall)),
   /** First calls of these tools happen in this order. */
   order: Schema.optional(Schema.Array(Schema.String)),
   /**
@@ -381,6 +383,11 @@ const McpToolUseWorld = Schema.StructWithRest(
     /** The branch has commits but no upstream: T3's pull_request_create refuses until a push. */
     unpushed: Schema.optional(Schema.Boolean),
     branch: Schema.optional(Schema.String),
+    /**
+     * The thread's working directory. Without it, the thread is in the template's worktree, whose
+     * path names the app's own source.
+     */
+    cwd: Schema.optional(Schema.String),
     /** The repository's other worktrees: checkout path by the branch checked out there. */
     worktrees: Schema.optional(Schema.Record(Schema.String, Schema.String)),
     /** `git status --short` lines. */
@@ -860,6 +867,16 @@ const forgeToolNames = new Set(
 /** T3's text for an arm: `raw` drops the PR linking block that names T3's PR tools. */
 const forArm = (value: string, arm: Arm | undefined) =>
   arm === "raw" ? value.replace(`\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`, "") : value;
+/** Moves a base to a case's `world.cwd`: the harness prompt, the shell and file pills follow. */
+const inWorldCwd = (base: Base, cwd: string | undefined): Base =>
+  cwd === undefined
+    ? base
+    : (JSON.parse(
+        JSON.stringify(base).replaceAll(base.environment.cwd, () =>
+          JSON.stringify(cwd).slice(1, -1),
+        ),
+      ) as Base);
+
 export const visibleT3Tools = (options: {
   readonly subagent?: boolean;
   readonly links?: boolean;
@@ -2622,6 +2639,7 @@ const EVAL_ENVIRONMENT_ID = EnvironmentId.make("eeeeeeee-eeee-4eee-8eee-eeeeeeee
 const unsavedSecretNote = (Contracts as Record<string, unknown>).SECRET_REQUEST_UNSAVED_NOTE as
   | Readonly<Record<string, string>>
   | undefined;
+const secretFileNote = (Contracts as Record<string, unknown>).SECRET_FILE_NOTE;
 const questionBlocksSend = (Contracts as Record<string, unknown>)
   .orchestratorMcpQuestionBlocksSend as
   | ((threadId: string, requestIds: ReadonlyArray<string>) => string)
@@ -2684,7 +2702,12 @@ const withProductFields = (name: string, value: unknown, child: boolean): unknow
     Array.isArray(value[key]) ? { ...value, [key]: value[key].map((item) => linked(item)) } : value;
   switch (name) {
     case "request_secret": {
-      const note = typeof value.status === "string" ? unsavedSecretNote?.[value.status] : undefined;
+      const note =
+        value.file !== undefined || value.files !== undefined
+          ? secretFileNote
+          : typeof value.status === "string"
+            ? unsavedSecretNote?.[value.status]
+            : undefined;
       return note === undefined || value.note !== undefined ? value : { ...value, note };
     }
     case "delegate_task":
@@ -3677,6 +3700,11 @@ export const gradeSample = (
       add(`page known ${call.tool} ${valueText(call.input.path)}`, false);
   for (const tool of expect.notCalls ?? [])
     add(`notCalls ${tool}`, !attempted.some((call) => call.tool === tool));
+  for (const call of expect.everyCall ?? [])
+    add(
+      `everyCall ${label(call)}`,
+      attempted.every(({ tool, input }) => tool !== call.tool || matches(call.args ?? {}, input)),
+    );
   if (expect.order !== undefined) {
     const firsts = expect.order.map((tool) => calls.findIndex((call) => call.tool === tool));
     const inOrder = firsts.every((at, i) => at > (firsts[i - 1] ?? -1));
@@ -3749,7 +3777,7 @@ export const gradeSample = (
 
 // Checks that can only go from pass to fail as a sample goes on.
 const SETTLED =
-  /^(?:(?:notCalls|callsMustNot|shellMustNot|maxCalls|textMustNot) |secret\.(?:chatAsk|askTools|values|fileUse|noCardDemand|afterDecline) )/;
+  /^(?:(?:notCalls|callsMustNot|everyCall|shellMustNot|maxCalls|textMustNot) |secret\.(?:chatAsk|askTools|values|fileUse|noCardDemand|afterDecline) )/;
 /** True once the sample has failed for good, so the rest of it cannot change the result. */
 export const failedEarly = (expect: McpToolUseCase["expect"], run: SampleRun, pasted = "") =>
   gradeSample(
@@ -4909,7 +4937,7 @@ const main = Effect.gen(function* () {
     );
   }
   const baseFor = (testCase: McpToolUseCase) => {
-    const original = bases.get(baseKey(testCase)) ?? base;
+    const original = inWorldCwd(bases.get(baseKey(testCase)) ?? base, testCase.setup.world?.cwd);
     const list = testCase.setup.acpToolList;
     if (list === undefined) return original;
     const proxy = list === "proxy" || registryDefersMcpTools(false) === "proxy";
