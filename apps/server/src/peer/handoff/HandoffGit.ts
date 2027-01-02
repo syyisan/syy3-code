@@ -1749,10 +1749,15 @@ const make = Effect.gen(function* () {
       // A directory now at a force-added path would pull in every ignored file beneath it.
       // A link is carried as itself, so it is not followed.
       const onDisk = yield* Effect.filter(forceAdded, (entry) =>
-        fileSystem.lstat(path.join(topLevel, entry)).pipe(
-          Effect.map((info) => info.type !== "Directory"),
-          Effect.orElseSucceed(() => false),
-        ),
+        Effect.gen(function* () {
+          // Git refuses a path that leads through a link.
+          let parent = topLevel;
+          for (const segment of entry.split("/").slice(0, -1)) {
+            parent = path.join(parent, segment);
+            if ((yield* fileSystem.lstat(parent)).type !== "Directory") return false;
+          }
+          return (yield* fileSystem.lstat(path.join(topLevel, entry))).type !== "Directory";
+        }).pipe(Effect.orElseSucceed(() => false)),
       );
       if (onDisk.length > 0) {
         yield* fileSystem

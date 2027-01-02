@@ -2479,6 +2479,50 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
+  it.effect.skipIf(!symlinksSupported)(
+    "moves a thread whose force-added file now sits behind a linked folder",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const handoff = yield* HandoffGit.HandoffGit;
+          const { laptop, box, outDir, root } = yield* repos;
+          for (const checkout of [laptop, box]) {
+            yield* sh(checkout, ["config", "core.symlinks", "true"]);
+          }
+          yield* sh(laptop, ["checkout", "--quiet", "-b", "fix/linked-parent"]);
+          yield* fileSystem.writeFileString(path.join(laptop, ".gitignore"), "*.local\n");
+          const parent = path.join(laptop, "parent");
+          yield* fileSystem.makeDirectory(parent);
+          yield* fileSystem.writeFileString(path.join(parent, "nested.local"), "nested\n");
+          yield* sh(laptop, ["add", "-f", "parent/nested.local"]);
+          yield* fileSystem.rename(parent, path.join(laptop, "moved"));
+          yield* fileSystem.symlink("moved", parent);
+          yield* sh(laptop, ["add", "-f", "moved/nested.local"]);
+
+          const packed = yield* handoff.pack({ cwd: laptop, handoffId: "linked-parent", outDir });
+          const worktree = path.join(root, "box-linked-parent");
+          yield* handoff.apply({
+            repoRoot: box,
+            worktreePath: worktree,
+            handoffId: "linked-parent",
+            bundlePath: packed.bundlePath,
+            branch: packed.branch,
+            tip: packed.tip,
+            snapshot: packed.snapshot,
+          });
+
+          assert.equal(yield* fileSystem.readLink(path.join(worktree, "parent")), "moved");
+          assert.equal(
+            yield* fileSystem.readFileString(path.join(worktree, "moved", "nested.local")),
+            "nested\n",
+          );
+          assert.equal(yield* sh(worktree, ["show", ":parent/nested.local"]), "nested");
+        }),
+      ),
+  );
+
   it.effect("keeps staged links and scripts from a checkout that shows them as plain files", () =>
     Effect.scoped(
       Effect.gen(function* () {
