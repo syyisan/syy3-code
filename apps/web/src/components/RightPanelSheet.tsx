@@ -9,6 +9,8 @@ import { useCloseMobileSidebarOnOpen } from "./ui/sidebar";
 export function RightPanelSheet(props: {
   animationDurationMs: number;
   children: ReactNode;
+  /** Replaces the sheet's own first focus. Return false after placing focus elsewhere. */
+  initialFocus?: (() => boolean) | undefined;
   open: boolean;
   onClose: () => void;
 }) {
@@ -30,6 +32,7 @@ export function RightPanelSheet(props: {
       <SheetPopup
         transitionDurationMs={props.animationDurationMs}
         side="right"
+        initialFocus={props.initialFocus}
         showCloseButton={false}
         keepMounted
         className="w-[min(42vw,28rem)] min-w-80 max-w-[28rem] max-[760px]:w-[min(88vw,24rem)] max-[760px]:min-w-0 wco:mt-(--workspace-topbar-height) wco:h-[calc(100%-var(--workspace-topbar-height))] wco:max-h-[calc(100%-var(--workspace-topbar-height))]"
