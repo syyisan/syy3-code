@@ -14478,9 +14478,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     );
               const dispatched = yield* Deferred.make<void, never>();
               // The server resends a declined steer, so the steer is either sent or withdrawn.
+              // Stop can land while it still waits to go out, and its cancel would come first.
               let sendState: "unsent" | "sent" | "withdrawn" = "unsent";
               const claimSend = () => {
-                if (sendState === "withdrawn") return false;
+                if (sendState === "withdrawn" || context.interrupted || context.finalized) {
+                  return false;
+                }
                 sendState = "sent";
                 return true;
               };

@@ -2643,7 +2643,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     }) => Effect.Effect<EffectAcpSchema.PromptResponse | undefined, EffectAcpErrors.AcpError>;
     readonly steerDispatchGate?: {
       readonly reached: Deferred.Deferred<void>;
-      readonly release: Deferred.Deferred<void, EffectAcpErrors.AcpError>;
+      readonly release: Deferred.Deferred<void>;
     };
     /** Trailing transcript reads pause here while holding transcriptDrainPermit. */
     readonly trailingTranscriptGate?: {
@@ -2685,6 +2685,8 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     readonly released: Deferred.Deferred<void> | undefined;
     readonly claimSend: (() => boolean) | undefined;
   }> = [];
+  let sentSteers = 0;
+  const cancelled = yield* Deferred.make<void>();
   const steered = yield* Deferred.make<void>();
   const releaseSteer = yield* Deferred.make<void>();
   let terminate: AntigravityAdapterV2RuntimeInput["onTermination"];
@@ -2729,7 +2731,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
           ...runtime,
           cancel: Effect.sync(() => {
             cancels += 1;
-          }),
+          }).pipe(Effect.andThen(Deferred.succeed(cancelled, undefined)), Effect.asVoid),
           handleSessionUpdate: (handler) =>
             Effect.sync(() => {
               sessionUpdate = handler;
@@ -2749,6 +2751,14 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
                 yield* Deferred.succeed(options.steerDispatchGate.reached, undefined);
                 yield* Deferred.await(options.steerDispatchGate.release);
               }
+              if (promptOptions?.claimSend?.() === false) {
+                return yield* new EffectAcpErrors.AcpTransportError({
+                  method: "session/prompt",
+                  detail: "The prompt was withdrawn before it was sent.",
+                  cause: undefined,
+                });
+              }
+              if (prompts.length > 1) sentSteers += 1;
               if (promptOptions?.dispatched !== undefined) {
                 yield* Deferred.succeed(promptOptions.dispatched, undefined);
               }
@@ -3003,6 +3013,9 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
         ? Effect.die("the adapter must handle permission requests")
         : requestPermission(...args),
     cancels: () => cancels,
+    cancelled: Deferred.await(cancelled),
+    /** Steers that reached the agent; `prompts` also lists those still waiting to go out. */
+    sentSteers: () => sentSteers,
     spawns: () => spawns,
     prompts,
     releaseSteer: Deferred.succeed(releaseSteer, undefined),
@@ -4082,7 +4095,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
   const steerBeforeDeadline = Effect.gen(function* () {
     const steerDispatchGate = {
       reached: yield* Deferred.make<void>(),
-      release: yield* Deferred.make<void, EffectAcpErrors.AcpError>(),
+      release: yield* Deferred.make<void>(),
     };
     const opened = yield* openSessionWithRunningCommand(
       {},
@@ -4140,12 +4153,13 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       assert.equal(declined._tag, "ProviderAdapterSteerDeclinedError");
       // The server resends the declined message, so this prompt must not go out as well.
       assert.isFalse(opened.prompts.at(-1)?.claimSend?.());
+      assert.equal(opened.sentSteers(), 0);
     }).pipe(Effect.provide(layerSession)),
   );
 
-  it.effect("does not hand a steer back for resending when Stop ends its turn", () =>
+  it.effect("neither sends nor hands back a steer still waiting to go out at Stop", () =>
     Effect.gen(function* () {
-      const { opened, steer, release, providerTurnId } = yield* steerBeforeDeadline;
+      const { opened, steer, terminal, release, providerTurnId } = yield* steerBeforeDeadline;
       const stop = yield* opened.session
         .interruptTurn({
           providerThread: opened.providerThread,
@@ -4153,19 +4167,16 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
           requestRuntimeRestart: true,
         })
         .pipe(Effect.forkScoped({ startImmediately: true }));
-      yield* Effect.yieldNow;
-      yield* Deferred.fail(
-        release,
-        new EffectAcpErrors.AcpTransportError({
-          method: "session/prompt",
-          detail: "The prompt was cancelled before it was sent.",
-          cause: undefined,
-        }),
-      );
-      yield* Fiber.join(stop);
+      yield* opened.cancelled;
+      // The steer's turn to go out comes after the cancel. The clock stands still, so Stop
+      // cannot end by giving up.
+      yield* Deferred.succeed(release, undefined);
       const stopped = yield* Fiber.join(steer).pipe(Effect.flip);
+      assert.equal(opened.sentSteers(), 0);
       assert.notEqual(stopped._tag, "ProviderAdapterSteerDeclinedError");
-      assert.isFalse(opened.prompts.at(-1)?.claimSend?.());
+      yield* Fiber.join(stop);
+      const ended = (yield* Fiber.join(terminal)).at(-1);
+      assert.equal(ended?.type === "turn.terminal" && ended.status, "interrupted");
     }).pipe(Effect.provide(layerSession)),
   );
 
