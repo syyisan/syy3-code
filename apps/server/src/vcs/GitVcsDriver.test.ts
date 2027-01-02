@@ -1758,19 +1758,33 @@ it.effect("a linked worktree reuses its index scan across clean-head probes", ()
     yield* git(["-C", worktree, "update-index", "--assume-unchanged", "file.txt"]);
     yield* git(["-C", worktree, "update-index", "--no-assume-unchanged", "file.txt"]);
 
+    // One commit ahead of its upstream, so a status that counts commits would say so.
+    yield* git(["branch", "base"]);
+    yield* git(["-C", worktree, "branch", "--set-upstream-to=base"]);
+    yield* git(["-C", worktree, "commit", "--allow-empty", "-m", "ahead"]);
+
     let scans = 0;
+    let statusOutput = "";
     const liveProcess = yield* VcsProcess.VcsProcess;
     const countingDriver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
       Effect.provideService(VcsProcess.VcsProcess, {
         run: (input) => {
           if (input.args.includes("ls-files") && input.args.includes("-v")) scans += 1;
-          return liveProcess.run(input);
+          return liveProcess.run(input).pipe(
+            Effect.tap((result) =>
+              Effect.sync(() => {
+                if (input.args.includes("status")) statusOutput += result.stdout;
+              }),
+            ),
+          );
         },
       }),
     );
     assert.notStrictEqual(yield* countingDriver.checkpoints.resolveCleanHead(worktree), null);
     assert.notStrictEqual(yield* countingDriver.checkpoints.resolveCleanHead(worktree), null);
     assert.strictEqual(scans, 0);
+    assert.include(statusOutput, "# branch.upstream base");
+    assert.notMatch(statusOutput, /^# branch\.ab \+1 /m);
 
     // Give the flagged index the cached index's timestamps, as a coarse clock would.
     const index = path.join(cwd, ".git", "worktrees", "linked", "index");
