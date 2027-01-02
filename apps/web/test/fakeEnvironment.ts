@@ -453,6 +453,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       forkedFrom: null,
       ...(shell.linkOrigin === undefined ? {} : { linkOrigin: shell.linkOrigin }),
       ...(shell.delegatedFrom === undefined ? {} : { delegatedFrom: shell.delegatedFrom }),
+      ...(shell.pullRequests === undefined ? {} : { pullRequests: shell.pullRequests }),
       createdBy: shell.createdBy,
       creationSource: shell.creationSource,
       createdAt: AT,

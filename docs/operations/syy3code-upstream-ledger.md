@@ -430,6 +430,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1175 組 3: 返信の引用とコメント欄](upstream-ledger/syy3-1175-citations.md)
 - [#1175 組 5: 送信・質問・ショートカットほか](upstream-ledger/syy3-1175-send.md)
 - [#1175 組 6: モデル選択を押した時の速さ](upstream-ledger/syy3-1175-model-picker.md)
+- [#1176 タイムライン、サイドバー、コマンドパレット（1 本目）](upstream-ledger/syy3-1176-timeline-a.md)
 - [#1299 組 1: 書いた文や録音が消える不具合](upstream-ledger/syy3-1299-composer-a.md)
 - [#1299 組 2: 入力欄の小さい不具合（ショートカット・候補表示）](upstream-ledger/syy3-1299-composer-b.md)
 - [#1237 Windows の作業ツリーの大文字・小文字と、後から入れた CLI のサインイン](upstream-ledger/syy3-1237.md)

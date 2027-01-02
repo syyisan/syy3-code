@@ -3500,7 +3500,33 @@ vi.mock(import("~/components/ChatView.logic"), async (original) => {
 it("a tool call's start and finish reach the timeline without rendering the chat screen", async () => {
   const history = threadWithHistory("tools", 1);
   const run = { ...history.runs[0]!, status: "running" as const, completedAt: null };
-  const thread = { ...history, runs: [run] };
+  const thread = {
+    ...history,
+    runs: [run],
+    pullRequests: [
+      {
+        host: "github.com",
+        repository: "example/repo",
+        number: 1,
+        url: "https://github.com/example/repo/pull/1",
+        source: "manual" as const,
+        linkedAt: "2026-01-01T00:00:00.000Z",
+        snapshot: null,
+        stack: null,
+        watch: {
+          startedAt: "2026-01-01T00:00:00.000Z",
+          headSha: null,
+          failedChecks: [],
+          passed: false,
+          passedChecks: [],
+          remarksThrough: "2026-01-01T00:00:00.000Z",
+          remarkIds: [],
+          conflicting: false,
+          wakes: 0,
+        },
+      },
+    ],
+  };
   using _environment = installFakeEnvironment([thread]);
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
@@ -3514,6 +3540,7 @@ it("a tool call's start and finish reach the timeline without rendering the chat
   // AppRoot brings its own router.
   await using _app = await render(<AppRoot router={router} />, { router: false });
   await expect.element(page.getByRole("button", { name: "Stop generation" })).toBeVisible();
+  await expect.element(page.getByText(/Watching pull request #1/)).toBeVisible();
   const command = (id: string, ordinal: number, status: "running" | "completed") =>
     pushThreadEvent({
       id: EventId.make(`event-${id}-${status}`),
