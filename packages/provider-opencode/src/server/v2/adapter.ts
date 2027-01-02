@@ -422,6 +422,8 @@ interface ThreadState {
   unsettled: boolean;
   /** A late first start belongs to the failed prompt; only a subsequent start proves a lost end. */
   unsettledStarted: boolean;
+  /** Stopped after the stream was resubscribed: its end, and maybe its start, are still to be read. */
+  stoppedEndAhead: boolean;
   /** Execution starts seen; lets a check that awaited OpenCode notice a run that began meanwhile. */
   starts: number;
   /** Sends cut off before OpenCode queued them, by ID. True once it queued one after its turn ended. */
@@ -1223,8 +1225,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         return released === undefined ? Effect.void : Deferred.succeed(released, undefined);
       });
 
-    const markUnsettled = (state: ThreadState) => {
+    const markUnsettled = (state: ThreadState, stoppedEndAhead = false) => {
       state.unsettled = true;
+      state.stoppedEndAhead = stoppedEndAhead;
       state.unsettledStarted = busy.has(state.sessionId);
     };
 
@@ -1246,6 +1249,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       model: undefined,
       unsettled: false,
       unsettledStarted: false,
+      stoppedEndAhead: false,
       starts: 0,
       abortedSends: new Map(),
       directory,
@@ -4844,6 +4848,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       }
       const turn = state.active;
       if (turn === undefined) {
+        if (started && state.unsettled && state.stoppedEndAhead) return;
         if (started && state.subagent === undefined) return yield* onWake(state);
         return;
       }
@@ -4856,6 +4861,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
 
     // Terminal events are volatile; reconnects lose events and restarted servers cannot end lost executions.
     let streamFailure: string | undefined;
+    /** While reconnecting: the new stream is open, so nothing OpenCode does from here on is missed. */
+    let resubscribed = false;
     let reconnected = yield* Deferred.make<void>();
     /** Turns being set up fail without the stream, so none may meet a pause before a reconnect. */
     const startingTurns = new Set<ProviderAdapter.ProviderAdapterV2TurnInput>();
@@ -5112,7 +5119,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const active = { ...(yield* client.session.active()) };
       for (const sessionId of busy) if (!(sessionId in active)) busy.delete(sessionId);
       for (const state of threads.values()) {
-        if (state.unsettled && !(state.sessionId in active)) state.unsettledStarted = true;
+        if (state.unsettled && !state.stoppedEndAhead && !(state.sessionId in active)) {
+          state.unsettledStarted = true;
+        }
       }
       for (const childId of strays.keys()) if (!(childId in active)) strays.delete(childId);
       const recovered = new Set<ThreadState>();
@@ -5292,6 +5301,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         },
       };
       currentScope = scope;
+      resubscribed = true;
+      // A retry replaces the stream that was to bring a stopped run's end.
+      for (const state of threads.values()) state.stoppedEndAhead = false;
       yield* Scope.close(previous, Exit.void);
       // A restarted server forgot T3's MCP servers; the next turn adds them again.
       // The gap may have started a pending prompt unseen, so none may set a later wake's boundary.
@@ -5376,6 +5388,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           Effect.gen(function* () {
             turnWaiting = yield* Deferred.make<void>();
             streamFailure = "The OpenCode event stream was lost. Reconnecting.";
+            resubscribed = false;
             yield* lock.withPermit(
               Effect.forEach(
                 threads.values(),
@@ -7073,6 +7086,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               turn.stoppedJobs = undefined;
             }
           };
+          const sentOn = currentScope;
           const reply = yield* client.session
             .interrupt({ sessionID: Session.ID.make(sessionId) })
             .pipe(
@@ -7097,7 +7111,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             return yield* lock.withPermit(
               Effect.gen(function* () {
                 if (state.active !== turn) return;
-                markUnsettled(state);
+                // Only a stream already open when Stop was sent is sure to bring the run's end.
+                markUnsettled(state, resubscribed && currentScope === sentOn);
                 yield* finishTurn(state, { status: "interrupted" });
               }),
             );
