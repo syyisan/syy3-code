@@ -144,6 +144,19 @@ export function lastInputThreadPopout(): ThreadPopout | undefined {
 }
 
 /**
+ * Runs `listener` when a drag that started in any of the app's windows ends. `dragend` fires only in
+ * the window the drag started in, which need not be the one that shows the drop highlight. Call it
+ * once a drag is under way: a window opened later cannot be the drag's source.
+ */
+export function onDragEndInAnyWindow(listener: () => void): () => void {
+  const views = [window, ...useThreadPopoutStore.getState().popouts.map((popout) => popout.window)];
+  for (const view of views) view.addEventListener("dragend", listener);
+  return () => {
+    for (const view of views) view.removeEventListener("dragend", listener);
+  };
+}
+
+/**
  * The clipboard of the window the user is working in. A document can write to the clipboard only
  * while it has focus, and a click in a pop-out leaves this page's document without it.
  */

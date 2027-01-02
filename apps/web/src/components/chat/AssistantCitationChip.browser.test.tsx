@@ -52,6 +52,7 @@ vi.mock(import("../../state/presentation"), async (importOriginal) => {
   const [actual, { Atom }] = await Promise.all([importOriginal(), import("effect/reactivity")]);
   const presentation = Atom.make({
     entry: { target: { label: "environment" } },
+    connection: { phase: "connected" },
     serverConfig: {
       environment: { capabilities: { voiceTranscription: true, longVoiceRecordings: true } },
     },

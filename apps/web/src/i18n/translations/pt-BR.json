@@ -14911,5 +14911,8 @@
   "3fd8b34aae9fd883": "Idioma de envio",
   "b3de225d994e2f0c": "Enviado como está",
   "4515a0361e08b643": "Enviar como está",
-  "37abd69141b47560": "Enviar tradução"
+  "37abd69141b47560": "Enviar tradução",
+  "58f807c88595bd34": "Reconecte-o ou escolha outro local para transcrever nas Configurações de voz.",
+  "86826bddd9a84be6": "Configurações de voz",
+  "e3aa4ebfe05afde9": "{provider} estará disponível quando o worktree da thread estiver configurado."
 }
