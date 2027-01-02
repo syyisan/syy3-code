@@ -8919,6 +8919,7 @@
   "6d0078b22dd48e5e": "仅 WSL",
   "35b6e498b04604fd": "Run only the WSL backend. {appName} restarts when this changes.",
   "2436c98b544eff80": "仅运行 WSL",
+  "2695f4cf80fc9919": "已暂停。Tailscale 切换回 {tailnet} 后会重新开启。",
   "f060774ce36f44fb": "通过 Tailscale Serve，让其他设备使用 MagicDNS HTTPS URL 访问此后端。",
   "ec43c3fd73a863f3": "启用 Tailscale HTTPS",
   "1d87b96f13c2dfd7": "访问地址：{url}",

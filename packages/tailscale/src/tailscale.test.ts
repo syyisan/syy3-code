@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as PlatformError from "effect/PlatformError";
 import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
@@ -595,7 +596,7 @@ describe("tailscale", () => {
                           },
                         }),
                 });
-            if (state.serveStatusCalls > 1 && input.stallOnShutdown === "status")
+            if (state.serveStatusCalls > 3 && input.stallOnShutdown === "status")
               return Effect.never;
             return state.serveStatusCalls === 1 && input.serveStatusDelay !== undefined
               ? Effect.succeed(handle).pipe(Effect.delay(input.serveStatusDelay))
@@ -652,8 +653,116 @@ describe("tailscale", () => {
         yield* TestClock.adjust("1 second");
         assert.isDefined(closing.pollUnsafe());
         yield* Fiber.join(closing);
-        assert.equal(state.serveStatusCalls, 2);
+        assert.equal(state.serveStatusCalls, 4);
         assert.equal(state.currentRoot, "http://127.0.0.1:3773");
+      }),
+  );
+
+  // Another Tailscale account has no routes, which looked like an empty port.
+  it.effect("manageTailscaleServe publishes only on the tailnet it was turned on for", () =>
+    Effect.gen(function* () {
+      let active = "home";
+      let switchTo: string | null = null;
+      let remembered: string | null = null;
+      // Open to the internet, as a hand-run `tailscale funnel` leaves it.
+      let funnel = true;
+      const served = new Set<string>(["home"]);
+      const layer = Layer.mergeAll(
+        layerMockSpawner((_command, args) => {
+          if (args[0] === "status") {
+            return { stdout: JSON.stringify({ Self: { DNSName: `desktop.${active}.ts.net.` } }) };
+          }
+          if (args[1] === "status") {
+            const web = {
+              [`desktop.${active}.ts.net:8443`]: {
+                Handlers: { "/": { Proxy: "http://127.0.0.1:3773" } },
+              },
+            };
+            const config = {
+              TCP: { "8443": { HTTPS: true } },
+              Web: web,
+              AllowFunnel: { [`desktop.${active}.ts.net:8443`]: funnel },
+            };
+            return { stdout: JSON.stringify(served.has(active) ? config : {}) };
+          }
+          active = switchTo ?? active;
+          switchTo = null;
+          if (args.at(-1) === "off") served.delete(active);
+          else {
+            served.add(active);
+            funnel = false;
+          }
+          return {};
+        }),
+        Layer.mock(NetService.NetService, {}),
+      );
+      const start = manageTailscaleServe({
+        localPort: 3773,
+        servePort: 8443,
+        tailnetStore: {
+          read: Effect.sync(() => remembered),
+          write: (tailnet) => Effect.sync(() => void (remembered = tailnet)),
+          forget: Effect.sync(() => void (remembered = null)),
+        },
+      }).pipe(Effect.provide(layer));
+
+      yield* Effect.gen(function* () {
+        assert.isTrue(yield* start);
+        assert.isFalse(funnel);
+        active = "work";
+        yield* TestClock.adjust("1 minute");
+        assert.deepEqual([...served], ["home"]);
+        active = "home";
+        served.clear();
+        yield* TestClock.adjust("30 seconds");
+        assert.deepEqual([...served], ["home"]);
+        served.clear();
+        switchTo = "work";
+        yield* TestClock.adjust("30 seconds");
+        assert.equal(active, "work");
+        assert.deepEqual([...served], []);
+        // Published there by hand, so not ours to remove.
+        served.add("work");
+        yield* TestClock.adjust("30 seconds");
+        assert.deepEqual([...served], ["work"]);
+        served.clear();
+        active = "home";
+        yield* TestClock.adjust("30 seconds");
+        active = "work";
+      }).pipe(Effect.scoped);
+
+      assert.isFalse(yield* start.pipe(Effect.scoped));
+      assert.deepEqual([...served], ["home"]);
+      assert.equal(remembered, "home.ts.net");
+    }),
+  );
+
+  it.effect.each(["read", "write"] as const)(
+    "manageTailscaleServe publishes nothing while the remembered tailnet fails to %s",
+    (failing) =>
+      Effect.gen(function* () {
+        const { state, layer } = layerEmptyServePort({});
+        const failure = Effect.fail(
+          PlatformError.systemError({
+            _tag: "PermissionDenied",
+            module: "FileSystem",
+            method: failing,
+          }),
+        );
+        yield* Effect.gen(function* () {
+          const published = yield* manageTailscaleServe({
+            localPort: 3773,
+            servePort: 8443,
+            tailnetStore: {
+              read: failing === "read" ? failure : Effect.succeed(null),
+              write: () => failure,
+              forget: Effect.void,
+            },
+          });
+          assert.isFalse(published);
+          yield* TestClock.adjust("1 minute");
+        }).pipe(Effect.provide(layer), Effect.scoped);
+        assert.equal(state.serveBgCalls, 0);
       }),
   );
 

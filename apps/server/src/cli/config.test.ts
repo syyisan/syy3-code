@@ -408,6 +408,49 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     }),
   );
 
+  it.effect("marks Tailscale Serve as requested only when this command line turns it on", () =>
+    Effect.gen(function* () {
+      const baseDir = yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "t3-cli-tailscale-serve-" })),
+      );
+      const resolve = (flag: Option.Option<boolean>) =>
+        resolveServerConfig(
+          {
+            mode: Option.some("web"),
+            port: Option.some(8788),
+            host: Option.none(),
+            baseDir: Option.some(baseDir),
+            cwd: Option.none(),
+            devUrl: Option.none(),
+            noBrowser: Option.none(),
+            bootstrapFd: Option.none(),
+            autoBootstrapProjectFromCwd: Option.none(),
+            logWebSocketEvents: Option.none(),
+            tailscaleServeEnabled: flag,
+            tailscaleServePort: Option.none(),
+            lan: Option.none(),
+          },
+          Option.none(),
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({ env: { T3CODE_TAILSCALE_SERVE: "true" } }),
+              ),
+              NetService.layer,
+            ),
+          ),
+        );
+      const fromFlag = yield* resolve(Option.some(true));
+      const fromEnv = yield* resolve(Option.none());
+
+      expect(fromFlag.tailscaleServeEnabled).toBe(true);
+      expect(fromFlag.tailscaleServeRequested).toBe(true);
+      expect(fromEnv.tailscaleServeEnabled).toBe(true);
+      expect(fromEnv.tailscaleServeRequested).toBeUndefined();
+    }),
+  );
+
   it.effect("preserves explicit false CLI boolean flags over env and bootstrap values", () =>
     Effect.gen(function* () {
       const { join } = yield* Path.Path;

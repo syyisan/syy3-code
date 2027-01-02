@@ -13,6 +13,7 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { makeTailscaleServeTailnetStore } from "@t3tools/tailscale";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopManagedPolicy from "../app/DesktopManagedPolicy.ts";
@@ -418,6 +419,38 @@ describe("DesktopServerExposure", () => {
         assert.equal(persisted.tailscaleServeEnabled, true);
         assert.equal(persisted.tailscaleServePort, 8443);
       }),
+    ),
+  );
+
+  it.effect("pauses Tailscale HTTPS on another tailnet until it is turned on again", () =>
+    withHarness(
+      tailnetNetworkInterfaces,
+      Effect.gen(function* () {
+        const environment = yield* DesktopEnvironment.DesktopEnvironment;
+        const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
+        const store = yield* makeTailscaleServeTailnetStore(environment.stateDir);
+        yield* serverExposure.configureFromSettings({ port: 4173 });
+        yield* serverExposure.setTailscaleServeEnabled({ enabled: true, port: 8443 });
+        yield* store.write("home.ts.net");
+        const httpsEndpointId = serverExposure.getAdvertisedEndpoints.pipe(
+          Effect.map(
+            (endpoints) => endpoints.find(({ id }) => id.startsWith("tailscale-magicdns:"))?.id,
+          ),
+        );
+        assert.equal(yield* httpsEndpointId, "tailscale-magicdns:paused:home.ts.net");
+
+        yield* serverExposure.setTailscaleServeEnabled({ enabled: false });
+        assert.equal(yield* store.read, "home.ts.net");
+
+        yield* serverExposure.setTailscaleServeEnabled({ enabled: true });
+        assert.isNull(yield* store.read);
+        assert.equal(
+          yield* httpsEndpointId,
+          "tailscale-magicdns:https://desktop.work.ts.net:8443/",
+        );
+      }),
+      {},
+      layerMockSpawner(JSON.stringify({ Self: { DNSName: "desktop.work.ts.net." } })),
     ),
   );
 

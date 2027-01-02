@@ -82,6 +82,8 @@ export class ServerConfig extends Context.Service<
     readonly logWebSocketEvents: boolean;
     readonly tailscaleServeEnabled: boolean;
     readonly tailscaleServePort: number;
+    /** Turned on by this command line, so for the tailnet active now, not a remembered one. */
+    readonly tailscaleServeRequested?: boolean | undefined;
     readonly mtlsEnabled?: boolean | undefined;
     readonly tlsCertPath?: string | undefined;
     readonly tlsKeyPath?: string | undefined;
