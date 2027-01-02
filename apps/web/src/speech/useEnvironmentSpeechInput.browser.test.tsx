@@ -1315,6 +1315,24 @@ it.each([
   expect(mocks.microphoneRequests).toEqual(["env-a"]);
 });
 
+it("transcribes the kept recording even after the model went missing", async () => {
+  setup({ destination: "env-a" });
+  mocks.transcripts = [new Error("inference failed")];
+  await using screen = await render(<Probe />);
+  await act(() => mocks.voice.start());
+  await act(() => mocks.voice.stop());
+  expect(mocks.voice.state.recordingKept).toBe(true);
+  mocks.modelState = "missing-model";
+  // A reconnect reads the status again.
+  mocks.prepared.delete("env-a");
+  await screen.rerender(<Probe />);
+  await vi.waitFor(() => expect(mocks.voice.status).toMatchObject({ state: "missing-model" }));
+  await act(() => mocks.voice.start());
+  expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("dictated", expect.anything());
+  expect(mocks.microphoneRequests).toEqual(["env-a"]);
+  expect(mocks.voice.setup.open).toBe(false);
+});
+
 it("shows a quiet note for silence that clears itself", async () => {
   setup({ destination: "env-a" });
   mocks.transcripts = [""];

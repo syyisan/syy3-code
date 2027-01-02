@@ -8,6 +8,7 @@ import {
 } from "@t3tools/client-runtime/providerSkills";
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
 import {
+  commands,
   Extension,
   findChildren,
   InputRule,
@@ -204,7 +205,7 @@ export interface ComposerPromptEditorHandle {
   /** Focuses where this draft's caret or selection was last, or its end. */
   focusWhereLeft: () => void;
   pasteAtCodeBlockEnd: (text: string) => boolean;
-  readSelectionRange: () => { start: number; end: number };
+  readSelectionRange: (purpose?: "dictation") => { start: number; end: number };
   captureAttachmentInsertion: () => ComposerAttachmentInsertion | undefined;
   /** Skips the wait when `draftKey` is given and the editor shows another draft. */
   waitForComposition: (signal?: AbortSignal, draftKey?: string) => Promise<void> | undefined;
@@ -1305,6 +1306,19 @@ const ComposerUndoGroupingExtension = Extension.create<
   },
 });
 
+const ComposerForwardDelete = Extension.create({
+  name: "composer-forward-delete",
+  addCommands() {
+    return {
+      // Tiptap removes the empty block itself, even when there is nothing after the caret.
+      deleteCurrentNode: () => (props) => {
+        const { doc, selection } = props.tr;
+        return !selection.eq(Selection.atEnd(doc)) && commands.deleteCurrentNode()(props);
+      },
+    };
+  },
+});
+
 // Module scope keeps extension identity stable; Tiptap hooks read config through this.
 function createComposerExtensions(richText: boolean) {
   return [
@@ -1331,6 +1345,7 @@ function createComposerExtensions(richText: boolean) {
     }),
     // Ctrl/Cmd+click would node-select and outline the whole line (Wispr Flow holds Ctrl to dictate).
     Paragraph.extend({ selectable: false }),
+    ComposerForwardDelete,
     ComposerUndoGroupingExtension,
     ComposerTextDirectionExtension,
     ComposerMentionExtension,
@@ -2684,8 +2699,20 @@ function ComposerPromptEditorTiptapInner(
         );
         return true;
       },
-      readSelectionRange: () => {
-        readSnapshot();
+      readSelectionRange: (purpose) => {
+        const { value } = readSnapshot();
+        if (purpose === "dictation" && richText && editor) {
+          const { doc, selection } = editor.state;
+          // Native Select All spans editable text, skipping Markdown prefixes and leading rules.
+          const range = TextSelection.between(doc.resolve(0), doc.resolve(doc.content.size));
+          const fullSelection =
+            selection instanceof AllSelection ||
+            (selection instanceof TextSelection &&
+              !selection.empty &&
+              selection.from === range.from &&
+              selection.to === range.to);
+          if (fullSelection) return { start: 0, end: value.length };
+        }
         return selectionRangeRef.current;
       },
       captureAttachmentInsertion: () =>
@@ -2776,7 +2803,7 @@ function ComposerPromptEditorTiptapInner(
           : edgeRect.bottom - caretRect.bottom < threshold;
       },
     }),
-    [documentKey, editor, focusAt, literalText, props.draftKey, readSnapshot],
+    [documentKey, editor, focusAt, literalText, props.draftKey, readSnapshot, richText],
   );
 
   const handleCopyCut = (event: React.ClipboardEvent, cut: boolean) => {

@@ -116,6 +116,8 @@ import {
 import { create } from "zustand";
 import { persist, type PersistStorage, type StorageValue } from "zustand/middleware";
 import { useShallow } from "zustand/react/shallow";
+import { msg } from "gt-react";
+import { m } from "./i18n/messages";
 import { draftModelSelectionApplies } from "./lib/chatThreadActions";
 import { createComposerDraftImageStorage } from "./lib/composerDraftImageStorage";
 import { createDeferredStorage, createMemoryStorage, mergeTabRecord } from "./lib/storage";
@@ -193,6 +195,22 @@ export function readStoredComposerDrafts() {
   }
 }
 
+/** Whether another tab saved unsent work for a thread. Drafts that cannot be read count as work. */
+export function hasComposerDraftFromAnotherTab(threadRef: ScopedThreadRef): boolean {
+  const key = composerTargetKey(threadRef);
+  try {
+    const stored = readStoredComposerDraftState();
+    if (!stored) return composerDraftBaseStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY) !== null;
+    const saved = stored.draftsByThreadKey[key];
+    if (!saved || !persistedComposerDraftHasUserContent(saved)) return false;
+    // A draft cleared here stays in storage until the debounced save. It is not another tab's.
+    const local = composerDraftLastWrite?.local ?? composerDraftLoadedState;
+    return !Equal.equals(saved, local?.draftsByThreadKey[key]);
+  } catch {
+    return true;
+  }
+}
+
 /** Writes only what this tab changed since its last write over what other tabs saved since. */
 function mergeComposerDraftStates(
   stored: PersistedComposerDraftStoreState,
@@ -265,6 +283,27 @@ function serializeComposerDraftState(value: StorageValue<ComposerPersistState>):
   return text;
 }
 
+/** Set while a new picture is tried. If it does not fit, it is dropped and the text is saved alone. */
+let tryingNewPicture = false;
+let draftSaveFailing = false;
+/** Warns on the first of a run of failed saves, not on each. */
+function reportDraftSave(saved: boolean): void {
+  const warn = !saved && !draftSaveFailing;
+  draftSaveFailing = !saved;
+  if (!warn) return;
+  // A static import closes a cycle through lib/utils that stops the app from starting.
+  void import("./components/ui/toast").then(({ toastManager }) =>
+    toastManager.add({
+      type: "error",
+      title: m(msg("Draft not saved")),
+      description: m(
+        msg("Storage may be full. Copy your text before you reload or close this app."),
+      ),
+      timeout: 0,
+    }),
+  );
+}
+
 const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPersistState>>(
   {
     getItem: (name) => {
@@ -288,8 +327,12 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
         if (changed && typeof window !== "undefined") {
           void window.desktopBridge?.flushLocalStorage?.().catch(() => undefined);
         }
+        reportDraftSave(true);
+        return true;
       } catch {
         // Leave composerDraftLastWrite unchanged so attachment verification detects failed writes.
+        if (!tryingNewPicture) reportDraftSave(false);
+        return false;
       }
     },
     removeItem: (name) => {
@@ -2850,10 +2893,12 @@ function verifyPersistedAttachments(
 ): boolean {
   let saved: ReadonlyArray<PersistedComposerImageAttachment> = [];
   let deferred = false;
+  tryingNewPicture = true;
   try {
-    deferred = !composerDebouncedStorage.flush();
+    deferred = composerDebouncedStorage.flush() === "deferred";
     if (!deferred) saved = readPersistedAttachmentsFromStorage(threadKey);
   } catch {}
+  tryingNewPicture = false;
   set((state) => {
     const current = state.draftsByThreadKey[threadKey];
     if (!current) {

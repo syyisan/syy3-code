@@ -32,6 +32,7 @@ import {
   flatToPm,
   markdownToFlat,
   pmToFlat,
+  richTextAppendBoundary,
   serializeEditorDoc,
   serializedMarkdownOffset,
   serializeSelection,
@@ -1697,4 +1698,17 @@ describe("surroundSelectionWithMark", () => {
     const state = EditorState.create({ doc });
     expect(surroundSelectionWithMark(state, 1, doc.content.size - 1, "`")).toBeNull();
   });
+});
+
+it.each([
+  ["a rule", "Title\n---", "line"],
+  ["an open fence line", "```ts", "line"],
+  ["a closed fence", "```\ncode\n```", "line"],
+  ["text inside an open fence", "```\n---", undefined],
+  ["a bare list marker", "Steps\n1.", "space"],
+  ["bold text", "See **this**", "mark"],
+  ["a literal star", "5 *", undefined],
+  ["plain text", "# Heading", undefined],
+])("separates dictation appended after %s", (_name, text, expected) => {
+  expect(richTextAppendBoundary(text, "next words")).toBe(expected);
 });
