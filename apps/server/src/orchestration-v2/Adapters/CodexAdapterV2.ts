@@ -757,7 +757,7 @@ class CodexAppServerUnresponsiveError extends Schema.TaggedError<CodexAppServerU
 // Codex reports a compaction's turn within milliseconds, also with hanging MCP servers or a loaded CPU.
 const CODEX_STOPPED_COMPACTION_DEADLINE = "30 seconds";
 
-class CodexStoppedCompactionError extends Schema.TaggedError<CodexStoppedCompactionError>()(
+export class CodexStoppedCompactionError extends Schema.TaggedError<CodexStoppedCompactionError>()(
   "CodexStoppedCompactionError",
   {},
 ) {
@@ -3693,6 +3693,24 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               : new CodexStoppedCompactionError();
           }
         });
+        // The prompt never left, so its history handoff must not be recorded as maybe delivered.
+        const awaitOrphanBeforePrompt = (
+          nativeThreadId: string,
+          turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+        ) =>
+          awaitOrphanTurn(nativeThreadId).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderAdapter.ProviderAdapterTurnStartError({
+                  driver: CODEX_PROVIDER,
+                  threadId: turnInput.threadId,
+                  providerThreadId: turnInput.providerThread.id,
+                  runId: turnInput.runId,
+                  cause,
+                  refusedBeforePrompt: true,
+                }),
+            ),
+          );
         const recordNativeGoal = (
           nativeThreadId: string,
           goal: OrchestrationV2ProviderGoal | null,
@@ -10316,6 +10334,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
             });
+            yield* awaitOrphanBeforePrompt(threadId, turnInput);
             // Before the turn is pending, so a failure leaves no turn behind.
             yield* turnInput.onPromptOffer ?? Effect.void;
             const pendingTurn = {
@@ -10370,7 +10389,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 if (Deferred.isDoneUnsafe(continuation.stop)) return yield* retryStopped;
               }
               if (!orphanTurns.has(threadId)) break;
-              yield* withRetryDeadline(awaitOrphanTurn(threadId), threadId);
+              yield* withRetryDeadline(awaitOrphanBeforePrompt(threadId, turnInput), threadId);
             }
             // Retries and continuations resend no prompt, so they carry no steers to confirm.
             const { carriedSteerMessageIds, messageId } = turnInput.message;

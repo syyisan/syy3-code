@@ -56,6 +56,7 @@ import {
 import {
   CodexProviderCapabilitiesV2,
   canReuseCodexContextUsage,
+  CodexStoppedCompactionError,
 } from "../Adapters/CodexAdapterV2.ts";
 import { AcpProviderCapabilitiesV2 } from "@t3tools/provider-acp/server/adapter";
 import * as EventSink from "../EventSink.ts";
@@ -121,6 +122,8 @@ function makeTestAdapter(input: {
   readonly lostNativeSessionCause?: unknown;
   readonly refuseStarts?: Ref.Ref<number>;
   readonly refusalCause?: unknown;
+  /** Refuses after the start recorded that it may send the prompt. */
+  readonly refuseAfterOffer?: boolean;
   readonly failInjectionOnce?: Ref.Ref<boolean>;
   readonly nativeThreadGeneration?: Ref.Ref<number>;
   readonly failResume?: boolean;
@@ -358,7 +361,8 @@ function makeTestAdapter(input: {
               if (
                 input.refuseStarts !== undefined &&
                 (yield* Ref.getAndUpdate(input.refuseStarts, (left) => Math.max(0, left - 1))) > 0
-              )
+              ) {
+                if (input.refuseAfterOffer === true) yield* turnInput.onPromptOffer ?? Effect.void;
                 return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
                   driver: input.driver,
                   threadId: turnInput.threadId,
@@ -367,6 +371,7 @@ function makeTestAdapter(input: {
                   cause:
                     input.refusalCause ?? new ClaudeBackgroundWorkBlocksQueryReplacementError(),
                 });
+              }
               yield* Effect.yieldNow;
               if (input.holdBeforePrompt?.runOrdinals.has(turnInput.runOrdinal)) {
                 yield* Queue.offer(input.holdBeforePrompt.reached, turnInput.runOrdinal);
@@ -4079,6 +4084,27 @@ describe("orchestration v2 provider switching", () => {
         refusedBeforePrompt: true,
       }),
     ],
+    // What the Codex adapter fails with when a stopped /compact takes the thread just before the send.
+    [
+      "a stopped Codex compaction that never starts",
+      new ProviderAdapter.ProviderAdapterTurnStartError({
+        driver: CODEX_DRIVER,
+        threadId,
+        providerThreadId: ProviderThreadId.make("provider-thread:stopped-compaction"),
+        runId: RunId.make("run:stopped-compaction"),
+        cause: new ProviderAdapter.ProviderAdapterTurnStartError({
+          driver: CODEX_DRIVER,
+          threadId,
+          providerThreadId: ProviderThreadId.make("provider-thread:stopped-compaction"),
+          runId: RunId.make("run:stopped-compaction"),
+          cause: new CodexStoppedCompactionError(),
+          refusedBeforePrompt: true,
+        }),
+      }),
+      false,
+      false,
+      true,
+    ],
     // Injected history is text only, so a refusal after injection must not settle the image.
     [
       "background work after native history injection",
@@ -4091,111 +4117,114 @@ describe("orchestration v2 provider switching", () => {
       false,
       true,
     ],
-  ] as const)("retains missed images after %s", ([, refusalCause, inject, loseSession]) =>
-    Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace("refused-start-keeps-native");
-      const failResumeOnce = yield* Ref.make(false);
-      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-      const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
-      const refuseStarts = yield* Ref.make(0);
-      const generation = yield* Ref.make(0);
-      const registry = ProviderAdapterRegistry.layerFromAdapters([
-        makeTestAdapter({
-          instanceId: CLAUDE_MODEL_SELECTION.instanceId,
-          driver: CLAUDE_DRIVER,
-          capabilities: ClaudeProviderCapabilitiesV2,
-          modelSelection: CLAUDE_MODEL_SELECTION,
-          responseByRunOrdinal: {},
-          capturedTurns,
-          refuseStarts,
-          refusalCause,
-          failResumeOnce,
-          nativeThreadGeneration: generation,
-          ...(inject === true ? { injectedHistory } : {}),
-        }),
-      ]);
-      yield* Effect.gen(function* () {
-        const orchestrator = yield* Orchestrator.OrchestratorV2;
-        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-        const missedImage: ChatAttachment = {
-          type: "image",
-          id: "refused-start-image",
-          name: "screenshot.png",
-          mimeType: "image/png",
-          sizeBytes: 100_000,
-        };
-        const run = Effect.fn("run")(function* (ordinal: number) {
+  ] as const)(
+    "retains missed images after %s",
+    ([, refusalCause, inject, loseSession, afterOffer]) =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace("refused-start-keeps-native");
+        const failResumeOnce = yield* Ref.make(false);
+        const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
+        const refuseStarts = yield* Ref.make(0);
+        const generation = yield* Ref.make(0);
+        const registry = ProviderAdapterRegistry.layerFromAdapters([
+          makeTestAdapter({
+            instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+            driver: CLAUDE_DRIVER,
+            capabilities: ClaudeProviderCapabilitiesV2,
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            responseByRunOrdinal: {},
+            capturedTurns,
+            refuseStarts,
+            refusalCause,
+            refuseAfterOffer: afterOffer === true,
+            failResumeOnce,
+            nativeThreadGeneration: generation,
+            ...(inject === true ? { injectedHistory } : {}),
+          }),
+        ]);
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const missedImage: ChatAttachment = {
+            type: "image",
+            id: "refused-start-image",
+            name: "screenshot.png",
+            mimeType: "image/png",
+            sizeBytes: 100_000,
+          };
+          const run = Effect.fn("run")(function* (ordinal: number) {
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`refused-start:${ordinal}`),
+              threadId,
+              messageId: MessageId.make(`refused-start:${ordinal}`),
+              createdBy: "user",
+              creationSource: "web",
+              text: `Request ${ordinal}`,
+              attachments: ordinal === 2 ? [missedImage] : [],
+              modelSelection: CLAUDE_MODEL_SELECTION,
+              dispatchMode: { type: "start_immediately" },
+            });
+            yield* orchestrator.streamStoredEvents.pipe(
+              Stream.filter(
+                ({ event }) =>
+                  event.type === "run.updated" &&
+                  event.payload.ordinal === ordinal &&
+                  (event.payload.status === "completed" || event.payload.status === "failed"),
+              ),
+              Stream.runHead,
+            );
+            yield* worker.drain();
+            return (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)?.status;
+          });
           yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make(`refused-start:${ordinal}`),
+            type: "thread.create",
+            commandId: CommandId.make("refused-start:create"),
             threadId,
-            messageId: MessageId.make(`refused-start:${ordinal}`),
+            projectId,
             createdBy: "user",
             creationSource: "web",
-            text: `Request ${ordinal}`,
-            attachments: ordinal === 2 ? [missedImage] : [],
+            title: "Refused start",
             modelSelection: CLAUDE_MODEL_SELECTION,
-            dispatchMode: { type: "start_immediately" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
           });
-          yield* orchestrator.streamStoredEvents.pipe(
-            Stream.filter(
-              ({ event }) =>
-                event.type === "run.updated" &&
-                event.payload.ordinal === ordinal &&
-                (event.payload.status === "completed" || event.payload.status === "failed"),
-            ),
-            Stream.runHead,
-          );
-          yield* worker.drain();
-          return (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)?.status;
-        });
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make("refused-start:create"),
-          threadId,
-          projectId,
-          createdBy: "user",
-          creationSource: "web",
-          title: "Refused start",
-          modelSelection: CLAUDE_MODEL_SELECTION,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
-        assert.equal(yield* run(1), "completed");
-        yield* Ref.set(refuseStarts, 2);
-        assert.equal(yield* run(2), "failed");
-        assert.equal(yield* run(3), "failed");
-        yield* Ref.set(failResumeOnce, loseSession === true);
-        assert.equal(yield* run(4), "completed");
+          assert.equal(yield* run(1), "completed");
+          yield* Ref.set(refuseStarts, 2);
+          assert.equal(yield* run(2), "failed");
+          assert.equal(yield* run(3), "failed");
+          yield* Ref.set(failResumeOnce, loseSession === true);
+          assert.equal(yield* run(4), "completed");
 
-        const turns = yield* Ref.get(capturedTurns);
-        assert.equal(turns.length, 2);
-        assert.equal(yield* Ref.get(generation), loseSession === true ? 2 : 1);
-        if (loseSession !== true) {
-          assert.equal(turns[1]?.nativeThreadId, turns[0]?.nativeThreadId);
-        }
-        const delivered = `${turns[1]?.text}${JSON.stringify(yield* Ref.get(injectedHistory))}`;
-        assert.include(delivered, "Request 2");
-        assert.include(delivered, "Request 3");
-        assert.deepEqual(turns[1]?.attachments, [missedImage]);
-      }).pipe(
-        Effect.provide(
-          ProviderReplayHarness.layerWithRegistry(
-            {
-              name: "refused-start-keeps-native",
-              runtimePolicyOverride: {
-                cwd,
-                approvalPolicy: "never",
-                sandboxPolicy: { type: "readOnly" },
+          const turns = yield* Ref.get(capturedTurns);
+          assert.equal(turns.length, 2);
+          assert.equal(yield* Ref.get(generation), loseSession === true ? 2 : 1);
+          if (loseSession !== true) {
+            assert.equal(turns[1]?.nativeThreadId, turns[0]?.nativeThreadId);
+          }
+          const delivered = `${turns[1]?.text}${JSON.stringify(yield* Ref.get(injectedHistory))}`;
+          assert.include(delivered, "Request 2");
+          assert.include(delivered, "Request 3");
+          assert.deepEqual(turns[1]?.attachments, [missedImage]);
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              {
+                name: "refused-start-keeps-native",
+                runtimePolicyOverride: {
+                  cwd,
+                  approvalPolicy: "never",
+                  sandboxPolicy: { type: "readOnly" },
+                },
               },
-            },
-            registry,
+              registry,
+            ),
           ),
-        ),
-      );
-    }),
+        );
+      }),
   );
 
   it.live("carries an unanswered voice note to the new provider after a usage limit", () =>

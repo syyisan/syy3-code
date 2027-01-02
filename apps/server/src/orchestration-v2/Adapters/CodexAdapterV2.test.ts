@@ -4,6 +4,7 @@ import * as NodeUtil from "node:util";
 
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import { startLeftPromptUnsent } from "../promptDelivery.ts";
 import {
   makeProviderTextDeltaCoalescer,
   type ProviderTextDeltaUpdate,
@@ -7938,15 +7939,26 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         yield* Deferred.await(asked);
         yield* Fiber.interrupt(compaction);
 
+        let offered = false;
         const next = yield* harness.runtime
-          .startTurn(yield* turnInput("Next question.", 2))
+          .startTurn({
+            ...(yield* turnInput("Next question.", 2)),
+            onPromptOffer: Effect.sync(() => {
+              offered = true;
+            }),
+          })
           .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
         if (scenario === "never starts") {
           // The start reads config first, so its limit can begin after an adjustment.
           while (next.pollUnsafe() === undefined) yield* TestClock.adjust("31 seconds");
           const exit = yield* Fiber.join(next);
           assert.isTrue(Exit.isFailure(exit));
-          if (Exit.isFailure(exit)) assert.include(Cause.pretty(exit.cause), "stopped /compact");
+          if (Exit.isFailure(exit)) {
+            const error = Cause.squash(exit.cause);
+            assert.include(makeProviderFailure({ cause: error }).message, "stopped /compact");
+            assert.isTrue(startLeftPromptUnsent(error));
+          }
+          assert.isFalse(offered, "the history handoff must not look maybe delivered");
           assert.notInclude(requested, "turn/start");
           return;
         }
