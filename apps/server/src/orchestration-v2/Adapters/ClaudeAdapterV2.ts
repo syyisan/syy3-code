@@ -18849,13 +18849,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 const wakeSource =
                   wakeStart === undefined ? undefined : bufferedWakeSources.get(wakeStart);
                 // Claude starts no turn for a workflow the user stopped, unlike for a stopped agent.
-                const onlyStoppedWorkflows = drained.every(
-                  (entry) =>
-                    entry.type === "system" &&
-                    entry.subtype === "task_notification" &&
-                    entry.status === "stopped" &&
-                    workflowStops.has(entry.task_id),
-                );
+                // A usage update can arrive with the notice and says nothing about a turn.
+                const notices = drained.filter((entry) => entry.type !== "rate_limit_event");
+                const onlyStoppedWorkflows =
+                  notices.length > 0 &&
+                  notices.every(
+                    (entry) =>
+                      entry.type === "system" &&
+                      entry.subtype === "task_notification" &&
+                      entry.status === "stopped" &&
+                      workflowStops.has(entry.task_id),
+                  );
                 if (
                   wakeAbsorbed ||
                   (!context.nativeWakeStarted &&
