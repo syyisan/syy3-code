@@ -857,6 +857,23 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
               ),
           ),
         ),
+      getShellSnapshot: (readOptions) => {
+        if (options.projections) return options.projections.getShellSnapshot(readOptions);
+        // A settle script's last check reads only ids, lineage and settlement fields.
+        const shells = (archived: boolean) =>
+          (options.currentThreads ?? []).filter(
+            (thread) =>
+              thread.deletedAt === null &&
+              thread.worktreePath === readOptions?.worktreePath &&
+              (thread.archivedAt !== null) === archived,
+          ) as unknown as ReadonlyArray<OrchestrationV2ThreadShell>;
+        return Effect.sync(() => ({
+          schemaVersion: 1,
+          snapshotSequence: 0,
+          threads: shells(false),
+          archivedThreads: shells(true),
+        }));
+      },
       getWorktreeUse: (projectId, worktreePath, isUsed) => {
         if (options.projections) {
           return options.projections.getWorktreeUse(projectId, worktreePath, isUsed);
@@ -3132,6 +3149,109 @@ describe("ThreadSettlementServiceV2 terminals", () => {
           assert.isTrue(Option.isNone(yield* Queue.poll(fixture.scriptRuns)));
         }).pipe(Effect.provide(fixture.layer));
       }),
+  );
+
+  it.effect.each([
+    ["untouched", true],
+    ["reopened", false],
+    ["settled again", false],
+    ["deleted", false],
+    ["moved and moved back", false],
+    ["joined by another thread", false],
+  ] as const)(
+    "a settle script whose thread is %s while its shell starts may run: %s",
+    ([change, allowed]) =>
+      Effect.gen(function* () {
+        const settled = appThread("slow-shell-thread", "settled", "/worktrees/slow");
+        const currentThreads = [settled];
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          currentThreads,
+          existingWorktreePaths: ["/worktrees/slow"],
+          onScriptRun: (input) =>
+            Effect.succeed({
+              status: "started",
+              scriptId: "clean",
+              scriptName: "Clean",
+              scriptCommand: "clean",
+              terminalId: `settle-${input.threadId}`,
+              cwd: input.worktreePath,
+              async: true,
+              commandWritten: Effect.never,
+            }),
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+          yield* fixture.publishEvent(settledEvent(settled));
+          const run = yield* Queue.take(fixture.scriptRuns);
+          assert.isDefined(run.canWriteCommand);
+
+          if (change === "reopened") {
+            currentThreads[0] = { ...settled, settledOverride: "active", settledAt: null };
+          } else if (change === "settled again") {
+            currentThreads[0] = {
+              ...settled,
+              settledAt: DateTime.makeUnsafe(Date.parse(NOW) + 1_000),
+            };
+          } else if (change === "deleted") {
+            currentThreads[0] = { ...settled, deletedAt: DateTime.makeUnsafe(NOW) };
+          } else if (change === "moved and moved back") {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`DELETE FROM pending_settle_scripts WHERE thread_id = ${settled.id}`;
+          } else if (change === "joined by another thread") {
+            currentThreads.push(appThread("new-worker", "active", "/worktrees/slow"));
+          }
+          assert.strictEqual(yield* run.canWriteCommand!, allowed);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+  );
+
+  it.effect("gives up on a settle shell that never gets ready, then runs the next script", () =>
+    Effect.gen(function* () {
+      const stuck = appThread("stuck-shell-thread", "settled", "/worktrees/stuck");
+      const next = appThread("next-thread", "settled", "/worktrees/next");
+      const closed = yield* Deferred.make<void>();
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([]),
+        currentThreads: [stuck, next],
+        existingWorktreePaths: ["/worktrees/stuck", "/worktrees/next"],
+        onScriptRun: (input) =>
+          Effect.succeed({
+            status: "started",
+            scriptId: "clean",
+            scriptName: "Clean",
+            scriptCommand: "clean",
+            terminalId: `settle-${input.threadId}`,
+            cwd: input.worktreePath,
+            async: true,
+            ...(input.threadId === stuck.id
+              ? {
+                  commandWritten: Effect.never,
+                  completion: Effect.never.pipe(
+                    Effect.onInterrupt(() => Deferred.succeed(closed, undefined)),
+                  ),
+                }
+              : {}),
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        const pending = yield* PendingSettleScripts.PendingSettleScripts;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        yield* fixture.publishEvent(settledEvent(stuck));
+        const run = yield* Queue.take(fixture.scriptRuns);
+        yield* fixture.publishEvent(settledEvent(next));
+        yield* TestClock.adjust("1 hour");
+        yield* Deferred.await(closed);
+        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, next.id);
+        // The late shell is refused, and a restart does not start it again.
+        assert.isFalse(yield* run.canWriteCommand!);
+        assert.isFalse(yield* pending.isPersisted(stuck.id));
+      }).pipe(Effect.provide(fixture.layer));
+    }),
   );
 
   it.effect("holds a parent's settle script while a fork in its worktree is open", () =>

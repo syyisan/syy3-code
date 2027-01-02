@@ -372,6 +372,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#954 の組 C: スレッドのツールの説明・引数・返す内容](upstream-ledger/syy3-954-c.md)
 - [#1159 DB の破損行、容量不足、書き込みワーカーの停止からの復旧](upstream-ledger/syy3-1159.md)
 - [#1175 組 4: 添付と音声入力](upstream-ledger/syy3-1175-attachments.md)
+- [#1166 片付けのスクリプトを、開き直した・移したスレッドで動かさない](upstream-ledger/syy3-1166-completion-script.md)
 - [#1166 表示と通知、止められた操作の「要対応」](upstream-ledger/syy3-1166-display.md)
 - [#1160 チェックポイント復元と作業ツリー掃除でファイルを守る](upstream-ledger/syy3-1160.md)
 - [#1168 Claude のアダプター](upstream-ledger/syy3-1168-claude.md)

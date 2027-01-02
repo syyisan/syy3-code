@@ -299,6 +299,67 @@ describe("ProjectSetupScriptRunner", () => {
     }),
   );
 
+  it.effect.each(["powershell", "quiet posix"] as const)(
+    "a settle script in a %s shell asks for permission only once the shell reads input",
+    (kind) =>
+      Effect.gen(function* () {
+        let permitted = true;
+        let asks = 0;
+        const { result, completion, writes, emit, closed } = yield* setup({
+          trigger: "settle",
+          shell: kind === "powershell" ? "powershell.exe" : "/bin/sh",
+          canWriteCommand: Effect.sync(() => {
+            asks += 1;
+            return permitted;
+          }),
+        });
+        if (result.status !== "started" || result.commandWritten === undefined) {
+          return yield* Effect.die("the run reports no command write");
+        }
+        const settleEvent = { ...event, terminalId: result.terminalId };
+        if (kind === "quiet posix") yield* TestClock.adjust("3 seconds");
+        const request = yield* Queue.take(writes);
+        expect(request).not.toContain("vp i");
+        // The shell's echo of the request is not its answer.
+        yield* emit({ ...settleEvent, type: "output", data: `$ ${request}\n` });
+        yield* TestClock.adjust("1 minute");
+        expect(asks).toBe(0);
+
+        permitted = false;
+        const sentinel = request.match(/__T3_SETUP_DONE___[a-f0-9]+:/)?.[0];
+        yield* emit({ ...settleEvent, type: "output", data: `${sentinel}ask\r\n` });
+        expect(yield* result.commandWritten).toBe(false);
+        expect(asks).toBe(1);
+        const done = yield* completion.pipe(Effect.forkChild({ startImmediately: true }));
+        yield* TestClock.adjust("1 second");
+        expect(yield* Fiber.join(done)).toMatchObject({ exitCode: null, skipped: true });
+        expect(yield* Queue.size(writes)).toBe(0);
+        expect(closed).toEqual([result.terminalId]);
+      }),
+  );
+
+  it.effect("still asks for permission when a settle shell closes before it reads input", () =>
+    Effect.gen(function* () {
+      let asks = 0;
+      const { result, writes, emit } = yield* setup({
+        trigger: "settle",
+        shell: "pwsh",
+        canWriteCommand: Effect.sync(() => {
+          asks += 1;
+          return true;
+        }),
+      });
+      if (result.status !== "started" || result.commandWritten === undefined) {
+        return yield* Effect.die("the run reports no command write");
+      }
+      yield* Queue.take(writes);
+      yield* emit({ ...event, terminalId: result.terminalId, type: "closed" });
+      expect(yield* result.commandWritten).toBe(false);
+      expect(asks).toBe(1);
+      expect(yield* Queue.size(writes)).toBe(0);
+    }),
+  );
+
   it.effect("drops whole escape sequences from output lines", () =>
     Effect.gen(function* () {
       const { outputLines, emit } = yield* setup();
@@ -614,6 +675,46 @@ describe.skipIf(!pwshAvailable)("PowerShell setup completion", () => {
       const result = yield* runObservedSetup(command, "pwsh");
       assert.equal(result.exitCode, exitCode);
     }),
+  );
+
+  it.live.each(["whole", "missing a line"] as const)(
+    "runs a settle script only from a complete answer (%s)",
+    (answerState) =>
+      Effect.gen(function* () {
+        const { result, writes, emit } = yield* setup({
+          trigger: "settle",
+          shell: "pwsh",
+          canWriteCommand: Effect.succeed(true),
+          command: `Write-Output 'café 雪'\n# ${"x".repeat(600)}\nWrite-Output done`,
+        });
+        const request = yield* Queue.take(writes);
+        const sentinel = request.match(/__T3_SETUP_DONE___[a-f0-9]+:/)![0];
+        if (result.status !== "started") return yield* Effect.die("settle did not start");
+        const settleEvent = { ...event, terminalId: result.terminalId };
+        yield* emit({ ...settleEvent, type: "output", data: `${sentinel}ask\r\n` });
+        const lines = (yield* Queue.take(writes)).split("\r");
+        expect(Math.max(request.length, ...lines.map((line) => line.length))).toBeLessThan(255);
+        if (answerState === "missing a line") lines.splice(2, 1);
+
+        const child = NodeChildProcess.spawnSync(
+          "pwsh",
+          [
+            "-NoLogo",
+            "-NoProfile",
+            "-Command",
+            `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); ${request.trim()}`,
+          ],
+          { encoding: "utf8", input: lines.join("\n") },
+        );
+        if (answerState === "whole") {
+          expect(child.stdout).toContain("café 雪");
+          expect(child.stdout).toContain(`${sentinel}0`);
+        } else {
+          expect(child.stdout).not.toContain("café 雪");
+          expect(child.stdout).toContain("Not run: incomplete");
+          expect(child.stdout).toContain(`${sentinel}1`);
+        }
+      }),
   );
 
   it.live("runs a multiline script with literal apostrophes", () =>
