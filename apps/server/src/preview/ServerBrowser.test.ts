@@ -19,6 +19,7 @@ import {
   type PreviewAutomationSnapshotMetadata,
   type PreviewAutomationStatus,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -750,16 +751,61 @@ it.effect("reports a closed tab when it closes during viewer takeover", () =>
       });
       const attaching = yield* browser
         .attachViewer(viewerInput(tabId, true))
-        .pipe(Effect.flip, Effect.forkScoped);
+        .pipe(Effect.forkScoped);
       yield* Effect.promise(() => takingControl.promise);
       context.page.emit("close");
       keyUp.resolve({});
-      expect(yield* Fiber.join(attaching)).toMatchObject({
-        _tag: "ServerBrowserTabNotFoundError",
-        tabId,
-      });
+      const viewer = yield* Fiber.join(attaching);
+      expect(yield* Queue.take(viewer.output)).toEqual({ _tag: "gone" });
     }),
   ).pipe(Effect.provide(layer)),
+);
+
+it.effect.each(["session", "screencast"] as const)(
+  "a viewer whose tab closes while its %s starts hears that the tab is gone",
+  (stuckOn) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const browser = yield* ServerBrowser.ServerBrowser;
+        const manager = yield* Manager.PreviewManager;
+        const { tabId } = yield* manager.open({
+          threadId: scope.thread.threadId,
+          runtime: "server",
+        });
+        yield* browser.attachViewer(viewerInput(tabId, false));
+        const context = contexts[0]!;
+        const reached = Promise.withResolvers<void>();
+        const never = () => {
+          reached.resolve();
+          return new Promise<never>(() => {});
+        };
+        const { newCDPSession } = context;
+        context.newCDPSession = async (target) => {
+          if (stuckOn === "session") return never();
+          const session = await newCDPSession(target);
+          const send = session.send.getMockImplementation()!;
+          session.send.mockImplementation((method, input) =>
+            method === "Page.startScreencast" ? never() : send(method, input),
+          );
+          return session;
+        };
+        const attaching = yield* browser
+          .attachViewer(viewerInput(tabId, true))
+          .pipe(Effect.exit, Effect.forkScoped);
+        yield* Effect.promise(() => reached.promise);
+        context.page.emit("close");
+        const attached = yield* Fiber.join(attaching);
+        if (Exit.isSuccess(attached)) {
+          const outputs = yield* Queue.takeAll(attached.value.output);
+          expect(outputs).toContainEqual({ _tag: "gone" });
+        } else {
+          expect(Cause.squash(attached.cause)).toMatchObject({
+            _tag: "ServerBrowserTabNotFoundError",
+          });
+        }
+        expect(Exit.isSuccess(attached)).toBe(stuckOn === "screencast");
+      }),
+    ).pipe(Effect.provide(layer)),
 );
 
 it.effect("tells the desktop once per thread when its agent turns start and end", () =>

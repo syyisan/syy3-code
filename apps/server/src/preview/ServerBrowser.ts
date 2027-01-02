@@ -638,6 +638,10 @@ interface ServerTab {
   /** What Reload loads after a crash; the reported URL is shortened and drops data payloads. */
   crashedUrl: string | undefined;
   closing: boolean;
+  /** What dropping the tab told its viewers, for one that was still attaching. */
+  ended: "gone" | "reconnect" | null;
+  /** Released when the tab ends, for attach steps still waiting on its page. */
+  readonly endWaiters: Set<() => void>;
   recording: Recording | null;
   initialNavigation: Promise<void> | null;
   pendingInitialRequestUrl: string | null;
@@ -1062,6 +1066,14 @@ const make = Effect.gen(function* () {
       constVoid,
     );
 
+  /** A page that is gone may never answer, so waiting on it ends with its tab. */
+  const untilEnded = <A>(tab: ServerTab, work: Promise<A>) => {
+    const { promise: ended, resolve } = Promise.withResolvers<void>();
+    if (tab.ended) resolve();
+    else tab.endWaiters.add(resolve);
+    return Promise.race([work, ended]).finally(() => tab.endWaiters.delete(resolve));
+  };
+
   // A tab's page starts on about:blank; going back there shows a blank page under the old URL.
   const canGoBack = (history: { currentIndex: number; entries: Array<{ url: string }> } | null) =>
     history !== null &&
@@ -1388,9 +1400,10 @@ const make = Effect.gen(function* () {
     tab.viewerAttached?.resolve();
     clearAbortedNavigation(tab);
     // A desktop page outlives the connection unless its session closed with it.
-    const end =
-      (tab.desktop || reopening) && !closeSession && sessionOpen(tab) ? "reconnect" : "gone";
+    const end = (tab.ended =
+      (tab.desktop || reopening) && !closeSession && sessionOpen(tab) ? "reconnect" : "gone");
     for (const viewer of tab.viewers) viewer.push({ _tag: end });
+    for (const release of tab.endWaiters) release();
     void tab.control.close().catch(constVoid);
     if (tab.desktop) void tab.desktop.close().catch(constVoid);
     else {
@@ -1590,6 +1603,8 @@ const make = Effect.gen(function* () {
           : undefined,
       crashedUrl,
       closing: false,
+      ended: null,
+      endWaiters: new Set(),
       recording: null,
       pendingRecordingStarts: 0,
       initialNavigation: null,
@@ -4174,8 +4189,15 @@ const make = Effect.gen(function* () {
     let inputReleased = Promise.resolve();
     const session = yield* Effect.acquireRelease(
       Effect.tryPromise({
-        try: () => tab.page.context().newCDPSession(tab.page),
-        catch: (cause) => new ServerBrowserLaunchError({ cause }),
+        try: async () => {
+          const session = await untilEnded(tab, tab.page.context().newCDPSession(tab.page));
+          if (!session) throw new Error("The preview tab closed.");
+          return session;
+        },
+        catch: (cause) =>
+          tab.ended === "gone"
+            ? new ServerBrowserTabNotFoundError({ threadId: input.threadId, tabId: input.tabId })
+            : new ServerBrowserLaunchError({ cause }),
       }),
       (session) =>
         release(() =>
@@ -4287,6 +4309,7 @@ const make = Effect.gen(function* () {
     yield* Effect.acquireRelease(
       Effect.sync(() => {
         tab.viewers.add(viewer);
+        if (tab.ended) viewer.push({ _tag: tab.ended });
         syncPainting(tab);
         tab.viewerAttached?.resolve();
         tab.viewerAttached = null;
@@ -4317,12 +4340,19 @@ const make = Effect.gen(function* () {
         ),
     );
     if (input.canOperate && tab.control.agentId === null && tab.control.controller === null) {
+      // A tab that closes first refuses control; the viewer still attaches to hear that it ended.
       yield* Effect.tryPromise({
-        try: () => settleOnDialog(tab, tab.control.take(viewer.id)),
-        catch: (cause) =>
-          isBrowserControlInterrupted(cause) && cause.reason === "closed"
-            ? new ServerBrowserTabNotFoundError({ threadId: tab.threadId, tabId: tab.tabId })
-            : new ServerBrowserLaunchError({ cause }),
+        try: () =>
+          untilEnded(
+            tab,
+            settleOnDialog(
+              tab,
+              tab.control.take(viewer.id).catch((cause: unknown) => {
+                if (!isBrowserControlInterrupted(cause) || cause.reason !== "closed") throw cause;
+              }),
+            ),
+          ),
+        catch: (cause) => new ServerBrowserLaunchError({ cause }),
       });
     }
     broadcastControl(tab);
@@ -4451,7 +4481,7 @@ const make = Effect.gen(function* () {
       );
     });
     void broadcastViewport(tab).catch(constVoid);
-    yield* Effect.promise(() => startScreencast(1));
+    yield* Effect.promise(() => untilEnded(tab, startScreencast(1)));
     // An idle page does not repaint for a new screencast, so the viewer
     // starts from a still unless a live frame beat it.
     if (!screencastStarted) yield* Effect.forkScoped(Effect.promise(pushStill));
