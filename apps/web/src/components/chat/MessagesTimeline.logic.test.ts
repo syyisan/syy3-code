@@ -1857,6 +1857,7 @@ describe("deriveMessagesTimelineRows", () => {
       second: number,
       role: "user" | "assistant",
       inputIntent?: "turn_start" | "steer",
+      text = id,
     ): TimelineEntry => ({
       kind: "message",
       id,
@@ -1864,7 +1865,7 @@ describe("deriveMessagesTimelineRows", () => {
       message: {
         id: MessageId.make(id),
         role,
-        text: id,
+        text,
         runId,
         ...(inputIntent ? { inputIntent } : {}),
         createdAt: time(second),
@@ -1878,11 +1879,14 @@ describe("deriveMessagesTimelineRows", () => {
       createdAt: time(second),
       entry: { id, createdAt: time(second), runId, label: "Ran command", tone: "tool" },
     });
-    const rows = (expandedRunIds: ReadonlySet<RunId>) =>
+    const rows = (
+      expandedRunIds: ReadonlySet<RunId>,
+      beforeSteer: TimelineEntry = work("work-before-steer", 4),
+    ) =>
       deriveMessagesTimelineRows({
         timelineEntries: [
           message("prompt", 0, "user", "turn_start"),
-          work("work-before-steer", 4),
+          beforeSteer,
           message("steer", 10, "user", "steer"),
           work("work-after-steer", 15),
           message("final", 30, "assistant"),
@@ -1925,6 +1929,23 @@ describe("deriveMessagesTimelineRows", () => {
       "steer",
       `turn-fold:${segmentKey}`,
       "work-after-steer",
+      "final",
+      "late-subagent",
+    ]);
+
+    const reply = message(
+      "reply",
+      4,
+      "assistant",
+      undefined,
+      "The command writes a single line of JSON to standard output. Each line contains the command result, its exit status and any errors.",
+    );
+    const afterReply = rows(new Set(), reply);
+    expect(afterReply.map((row) => row.id)).toEqual([
+      "prompt",
+      "reply",
+      "steer",
+      `turn-fold:${segmentKey}`,
       "final",
       "late-subagent",
     ]);
