@@ -244,6 +244,27 @@ it.effect("queues provider and resource cleanup and preserves an earlier deletio
         updatedAt: createdAt,
         lastError: null,
       })),
+      // This thread detached its session before the deletion; a delegated task keeps its own.
+      providerThreads: [
+        { appThreadId: threadId, session: "session:delete-plan:detached" },
+        { appThreadId: ThreadId.make("thread:child"), session: "session:delete-plan:child" },
+      ].map(({ appThreadId, session }) => ({
+        id: ProviderThreadId.make(`provider-thread:${appThreadId}`),
+        driver,
+        providerInstanceId,
+        providerSessionId: ProviderSessionId.make(session),
+        appThreadId,
+        ownerNodeId: null,
+        nativeThreadRef: null,
+        nativeConversationHeadRef: null,
+        status: "idle",
+        firstRunOrdinal: 1,
+        lastRunOrdinal: 1,
+        handoffIds: [],
+        forkedFrom: null,
+        createdAt,
+        updatedAt: createdAt,
+      })),
       messages: [0, 1].map((index) => ({
         id: MessageId.make(`message:attachment:${index}`),
         threadId,
@@ -285,6 +306,13 @@ it.effect("queues provider and resource cleanup and preserves an earlier deletio
     assert.deepEqual(
       plan.effects.map((effect) => effect.request),
       [
+        {
+          type: "provider-session.detach",
+          providerSessionId: ProviderSessionId.make("session:delete-plan:detached"),
+          detail: "Thread deleted.",
+          revokeMcpCredential: true,
+          stopBackgroundWork: true,
+        },
         {
           type: "provider-session.detach",
           providerSessionId: ProviderSessionId.make("session:delete-plan:running"),

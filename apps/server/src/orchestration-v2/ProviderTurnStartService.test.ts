@@ -29,6 +29,7 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
+  RuntimeRequestId,
   TurnItemId,
   ProjectId,
   EnvironmentId,
@@ -764,6 +765,8 @@ function makeLocalCommandHarness(input: {
     readonly interruptCurrentRun?: boolean;
     /** Puts the running turn on an attempt a steering restart superseded. */
     readonly supersededTurn?: boolean;
+    /** The superseding attempt, and so the run, moved to the thread's other provider. */
+    readonly movedAway?: boolean;
   };
   /**
    * A copy of the previous turn's session was compacted in the background and is ready to use.
@@ -1256,6 +1259,9 @@ function makeLocalCommandHarness(input: {
     const previousProviderThreadId = input.previousTurn.differentThread
       ? oldProviderThreadId
       : providerThreadId;
+    const previousRunProviderThreadId = input.previousTurn.movedAway
+      ? oldProviderThreadId
+      : previousProviderThreadId;
     projection = {
       ...projection,
       attempts: [
@@ -1280,7 +1286,7 @@ function makeLocalCommandHarness(input: {
                 attemptOrdinal: 2,
                 rootNodeId: NodeId.make("previous-steered-root"),
                 providerInstanceId: newInstanceId,
-                providerThreadId: previousProviderThreadId,
+                providerThreadId: previousRunProviderThreadId,
                 providerTurnId: null,
                 reason: "steering_restart" as const,
                 status: "interrupted" as const,
@@ -1303,7 +1309,7 @@ function makeLocalCommandHarness(input: {
               : NodeId.make("previous-root"),
           activeAttemptId:
             input.previousTurn.supersededTurn === true ? steeredAttemptId : previousAttemptId,
-          providerThreadId: previousProviderThreadId,
+          providerThreadId: previousRunProviderThreadId,
           completedAt: now,
         },
         run,
@@ -1325,7 +1331,7 @@ function makeLocalCommandHarness(input: {
           ? [
               {
                 id: ProviderTurnId.make("previous-steered-turn"),
-                providerThreadId: previousProviderThreadId,
+                providerThreadId: previousRunProviderThreadId,
                 nodeId: NodeId.make("previous-steered-root"),
                 runAttemptId: steeredAttemptId,
                 ordinal: 0,
@@ -1500,7 +1506,8 @@ function makeLocalCommandHarness(input: {
   }
   let providerBusy =
     (input.previousTurn?.runStatus === "failed" ||
-      input.previousTurn?.runStatus === "interrupted") &&
+      input.previousTurn?.runStatus === "interrupted" ||
+      input.previousTurn?.supersededTurn === true) &&
     input.previousTurn.turnStatus === "running" &&
     !input.previousTurn.differentThread &&
     input.previousTurn.liveSession !== false;
@@ -3401,6 +3408,59 @@ effectIt.effect.each([
     }),
 );
 
+effectIt.effect.each([
+  { name: "a cancelled approval", kind: "command", expected: "Stopped by user" },
+  { name: "a step that started after it", kind: "command", laterStep: true },
+  { name: "a cancelled question", kind: "user_input" },
+] as const)("reads why a run ended from $name", (scenario) =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "Continue",
+      previousTurn: { runStatus: "failed", turnStatus: "running" },
+    });
+    yield* harness.start;
+    const { attempt, loadRunInterruptReason, run } = harness.startRootRun.mock.calls[0]![0];
+    const projection = harness.projection();
+    const resolvedAt = projection.updatedAt;
+    const turn = { ...projection.providerTurns[0]!, runAttemptId: attempt.id };
+    harness.getThreadRecords.mockImplementation((_threadId, kinds) =>
+      Effect.succeed({
+        ...projection,
+        turnItems:
+          "laterStep" in scenario && kinds.length === 1
+            ? [
+                {
+                  type: "assistant_message",
+                  providerTurnId: turn.id,
+                  runId: run.id,
+                  startedAt: DateTime.add(resolvedAt, { seconds: 1 }),
+                } as OrchestrationV2TurnItem,
+              ]
+            : [],
+        providerTurns: [turn],
+        runtimeRequests: [
+          {
+            id: RuntimeRequestId.make("cancelled-request"),
+            nodeId: run.rootNodeId!,
+            providerTurnId: turn.id,
+            nativeRequestRef: null,
+            kind: scenario.kind,
+            status: "resolved",
+            responseCapability: { type: "not_resumable", reason: "done" },
+            createdAt: resolvedAt,
+            resolvedAt,
+            decision: "cancel",
+          },
+        ],
+      }),
+    );
+
+    expect(yield* loadRunInterruptReason!()).toBe(
+      "expected" in scenario ? scenario.expected : undefined,
+    );
+  }),
+);
+
 effectIt.effect("finds the Stop request of a run after one failed read", () =>
   Effect.gen(function* () {
     const harness = makeLocalCommandHarness({
@@ -3452,13 +3512,18 @@ effectIt.effect("finds the Stop request of a run after one failed read", () =>
   }),
 );
 
-effectIt.effect(
-  "recovers a running turn its interrupted run left behind on a superseded attempt",
-  () =>
+effectIt.effect.each([
+  { runStatus: "interrupted", movedAway: false },
+  // A steer to another provider, then back: the run ended elsewhere, this provider still works.
+  { runStatus: "interrupted", movedAway: true },
+  { runStatus: "completed", movedAway: true },
+] as const)(
+  "recovers a running turn its $runStatus run left on a superseded attempt (moved away: $movedAway)",
+  ({ runStatus, movedAway }) =>
     Effect.gen(function* () {
       const harness = makeLocalCommandHarness({
         text: "Continue",
-        previousTurn: { runStatus: "interrupted", turnStatus: "running", supersededTurn: true },
+        previousTurn: { runStatus, turnStatus: "running", supersededTurn: true, movedAway },
       });
 
       yield* harness.start;
@@ -3520,13 +3585,9 @@ it("finds abandoned turns in a long history reading each record a bounded number
     providerTurns: providerTurns.map(counted),
   } as unknown as Parameters<typeof ProviderTurnStart.abandonedProviderTurns>[0];
 
-  const abandoned = ProviderTurnStart.abandonedProviderTurns(
-    projection,
-    { ordinal: 2_001 },
-    providerThreadId,
-  );
+  const abandoned = ProviderTurnStart.abandonedProviderTurns(projection, providerThreadId);
 
-  expect(abandoned.map(({ turn, run }) => [turn.id, run.id])).toEqual([
+  expect(abandoned.map(({ turn, attempt }) => [turn.id, attempt.runId])).toEqual([
     ["t-a10-steered", "r10"],
     ["t-a20", "r20"],
   ]);

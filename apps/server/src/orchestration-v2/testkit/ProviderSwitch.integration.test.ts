@@ -7061,6 +7061,290 @@ describe("orchestration v2 provider switching", () => {
       }),
   );
 
+  it.live("the answer to the chat's own question does not quote a scheduled report", () =>
+    Effect.gen(function* () {
+      const name = "chat-question-after-report";
+      const cwd = yield* checkpointWorkspace(name);
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const refuseStarts = yield* Ref.make(0);
+      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+        makeTestAdapter({
+          instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+          driver: CLAUDE_DRIVER,
+          capabilities: ClaudeProviderCapabilitiesV2,
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          capturedTurns,
+          responseByRunOrdinal: { 2: "REPORT_1" },
+          refuseStarts,
+        }),
+      ]);
+      const threadId = ThreadId.make(`thread:${name}`);
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const settle = worker.drain().pipe(Effect.andThen(waitForIdle(threadId)));
+        const send = (
+          text: string,
+          extra: Partial<Extract<OrchestrationV2Command, { type: "message.dispatch" }>> = {},
+        ) =>
+          orchestrator
+            .dispatch({
+              type: "message.dispatch",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make(`command:${name}:${text}`),
+              threadId,
+              messageId: MessageId.make(`message:${name}:${text}`),
+              text,
+              attachments: [],
+              modelSelection: CLAUDE_MODEL_SELECTION,
+              dispatchMode: { type: "queue_after_active" },
+              ...extra,
+            })
+            .pipe(Effect.andThen(settle));
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`command:${name}:create`),
+          threadId,
+          projectId: ProjectId.make(`project:${name}`),
+          title: "The chat asks",
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+        });
+        yield* send("plan the release");
+        const asking = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+        const now = yield* DateTime.now;
+        for (const key of ["first", "second"]) {
+          const requestId = RuntimeRequestId.make(`request:${name}:${key}`);
+          const nodeId = NodeId.make(`node:${name}:${key}`);
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`event:${name}:request:${key}`),
+                type: "runtime-request.updated",
+                threadId,
+                nodeId,
+                occurredAt: now,
+                payload: {
+                  id: requestId,
+                  nodeId,
+                  providerTurnId: null,
+                  nativeRequestRef: null,
+                  kind: "user_input",
+                  status: "pending",
+                  responseCapability: { type: "message" },
+                  createdAt: now,
+                  resolvedAt: null,
+                },
+              },
+              {
+                id: EventId.make(`event:${name}:item:${key}`),
+                type: "turn-item.updated",
+                threadId,
+                nodeId,
+                occurredAt: now,
+                payload: {
+                  id: TurnItemId.make(`turn-item:${name}:${key}`),
+                  type: "user_input_request",
+                  threadId,
+                  runId: asking.id,
+                  nodeId,
+                  providerThreadId: asking.providerThreadId,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: key === "first" ? 1_000 : 1_001,
+                  status: "waiting",
+                  title: null,
+                  startedAt: now,
+                  completedAt: null,
+                  updatedAt: now,
+                  requestId,
+                  questions: [
+                    { id: "q", header: "Clean up", question: `Delete ${key}?`, options: [] },
+                  ],
+                },
+              },
+            ],
+          });
+        }
+        const answer = (key: string) =>
+          orchestrator
+            .dispatch({
+              type: "runtime-request.respond",
+              commandId: CommandId.make(`command:${name}:answer:${key}`),
+              threadId,
+              requestId: RuntimeRequestId.make(`request:${name}:${key}`),
+              answers: { q: "Yes" },
+            })
+            .pipe(Effect.andThen(settle));
+        yield* send("check the branches", {
+          scheduledTaskId: ScheduledTaskId.make("task:daily"),
+          freshContext: true,
+        });
+        yield* answer("first");
+        const answered = (yield* Ref.get(capturedTurns)).at(-1)!.text;
+        assert.include(answered, "Delete first?");
+        assert.notInclude(answered, "REPORT_1");
+        // The unsent "yes" goes along with the second answer and may be about the report.
+        yield* send("check again", {
+          scheduledTaskId: ScheduledTaskId.make("task:daily"),
+          freshContext: true,
+        });
+        yield* Ref.set(refuseStarts, 1);
+        yield* send("yes");
+        assert.equal(
+          (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!.status,
+          "failed",
+        );
+        yield* answer("second");
+        const both = (yield* Ref.get(capturedTurns)).at(-1)!.text;
+        assert.include(both, "Delete second?");
+        assert.include(both, "separate scheduled run");
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            {
+              name,
+              runtimePolicyOverride: {
+                cwd,
+                approvalPolicy: "never",
+                sandboxPolicy: { type: "readOnly" },
+              },
+            },
+            layerRegistry,
+          ),
+        ),
+      );
+    }),
+  );
+
+  it.live("returning to a provider whose only turn was rewound shows one handoff", () =>
+    Effect.gen(function* () {
+      const name = "return-to-rewound-provider";
+      const cwd = yield* checkpointWorkspace(name);
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const failResumeOnce = yield* Ref.make(false);
+      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+        makeTestAdapter({
+          instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+          driver: CLAUDE_DRIVER,
+          capabilities: ClaudeProviderCapabilitiesV2,
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          capturedTurns,
+          responseByRunOrdinal: {},
+          rollback: "truncates",
+          nativeThreadGeneration: yield* Ref.make(0),
+          failResumeOnce,
+        }),
+        makeTestAdapter({
+          instanceId: CODEX_MODEL_SELECTION.instanceId,
+          driver: CODEX_DRIVER,
+          capabilities: CodexProviderCapabilitiesV2,
+          modelSelection: CODEX_MODEL_SELECTION,
+          capturedTurns,
+          responseByRunOrdinal: { 2: "App built" },
+        }),
+      ]);
+      const threadId = ThreadId.make(`thread:${name}`);
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const settle = worker
+          .drain()
+          .pipe(Effect.andThen(waitForIdle(threadId)), Effect.andThen(worker.drain()));
+        const send = (text: string, modelSelection: ModelSelection) =>
+          orchestrator
+            .dispatch({
+              type: "message.dispatch",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make(`command:${name}:${text}`),
+              threadId,
+              messageId: MessageId.make(`message:${name}:${text}`),
+              text,
+              attachments: [],
+              modelSelection,
+              dispatchMode: { type: "start_immediately" },
+            })
+            .pipe(Effect.andThen(settle));
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`command:${name}:create`),
+          threadId,
+          projectId: ProjectId.make(`project:${name}`),
+          title: "Return to a rewound provider",
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+        });
+        yield* send("refused prompt", CLAUDE_MODEL_SELECTION);
+        const before = yield* orchestrator.getThreadProjection(threadId);
+        const start = before.checkpoints.find((checkpoint) => checkpoint.ordinalWithinScope === 0)!;
+        yield* orchestrator.dispatch({
+          type: "checkpoint.rollback",
+          commandId: CommandId.make(`command:${name}:rollback`),
+          threadId,
+          scopeId: start.scopeId,
+          checkpointId: start.id,
+          restoreFiles: false,
+        });
+        yield* worker.drain();
+        assert.deepEqual(
+          (yield* orchestrator.getThreadProjection(threadId)).runs.map((run) => run.status),
+          ["rolled_back"],
+        );
+        yield* send("build the app", CODEX_MODEL_SELECTION);
+        yield* Ref.set(failResumeOnce, true);
+        yield* send("explain it", CLAUDE_MODEL_SELECTION);
+
+        assert.isFalse(yield* Ref.get(failResumeOnce), "the resume must have failed");
+        yield* orchestrator.streamStoredEvents.pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "run.updated" &&
+              event.payload.ordinal === 3 &&
+              event.payload.status === "completed",
+          ),
+          Stream.runHead,
+        );
+        const delivered = (yield* Ref.get(capturedTurns)).at(-1)!.text;
+        assert.match(delivered, /build the app[\s\S]*App built[\s\S]*explain it$/);
+        const { turnItems } = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          turnItems.flatMap((item) =>
+            item.type === "handoff" ? [item.fromProviderInstanceIds] : [],
+          ),
+          [[CODEX_MODEL_SELECTION.instanceId]],
+        );
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            {
+              name,
+              runtimePolicyOverride: {
+                cwd,
+                approvalPolicy: "never",
+                sandboxPolicy: { type: "readOnly" },
+              },
+            },
+            layerRegistry,
+          ),
+        ),
+      );
+    }),
+  );
+
   it.live("keeps the user's conversation after a scheduled fresh run in the same thread", () =>
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace("scheduled-fresh-user-chat");

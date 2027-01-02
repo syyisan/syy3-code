@@ -14,6 +14,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { StepReferences } from "./runReferences.ts";
 import { text } from "./workflow.ts";
+import * as forgeApi from "./forgeApi.ts";
 import * as WorkflowForge from "./WorkflowForge.ts";
 import type { ReferenceInput } from "./WorkflowStore.ts";
 
@@ -223,3 +224,33 @@ it.effect("a forge failure keeps what went wrong as its cause, out of its messag
     assert.strictEqual(text(list), "Could not list issues: tracker rate limited");
   }),
 );
+
+it.effect("pullRequests.act pins merges to expectedHeadSha", () => {
+  const seen: Array<string | undefined> = [];
+  const pr = { project: "/home/me/app", url: "https://github.com/Me/App/pull/7" };
+  const headSha = "1".repeat(40);
+  return Effect.gen(function* () {
+    assert.throws(() => forgeApi.pullRequests.act(pr, "merge", { expectedHeadSha: undefined }));
+    assert.throws(() => forgeApi.pullRequests.act(pr, "merge", { expectedHeadSha: " " }));
+    yield* forgeApi.pullRequests.act(pr, "merge", { expectedHeadSha: headSha });
+    yield* forgeApi.pullRequests.act(pr, "merge");
+    assert.deepStrictEqual(seen, [headSha, undefined]);
+  }).pipe(
+    Effect.provide(
+      WorkflowForge.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(IssueService.IssueService)({}),
+            Layer.mock(PullRequestService.PullRequestService)({
+              runAction: (input) =>
+                Effect.sync(() => void seen.push(input.expectedHeadSha)) as never,
+            }),
+            Layer.mock(ProjectService.ProjectService)({
+              getByWorkspaceRoot: () => Effect.succeedSome({ id: projectId } as never),
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
+});

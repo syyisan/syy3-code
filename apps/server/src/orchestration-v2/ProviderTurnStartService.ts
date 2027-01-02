@@ -164,34 +164,26 @@ const NON_COMPLETING_TERMINAL_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["stat
   "rolled_back",
 ]);
 
+/**
+ * Running turns of attempts that can no longer own one. A run can move to another provider and back,
+ * so its current provider thread does not say where its earlier attempts ran.
+ */
 export function abandonedProviderTurns(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "attempts" | "providerTurns">,
-  run: Pick<OrchestrationV2Run, "ordinal">,
   providerThreadId: OrchestrationV2ProviderThread["id"],
 ) {
-  const attemptsByRun = Map.groupBy(projection.attempts, (attempt) => attempt.runId);
-  const abandonedRuns = new Map<string | null, OrchestrationV2Run>();
-  for (const previous of projection.runs) {
-    if (
-      previous.ordinal >= run.ordinal ||
-      previous.providerThreadId !== providerThreadId ||
-      !NON_COMPLETING_TERMINAL_RUN_STATUSES.has(previous.status)
-    ) {
-      continue;
-    }
-    if (previous.activeAttemptId !== null) {
-      abandonedRuns.set(previous.activeAttemptId, previous);
-    }
-    for (const attempt of attemptsByRun.get(previous.id) ?? []) {
-      abandonedRuns.set(attempt.id, previous);
-    }
-  }
+  const runs = new Map(projection.runs.map((run) => [run.id, run]));
+  const attempts = new Map<string | null, OrchestrationV2RunAttempt>(
+    projection.attempts.map((attempt) => [attempt.id, attempt]),
+  );
   return projection.providerTurns.flatMap((turn) => {
-    const previous = abandonedRuns.get(turn.runAttemptId);
-    return turn.providerThreadId === providerThreadId &&
-      turn.status === "running" &&
-      previous !== undefined
-      ? [{ turn, run: previous }]
+    if (turn.providerThreadId !== providerThreadId || turn.status !== "running") return [];
+    const attempt = attempts.get(turn.runAttemptId);
+    if (attempt === undefined) return [];
+    const run = runs.get(attempt.runId);
+    return run !== undefined &&
+      (run.activeAttemptId !== attempt.id || NON_COMPLETING_TERMINAL_RUN_STATUSES.has(run.status))
+      ? [{ turn, attempt }]
       : [];
   });
 }
@@ -785,20 +777,67 @@ export const layer: Layer.Layer<
         ),
         loadRunInterruptReason: () =>
           projectionStore
-            .getThreadRecords(input.threadId, ["turnItems"], {
+            .getThreadRecords(input.threadId, ["turnItems", "providerTurns", "runtimeRequests"], {
               turnItemTypes: ["run_interrupt_request"],
               turnItemStatuses: ["completed"],
               turnItemRunIds: [input.runId],
+              providerTurnAttemptIds: [input.attemptId],
+              runtimeRequestStatuses: ["resolved"],
             })
             .pipe(
-              Effect.map(({ turnItems }) => {
+              Effect.flatMap(({ turnItems, providerTurns, runtimeRequests }) => {
                 const request = turnItems.find((item) => item.type === "run_interrupt_request");
-                return request?.type === "run_interrupt_request" ? request.message : undefined;
+                if (request?.type === "run_interrupt_request") {
+                  return Effect.succeed(request.message);
+                }
+                const cancelled = runtimeRequests.findLast(
+                  ({ providerTurnId, decision, kind }) =>
+                    decision === "cancel" &&
+                    kind !== "mcp-elicitation" &&
+                    kind !== "user_input" &&
+                    providerTurns.some((turn) => turn.id === providerTurnId),
+                );
+                const cancelledAt = cancelled?.resolvedAt;
+                if (cancelled === undefined || !cancelledAt) return Effect.undefined;
+                // Cancel ends most approvals' turn, but Codex goes on after a permission request.
+                // A step started since then means something else ended the turn.
+                return projectionStore
+                  .getThreadRecords(input.threadId, ["turnItems"], {
+                    turnItemRunIds: [input.runId],
+                  })
+                  .pipe(
+                    Effect.map(({ turnItems: steps }) =>
+                      steps.some(
+                        ({ providerTurnId, type, startedAt }) =>
+                          providerTurnId === cancelled.providerTurnId &&
+                          type !== "system_notice" &&
+                          startedAt !== null &&
+                          DateTime.isGreaterThan(startedAt, cancelledAt),
+                      )
+                        ? undefined
+                        : RunExecutionService.USER_STOP_REASON,
+                    ),
+                  );
               }),
               // A missed Stop request leaves a `closeSessionOnStop` session open.
               Effect.retry({ times: 2 }),
               Effect.catchCause(() => Effect.undefined),
             ),
+        // Some adapters store a refusal without its decision, so anything short of a clear yes counts.
+        hasUnacceptedRequest: (providerTurnId: ProviderTurnId) =>
+          projectionStore.getThreadRecords(input.threadId, ["runtimeRequests"]).pipe(
+            Effect.map(({ runtimeRequests }) =>
+              runtimeRequests.some(
+                (request) =>
+                  request.providerTurnId === providerTurnId &&
+                  request.answers === undefined &&
+                  (request.decision === undefined ||
+                    request.decision === "decline" ||
+                    request.decision === "cancel"),
+              ),
+            ),
+            Effect.catchCause(() => Effect.succeed(true)),
+          ),
       };
     };
 
@@ -1922,10 +1961,10 @@ export const layer: Layer.Layer<
         (candidate) => candidate.id === providerSessionId,
       );
       // A run that ended without completing can leave its provider turn projected as
-      // running when the agent ignored Stop or an interrupt timed out. Every attempt
-      // of such a run owns a possible abandoned turn, including attempts a steering
-      // restart superseded, and the session cannot be reused until those turns stop.
-      const abandonedTurns = abandonedProviderTurns(projection, run, providerThread.id);
+      // running when the agent ignored Stop or an interrupt timed out. So can an attempt
+      // a steering restart superseded, however its run ended. The session cannot be
+      // reused until those turns stop.
+      const abandonedTurns = abandonedProviderTurns(projection, providerThread.id);
       const abandonedTurn = abandonedTurns.at(-1)?.turn;
       let providerTurns = projection.providerTurns;
       if (abandonedTurn !== undefined) {
@@ -1965,15 +2004,15 @@ export const layer: Layer.Layer<
           }
         }
         const completedAt = yield* DateTime.now;
-        const repairEvents = yield* Effect.forEach(abandonedTurns, ({ turn, run: abandonedRun }) =>
+        const repairEvents = yield* Effect.forEach(abandonedTurns, ({ turn, attempt: abandoned }) =>
           Effect.gen(function* () {
             return {
               id: yield* idAllocator.allocate.event({ threadId: projection.thread.id }),
               type: "provider-turn.updated" as const,
               threadId: projection.thread.id,
-              runId: abandonedRun.id,
+              runId: abandoned.runId,
               nodeId: turn.nodeId,
-              providerInstanceId: abandonedRun.providerInstanceId,
+              providerInstanceId: abandoned.providerInstanceId,
               occurredAt: completedAt,
               payload: { ...turn, status: "interrupted" as const, completedAt },
             };
@@ -2400,6 +2439,7 @@ export const layer: Layer.Layer<
       const followUp = resumeSource ?? run;
       const earlierRuns = projection.runs.filter((source) => source.ordinal < followUp.ordinal);
       let firstSend = followUp;
+      const unsentRuns: Array<typeof run> = [];
       let previous = earlierRuns.pop();
       while (
         previous !== undefined &&
@@ -2410,6 +2450,7 @@ export const layer: Layer.Layer<
         !deliveredRunIds().has(previous.id)
       ) {
         firstSend = previous;
+        unsentRuns.push(previous);
         previous = earlierRuns.pop();
       }
       const eligibleReply = (reply: typeof message) =>
@@ -2451,12 +2492,16 @@ export const layer: Layer.Layer<
         // Let read failures stop the turn. Sending a bare confirmation could approve an older offer.
         const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
           turnItemRunIds: [previous.id],
-          turnItemTypes: ["user_message", "assistant_message"],
+          turnItemTypes: ["user_message", "assistant_message", "user_input_request"],
         });
-        const original =
-          firstSend === followUp
-            ? providerMessage
-            : yield* projectionStore.getRunMessage(threadId, firstSend.id);
+        // The retry handoff carries every unsent message, so each may be the reply to this report.
+        const replies = [
+          providerMessage,
+          ...(yield* Effect.forEach(unsentRuns, (unsent) =>
+            projectionStore.getRunMessage(threadId, unsent.id),
+          )),
+        ];
+        const original = replies.at(-1);
         if (
           original &&
           eligibleReply(original) &&
@@ -2467,7 +2512,21 @@ export const layer: Layer.Layer<
               item.type === "assistant_message" &&
               item.providerThreadId === previous.providerThreadId,
           );
+          // Beside this report, a "yes" to a question another run asked could pass for approving it.
+          const repliesToReport = replies.some(
+            (reply) =>
+              reply !== undefined &&
+              eligibleReply(reply) &&
+              (!reply.id.startsWith("async-answer:") ||
+                reply.askingProviderThreadId === previous.providerThreadId ||
+                turnItems.some(
+                  (item) =>
+                    item.type === "user_input_request" &&
+                    reply.id === `async-answer:${item.requestId}`,
+                )),
+          );
           if (
+            repliesToReport &&
             answer?.type === "assistant_message" &&
             answer.status === "completed" &&
             !answer.streaming &&
@@ -2902,11 +2961,23 @@ export const layer: Layer.Layer<
         const recovery = yield* recoveryHandoff;
         if (recovery === undefined) return { handoff: undefined, turnItem: undefined, events: [] };
         const { handoff, transferId, createdAt } = recovery;
-        // A session no prompt reached has nothing to recover; its stopped messages still go along.
+        const rewoundRunIds = new Set(
+          projection.runs.filter(({ status }) => status === "rolled_back").map(({ id }) => id),
+        );
+        const rewoundAttemptIds = new Set<RunAttemptId | null>(
+          projection.attempts.filter(({ runId }) => rewoundRunIds.has(runId)).map(({ id }) => id),
+        );
+        // A session with no prompts, or only rewound ones, has nothing to recover; its stopped
+        // messages still go along.
         const hadConversation =
           providerThread.forkedFrom !== null ||
           projection.thread.historyOrigin === "v1_import" ||
-          hasDeliveredTurn;
+          projection.providerTurns.some(
+            (turn) =>
+              turn.providerThreadId === providerThread.id &&
+              isDeliveredProviderTurn(turn) &&
+              !rewoundAttemptIds.has(turn.runAttemptId),
+          );
         const previousRun = projection.runs.findLast(
           (candidate) =>
             candidate.providerThreadId === providerThread.id &&
@@ -4345,6 +4416,7 @@ export const layer: Layer.Layer<
         shouldFinalizeRun: runControls.shouldFinalizeRun,
         hasUnpairedRunInterruptRequest: runControls.hasUnpairedRunInterruptRequest,
         loadRunInterruptReason: runControls.loadRunInterruptReason,
+        hasUnacceptedRequest: runControls.hasUnacceptedRequest,
         ...(input.onStopRefused === undefined ? {} : { onStopRefused: input.onStopRefused }),
         hasWorkspaceMoved: runControls.hasWorkspaceMoved,
         loadWorktreeHandoffTool: runControls.loadWorktreeHandoffTool,

@@ -116,23 +116,29 @@ const exclusiveSession = {
     capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
   },
 } as Pick<ProviderAdapter.ProviderAdapterV2SessionRuntime, "providerSession">;
-const subscribeFiltered =
-  (
-    subscribe: Effect.Effect<ProviderAdapter.ProviderAdapterV2EventSubscription>,
-    onSnapshotFilter?: (
-      accept: ((event: ProviderAdapter.ProviderAdapterV2Event) => boolean) | undefined,
-    ) => void,
-  ): NonNullable<ProviderAdapter.ProviderAdapterV2SessionRuntime["subscribeEvents"]> =>
-  (accept) => {
+const subscribeFiltered = (
+  subscribe: Effect.Effect<ProviderAdapter.ProviderAdapterV2EventSubscription>,
+  onSnapshotFilter?: (
+    accept: ((event: ProviderAdapter.ProviderAdapterV2Event) => boolean) | undefined,
+  ) => void,
+): NonNullable<ProviderAdapter.ProviderAdapterV2SessionRuntime["subscribeEvents"]> => {
+  // The run ingests through its first subscription; a later one only listens for command ends.
+  let ingestion: ProviderAdapter.ProviderAdapterV2EventSubscription | undefined;
+  return (accept) => {
+    const filtered = ({ events, close }: ProviderAdapter.ProviderAdapterV2EventSubscription) => ({
+      events: accept === undefined ? events : Stream.filter(events, (event) => accept(event)),
+      close,
+    });
+    if (ingestion !== undefined) {
+      return Effect.succeed(filtered({ ...ingestion, close: Effect.void }));
+    }
     onSnapshotFilter?.(accept);
-    return Effect.map(subscribe, (subscription) => ({
-      ...subscription,
-      events:
-        accept === undefined
-          ? subscription.events
-          : Stream.filter(subscription.events, (event) => accept(event)),
-    }));
+    return Effect.map(subscribe, (subscription) => {
+      ingestion = subscription;
+      return filtered(subscription);
+    });
   };
+};
 
 it.effect("routes shared-runtime events only to their owning root run", () =>
   Effect.gen(function* () {
@@ -3345,6 +3351,40 @@ it.effect("does not overwrite Stop when ownership changes after the finalization
 );
 
 it.effect.each([
+  { name: "with a reason", reason: "Policy stop.", expected: "Policy stop." },
+  { name: "without a reason", expected: "Stopped by the provider" },
+  { name: "after an open request", unaccepted: true },
+  { name: "after a Stop", stopped: true },
+  { name: "because its session closed", broken: true },
+] as ReadonlyArray<{
+  readonly name: string;
+  readonly reason?: string;
+  readonly expected?: string;
+  readonly unaccepted?: boolean;
+  readonly stopped?: boolean;
+  readonly broken?: boolean;
+}>)("says when a provider cancels a turn on its own: $name", (scenario) =>
+  Effect.gen(function* () {
+    const { written } = yield* captureRootRunTermination({
+      key: "provider-cancel",
+      shouldFinalizeRun: () => Effect.succeed(true),
+      hasUnacceptedRequest: () => Effect.succeed(scenario.unaccepted === true),
+      hasUnpairedRunInterruptRequest: () => Effect.succeed(scenario.stopped === true),
+      events: (ids) =>
+        Stream.make({
+          ...rootTerminalEvent(ids, "cancelled"),
+          ...(scenario.reason === undefined ? {} : { reason: scenario.reason }),
+          ...(scenario.broken ? { threadDisposition: "broken" as const } : {}),
+        } as ProviderAdapter.ProviderAdapterV2Event),
+    });
+    assert.deepEqual(
+      written.flatMap((item) => (item.type === "system_notice" ? [item.message] : [])),
+      scenario.expected === undefined ? [] : [scenario.expected],
+    );
+  }),
+);
+
+it.effect.each([
   { providerReason: undefined, requestReason: undefined, expected: "Stopped by the provider" },
   {
     providerReason: "preCompact hook (project): Save a checkpoint.",
@@ -3534,6 +3574,71 @@ it.effect("tells the user why /compact failed on a provider without compaction",
     });
     const error = written.find((item) => item.type === "error");
     assert.include(error?.failure.message ?? "", "does not support /compact");
+  }),
+);
+
+it.effect("ends a command that finishes after its turn failed to start", () =>
+  Effect.gen(function* () {
+    const key = "start-failure:running-command";
+    const ids = backgroundScenarioIds(key);
+    const running = yield* Deferred.make<void>();
+    const failed = yield* Deferred.make<void>();
+    const ended = yield* Deferred.make<void>();
+    const { observed } = yield* captureRootRunTermination({
+      key,
+      shouldFinalizeRun: () => Effect.succeed(true),
+      events: () =>
+        Stream.make(backgroundTurnItemEvent(ids, "command_execution", "running", 1)).pipe(
+          Stream.concat(
+            Stream.fromEffect(
+              Deferred.await(failed).pipe(
+                Effect.as(backgroundTurnItemEvent(ids, "command_execution", "completed", 1)),
+              ),
+            ),
+          ),
+          Stream.concat(Stream.never),
+        ),
+      ingestNormalized: ({ event }) =>
+        event.type !== "turn_item.updated"
+          ? Effect.succeed([])
+          : Deferred.succeed(event.turnItem.status === "running" ? running : ended, undefined).pipe(
+              Effect.as([]),
+            ),
+      startTurn: (turnInput) =>
+        Deferred.await(running).pipe(
+          Effect.andThen(
+            Effect.fail(
+              new ProviderAdapter.ProviderAdapterTurnStartError({
+                driver,
+                threadId: turnInput.threadId,
+                providerThreadId: turnInput.providerThread.id,
+                runId: turnInput.runId,
+                cause: "refused",
+              }),
+            ),
+          ),
+        ),
+      // The command outlives the failed run.
+      afterStart: () =>
+        Deferred.succeed(failed, undefined).pipe(Effect.andThen(Deferred.await(ended))),
+    });
+    assert.deepEqual(observed, ["run:failed", "pull-requests-refreshed"]);
+  }),
+);
+
+it.effect("tells a final write which background tasks the run started from", () =>
+  Effect.gen(function* () {
+    let loadedFrom: ReadonlyArray<unknown> | undefined;
+    yield* captureRootRunTermination({
+      key: "final-write:roster",
+      shouldFinalizeRun: () => Effect.succeed(true),
+      beforeTerminalWrite: (request) =>
+        Effect.sync(() => {
+          loadedFrom = request.loadedFromBackgroundTasks;
+          return true;
+        }),
+    });
+    assert.deepEqual(loadedFrom, []);
   }),
 );
 
@@ -4609,6 +4714,7 @@ function captureRootRunTermination(input: {
   readonly shouldFinalizeRun: () => Effect.Effect<boolean, ProjectionStore.ProjectionStoreV2Error>;
   readonly rejectTerminalWrite?: boolean;
   readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
+  readonly hasUnacceptedRequest?: () => Effect.Effect<boolean>;
   readonly hasWorkspaceMoved?: () => Effect.Effect<boolean, never>;
   readonly loadRunInterruptReason?: () => Effect.Effect<string | undefined, never>;
   readonly loadDroppedInlineHandoffs?: RunExecutionService.RunExecutionServiceV2StartRootRunInput["loadDroppedInlineHandoffs"];
@@ -4864,6 +4970,9 @@ function captureRootRunTermination(input: {
           : {
               hasUnpairedRunInterruptRequest: input.hasUnpairedRunInterruptRequest,
             }),
+        ...(input.hasUnacceptedRequest === undefined
+          ? {}
+          : { hasUnacceptedRequest: input.hasUnacceptedRequest }),
         ...(input.hasWorkspaceMoved === undefined
           ? {}
           : { hasWorkspaceMoved: input.hasWorkspaceMoved }),

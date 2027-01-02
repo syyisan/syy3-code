@@ -172,8 +172,8 @@ export interface EventSinkV2Shape {
     readonly effects?: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
     readonly cancelUnsettledEffects?: EffectCancellation;
     /**
-     * The roster the provider loaded this thread with, for a write in "starting". What the load
-     * added or dropped is applied to the stored roster; without it the stored roster stays.
+     * The roster this write's provider thread started from. What changed since is applied to the
+     * stored roster, which can be newer. A write in "starting" without it keeps the stored roster.
      */
     readonly loadedFromBackgroundTasks?: OrchestrationV2ProviderThread["pendingBackgroundTasks"];
     /** Like writeWithEffects' keepStoredContextUsage. */
@@ -650,10 +650,12 @@ const layerBase: Layer.Layer<
     const keepStoredGoal = Effect.fnUntraced(function* (
       event: OrchestrationV2DomainEvent,
     ): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
-      if (event.type !== "provider-thread.updated" || event.payload.goal == null) return event;
+      if (event.type !== "provider-thread.updated") return event;
       const stored = yield* readStoredProviderThread(event.payload.id);
       if (stored === undefined) return event;
-      return { ...event, payload: { ...event.payload, goal: stored.goal ?? null } };
+      const goal = stored.goal ?? null;
+      if (goal === null && event.payload.goal == null) return event;
+      return { ...event, payload: { ...event.payload, goal } };
     });
 
     const isStoredProviderTurnEnded = Effect.fnUntraced(function* (id: ProviderTurnId) {
@@ -987,7 +989,7 @@ const layerBase: Layer.Layer<
             }
 
             const events =
-              input.expectedStatus === "starting"
+              input.expectedStatus === "starting" || input.loadedFromBackgroundTasks !== undefined
                 ? yield* Effect.forEach(requested, (event) =>
                     keepStoredBackgroundTasks(event, input.loadedFromBackgroundTasks),
                   )
@@ -1367,7 +1369,9 @@ const layerBase: Layer.Layer<
 
           const runId = input.updateDelegatedCompletionOnlyRunId;
           const events =
-            input.commandType === "thread.background-work.settle"
+            input.commandType === "thread.background-work.settle" ||
+            input.commandType === "run.interrupt" ||
+            input.commandType === "thread.stop"
               ? yield* Effect.forEach(input.events, keepStoredGoal)
               : input.events;
           const normalized = yield* normalizeEvents(

@@ -358,7 +358,7 @@ setInterval(() => {}, 1_000);
             }
             if (scenario === "failed trial start" && !recovered && NodeFS.existsSync(backupPath))
               low = true;
-            return { ...stats, bavail: low ? 0 : 1024 ** 4, bsize: 1 };
+            return { ...stats, bavail: low ? 0 : 1024 ** 4, bsize: 1, frsize: 1 };
           });
           const log = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
             if (String(chunk).includes("Waiting for free space")) {
@@ -3468,7 +3468,7 @@ process.send("ready");
                   spaceChecks++;
                   if (spaceChecks === awaited?.count) awaited.resolve();
                 }
-                return { ...stats, bavail: free, bsize: 1 };
+                return { ...stats, bavail: free, bsize: 1, frsize: 1 };
               }),
               // The backup takes 200 MiB, over the 64 MiB every start needs.
               vi.spyOn(NodeFSP, "stat").mockImplementation(async (file) => {

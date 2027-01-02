@@ -24,6 +24,7 @@ import {
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
+import { resolveT3McpSummaryAction } from "@t3tools/shared/t3McpToolPresentation";
 
 import { coalesceLiveUpdatedEvents } from "./ThreadLiveEventCoalescer.ts";
 import {
@@ -208,6 +209,20 @@ describe("orchestration V2 wire projection", () => {
   it("tells clients that a result deleted from history is missing", () => {
     const item = { ...base, outputExpired: true } satisfies OrchestrationV2TurnItem;
     expect(projectTurnItemForWire(item)).toEqual({ ...item, outputOmitted: true });
+  });
+
+  it("distinguishes large schedule edits from creates without retaining a long task ID", () => {
+    const toolName = "mcp__t3_code__schedule_task";
+    const prompt = "x".repeat(17_000);
+    const scheduledTaskId = "a".repeat(257);
+    const action = (input: unknown) => {
+      const item = projectTurnItemForWire({ ...base, toolName, input });
+      expect(JSON.stringify(item)).not.toContain(scheduledTaskId);
+      return resolveT3McpSummaryAction(toolName, item.type === "dynamic_tool" ? item.input : null);
+    };
+    expect(action({ prompt, scheduledTaskId })).toBe("schedule-update");
+    expect(action({ args: { prompt, scheduledTaskId } })).toBe("schedule-update");
+    expect(action({ prompt })).toBe("schedule-create");
   });
 
   it("uses encoded JSON bytes for strings near the dynamic-value limit", () => {

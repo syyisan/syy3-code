@@ -555,6 +555,7 @@ it.effect("startup keeps other usage limits when one limited thread cannot be de
     const createLimitedThread = Effect.fnUntraced(function* (name: string, model: string) {
       const threadId = yield* createThread(name);
       const runId = yield* createRun(threadId, "failed", {
+        ordinal: 2,
         completedAt: now,
         modelSelection: { ...modelSelection, model },
       });
@@ -592,7 +593,25 @@ it.effect("startup keeps other usage limits when one limited thread cannot be de
       return threadId;
     });
     const unreadable = yield* createLimitedThread("a-unreadable-limit", "unreadable-model");
-    yield* createLimitedThread("b-readable-limit", "readable-model");
+    const readable = yield* createLimitedThread("b-readable-limit", "readable-model");
+    const malformed = yield* createLimitedThread("c-malformed-run", "malformed-model");
+    const malformedError = yield* createLimitedThread("e-malformed-error", "malformed-error-model");
+    const held = yield* createThread("d-malformed-below-held");
+    const presented = yield* createRun(held, "completed");
+    yield* createRun(held, "queued", { ordinal: 2, queueHeld: true });
+    yield* sql`
+      UPDATE orchestration_v2_projection_runs SET payload_json = '{'
+      WHERE thread_id = ${malformed} OR run_id = ${presented}
+    `;
+    yield* sql`
+      UPDATE orchestration_v2_projection_turn_items SET payload_json = '{'
+      WHERE thread_id = ${malformedError}
+    `;
+    // The thread list and the settlement sweep read the same rows once startup is done.
+    const listed = (yield* projections.getShellSnapshot()).threads.map((thread) => thread.id);
+    const swept = (yield* projections.getSettlementCandidates()).map((thread) => thread.id);
+    assert.sameMembers(listed, [unreadable, readable, malformed, malformedError, held]);
+    assert.sameMembers(swept, [unreadable, readable, malformed, malformedError, held]);
     yield* sql`
       UPDATE orchestration_v2_projection_threads
       SET payload_json = json_set(payload_json, '$.settledOverride', 'from-a-newer-build')

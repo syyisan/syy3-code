@@ -155,6 +155,38 @@ describe("queued run delivery order", () => {
     ]);
   });
 
+  it("delivers queued messages and other wakes before pull request updates", () => {
+    const pullRequestUpdate = {
+      ...notification,
+      source: { kind: "monitor", pullRequest: { number: 7 } },
+    };
+    const queued = [
+      { name: "first-update", notification: pullRequestUpdate },
+      { name: "second-update", notification: pullRequestUpdate },
+      { name: "message" },
+      { name: "monitor", notification: { ...notification, source: { kind: "monitor" } } },
+      { name: "completion", delegatedCompletion },
+    ];
+    const projection = {
+      messages: queued.map(({ name, ...kind }) => ({ id: `message:${name}`, ...kind })),
+      runs: queued.map(({ name }, index) => ({
+        id: `run:${name}`,
+        ordinal: index + 1,
+        requestedAt: at(`10:0${index}:00`),
+        status: "queued",
+        userMessageId: `message:${name}`,
+      })),
+    } as never;
+
+    expect(queuedRunsInDeliveryOrder(projection).map((run) => run.id)).toEqual([
+      "run:message",
+      "run:monitor",
+      "run:completion",
+      "run:first-update",
+      "run:second-update",
+    ]);
+  });
+
   it("keeps a requeued wake ahead of the later wakes it was placed before", () => {
     const projection = {
       messages: [

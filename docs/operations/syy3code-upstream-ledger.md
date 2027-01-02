@@ -381,6 +381,8 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1163 画面クラッシュと入力・設定の消失を防ぐ](upstream-ledger/syy3-1163.md)
 - [#1296 接続と移動](upstream-ledger/syy3-1296-connection.md)
 - [#1166 履歴の引き継ぎ、待ち行列、添付](upstream-ledger/syy3-1166-history-runs.md)
+- [#1166 止まったままの実行、二重の実行、消える指示](upstream-ledger/syy3-1166-runs-rc8.md)
+- [#1166 実行の復帰と表示の修正、2 本目](upstream-ledger/syy3-1166-runs-rc8-b.md)
 - [#1162 Windows の起動、ファイル監視、スレッド移動とマイク音量](upstream-ledger/1162.md)
 - [#1166 再起動の復旧と待ち行列](upstream-ledger/syy3-1166-restart-queue.md)
 - [#1161 Linux の起動、終了、更新の修正](upstream-ledger/syy3-1161.md)

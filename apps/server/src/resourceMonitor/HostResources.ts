@@ -30,6 +30,7 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as Config from "../config.ts";
+import { fileSystemBlockSize } from "../fileSystemBlockSize.ts";
 import * as NativeMonitorClient from "./NativeMonitorClient.ts";
 import { readWindowsFixedDrivesNative, type WindowsFixedDrive } from "./windowsFixedDrives.ts";
 
@@ -1007,6 +1008,7 @@ const make = Effect.fn("makeHostResources")(function* () {
   type StatfsResult = {
     readonly blocks: number;
     readonly bsize: number;
+    readonly frsize?: number;
     readonly bavail: number;
   } | null;
   const pendingStatfs = new Map<
@@ -1069,8 +1071,9 @@ const make = Effect.fn("makeHostResources")(function* () {
     }).pipe(
       Effect.map((stats) => {
         if (stats === null) return null;
-        const total = Math.round(stats.blocks * stats.bsize);
-        const free = Math.min(total, Math.max(0, Math.round(stats.bavail * stats.bsize)));
+        const blockSize = fileSystemBlockSize(stats);
+        const total = Math.round(stats.blocks * blockSize);
+        const free = Math.min(total, Math.max(0, Math.round(stats.bavail * blockSize)));
         if (!Number.isSafeInteger(total) || !Number.isSafeInteger(free) || total < 0 || free < 0) {
           return null;
         }

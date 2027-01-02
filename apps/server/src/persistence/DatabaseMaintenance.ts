@@ -23,6 +23,7 @@ import { checkDatabaseFile, checkMigrations, isDatabaseBusy } from "./Migrations
 
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import { rebuildMessageSearch } from "../orchestration-v2/messageSearchIndex.ts";
+import { fileSystemBlockSize } from "../fileSystemBlockSize.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 
@@ -380,7 +381,9 @@ const make = Effect.gen(function* () {
         const rewrite = Effect.gen(function* () {
           const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
           yield* onStep("prune-events");
-          const summary = yield* maintenance.pruneEventStore();
+          const summary = yield* maintenance.pruneEventStore(Effect.void, {
+            repairIndexes: true,
+          });
           yield* onStep("vacuum");
           // VACUUM is required to enable incremental auto_vacuum on existing databases.
           yield* sql`PRAGMA auto_vacuum = INCREMENTAL`;
@@ -557,7 +560,7 @@ const readVolume = Effect.fn("DatabaseMaintenance.readVolume")(function* (direct
     try: () => NodeFSP.statfs(directory),
     catch: checkError,
   });
-  return { dev, freeBytes: stats.bavail * stats.bsize };
+  return { dev, freeBytes: stats.bavail * fileSystemBlockSize(stats) };
 });
 
 /**

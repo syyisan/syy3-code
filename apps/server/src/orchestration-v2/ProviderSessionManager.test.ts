@@ -353,7 +353,7 @@ const ExclusiveCapabilities: OrchestrationV2ProviderCapabilities = {
 interface TestProviderRuntimeState {
   readonly openCount: number;
   readonly closeCount: number;
-  readonly interruptCount: number;
+  readonly interrupts: ReadonlyArray<ProviderAdapter.ProviderAdapterV2InterruptInput>;
   readonly resumeCount: number;
   readonly unloadedNativeThreadIds: ReadonlyArray<string>;
   readonly stoppedNativeThreadIds: ReadonlyArray<string>;
@@ -366,7 +366,7 @@ interface TestProviderRuntimeState {
 const emptyState: TestProviderRuntimeState = {
   openCount: 0,
   closeCount: 0,
-  interruptCount: 0,
+  interrupts: [],
   resumeCount: 0,
   unloadedNativeThreadIds: [],
   stoppedNativeThreadIds: [],
@@ -657,6 +657,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly backgroundTasksEndWithProcess?: boolean;
     readonly hangSessionScopeClose?: boolean;
     readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
+    readonly beforeResume?: Effect.Effect<void>;
     readonly prepareCompaction?: ProviderAdapter.ProviderAdapterV2SessionRuntime["prepareCompaction"];
     readonly interruptTurn?: Effect.Effect<void>;
     readonly beforeUnload?: Effect.Effect<void>;
@@ -810,6 +811,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
               ...current,
               resumeCount: current.resumeCount + 1,
             })).pipe(
+              Effect.andThen(options.beforeResume ?? Effect.void),
               Effect.andThen(
                 Effect.gen(function* () {
                   if (options.mcpConfigs === undefined || threadInput.threadId === undefined)
@@ -838,10 +840,10 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
                 discardPreparedCompaction: () => Effect.void,
               }),
           steerTurn: () => Effect.void,
-          interruptTurn: () =>
+          interruptTurn: (input) =>
             Ref.update(state, (current) => ({
               ...current,
-              interruptCount: current.interruptCount + 1,
+              interrupts: [...current.interrupts, input],
             })).pipe(Effect.andThen(options.interruptTurn ?? Effect.void)),
           unloadThread: ({ providerThread, archive, stopBackgroundWork }) =>
             Ref.update(state, (current) =>
@@ -956,6 +958,8 @@ function layerTest(input: {
   readonly backgroundTasksEndWithProcess?: boolean;
   readonly hangSessionScopeClose?: boolean;
   readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
+  /** Runs inside each native resume, after it was counted. */
+  readonly beforeResume?: Effect.Effect<void>;
   readonly driver?: ProviderDriverKind;
   readonly threadTools?: ProviderAdapter.ProviderAdapterV2["Service"]["threadTools"];
   readonly prepareCompaction?: ProviderAdapter.ProviderAdapterV2SessionRuntime["prepareCompaction"];
@@ -1040,6 +1044,7 @@ function layerTest(input: {
         ? {}
         : { hangSessionScopeClose: input.hangSessionScopeClose }),
       ...(input.startTurn === undefined ? {} : { startTurn: input.startTurn }),
+      ...(input.beforeResume === undefined ? {} : { beforeResume: input.beforeResume }),
       ...(input.prepareCompaction === undefined
         ? {}
         : { prepareCompaction: input.prepareCompaction }),
@@ -1807,6 +1812,45 @@ const openIdleAndBusySessions = Effect.gen(function* () {
   return { manager, idleThreadId, idleProviderSessionId, busyProviderSessionId };
 });
 
+it.effect("a late resume from a released runtime does not mark its replacement loaded", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const resumeStarted = yield* Deferred.make<void>();
+    const resumeRelease = yield* Deferred.make<void>();
+    const beforeResume = Effect.gen(function* () {
+      if ((yield* Ref.get(state)).resumeCount > 1) return;
+      yield* Deferred.succeed(resumeStarted, undefined);
+      yield* Deferred.await(resumeRelease);
+    });
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-stale-load");
+      const providerSessionId = idAllocator.derive.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const input = { threadId, providerSessionId, modelSelection, runtimePolicy };
+      const providerThread = makeProviderThread({ idAllocator, threadId, providerSessionId, now });
+      const runtime = yield* manager.open(input);
+      const oldResume = yield* runtime
+        .resumeThread({ providerThread })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(resumeStarted);
+      yield* manager.close(providerSessionId);
+      const replacement = yield* manager.open(input);
+      yield* Deferred.succeed(resumeRelease, undefined);
+      yield* Fiber.join(oldResume);
+      yield* replacement.resumeThread({ providerThread });
+      assert.equal((yield* Ref.get(state)).resumeCount, 2);
+    }).pipe(Effect.provide(layerTest({ state, beforeResume })));
+  }),
+);
+
 it.effect(
   "ProviderSessionManagerV2 releases an instance's idle sessions and leaves running turns alone",
   () =>
@@ -1826,9 +1870,9 @@ it.effect(
 
         assert.isFalse(yield* manager.isLive(idleProviderSessionId));
         assert.isTrue(yield* manager.isLive(busyProviderSessionId));
-        const { closeCount, interruptCount } = yield* Ref.get(state);
+        const { closeCount, interrupts } = yield* Ref.get(state);
         assert.equal(closeCount, 1);
-        assert.equal(interruptCount, 0);
+        assert.isEmpty(interrupts);
       }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
     }),
 );
@@ -5101,14 +5145,14 @@ it.effect("ProviderSessionManagerV2 fails a turn whose provider retry never resu
         }).pipe(Effect.andThen(Queue.take(published)));
       // The stall window is 15 minutes plus the provider's announced retry delay.
       yield* TestClock.adjust("15 minutes");
-      assert.equal((yield* Ref.get(state)).interruptCount, 0);
+      assert.isEmpty((yield* Ref.get(state)).interrupts);
       // Output on the retry's thread proves the provider is alive, so a new window starts.
       yield* offerOutput(threadId);
       yield* TestClock.adjust("1 minute");
       // Another thread's output lets the timer start its next wait and does not count.
       yield* offerOutput(ThreadId.make("thread-provider-session-manager-retry-stall-other"));
       yield* TestClock.adjust("15 minutes");
-      assert.equal((yield* Ref.get(state)).interruptCount, 0);
+      assert.isEmpty((yield* Ref.get(state)).interrupts);
       yield* TestClock.adjust("1 minute");
       yield* Deferred.await(interrupted);
       yield* Queue.offer(adapterQueue!, {
@@ -8868,13 +8912,78 @@ it.effect.each([
         yield* manager.detach({ providerSessionId, threadId: firstThreadId });
         assert.isTrue(Option.isSome(yield* manager.get(providerSessionId)));
         assert.equal((yield* Ref.get(state)).closeCount, 0);
-        assert.equal((yield* Ref.get(state)).interruptCount, 1);
+        const [detachInterrupt, ...afterDetach] = (yield* Ref.get(state)).interrupts;
+        assert.isUndefined(detachInterrupt?.requestRuntimeRestart);
+        assert.isEmpty(afterDetach);
         assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, [
           "native-thread-second",
           "native-thread",
         ]);
 
+        // Deleting a thread records its turn as cancelled before the detach runs.
+        yield* eventSink.write({
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId: secondThreadId }),
+              type: "provider-thread.updated",
+              threadId: secondThreadId,
+              driver: CODEX_DRIVER,
+              occurredAt: now,
+              payload: secondProviderThread,
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId: secondThreadId }),
+              type: "provider-turn.updated",
+              threadId: secondThreadId,
+              driver: CODEX_DRIVER,
+              occurredAt: now,
+              payload: {
+                id: idAllocator.derive.providerTurn({
+                  driver: CODEX_DRIVER,
+                  nativeTurnId: "native-turn-shared-runtime-b",
+                }),
+                providerThreadId: secondProviderThread.id,
+                nodeId: idAllocator.derive.rootNode({
+                  runId: idAllocator.derive.run({ threadId: secondThreadId, ordinal: 1 }),
+                }),
+                runAttemptId: null,
+                nativeTurnRef: null,
+                ordinal: 1,
+                status: "cancelled",
+                startedAt: now,
+                completedAt: now,
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId: secondThreadId }),
+              type: "thread.deleted",
+              threadId: secondThreadId,
+              occurredAt: now,
+              payload: { ...appThread, deletedAt: now },
+            },
+          ],
+        });
+        // While another thread has the same native thread loaded, its work must keep running.
+        const importerRuntime = yield* manager.open({
+          threadId: firstThreadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        yield* importerRuntime.resumeThread({
+          providerThread: { ...secondProviderThread, appThreadId: firstThreadId },
+          threadId: firstThreadId,
+          modelSelection,
+          runtimePolicy,
+        });
         yield* manager.detach({ providerSessionId, threadId: secondThreadId });
+        assert.lengthOf((yield* Ref.get(state)).interrupts, 1);
+        yield* manager.detach({ providerSessionId, threadId: firstThreadId });
+
+        yield* manager.detach({ providerSessionId, threadId: secondThreadId });
+        const deleteInterrupt = (yield* Ref.get(state)).interrupts.at(-1);
+        assert.equal(deleteInterrupt?.providerThread.id, secondProviderThread.id);
+        assert.isTrue(deleteInterrupt?.requestRuntimeRestart);
         yield* TestClock.adjust("1 second");
         yield* Effect.yieldNow;
         assert.equal((yield* Ref.get(state)).closeCount, 1);
@@ -9031,7 +9140,7 @@ it.effect(
         yield* manager.detach({ providerSessionId, threadId: parentThreadId });
 
         const afterParentDetach = yield* Ref.get(state);
-        assert.equal(afterParentDetach.interruptCount, 0);
+        assert.isEmpty(afterParentDetach.interrupts);
         assert.deepEqual(afterParentDetach.unloadedNativeThreadIds, ["native-parent"]);
 
         yield* manager.detach({ providerSessionId, threadId: childThreadId });
