@@ -7237,7 +7237,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       }) {
         const nativeId = providerThread.nativeThreadRef?.nativeId;
         const state = nativeId == null ? undefined : threads.get(nativeId);
-        if (state !== undefined && stopBackgroundWork === true) yield* stopBackground(state, undefined);
+        if (state !== undefined && stopBackgroundWork === true)
+          yield* stopBackground(state, undefined);
         if (
           nativeId == null ||
           state === undefined ||

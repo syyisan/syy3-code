@@ -3363,7 +3363,10 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         out("session.active"),
         reply("session.active", { data: { [SESSION]: { type: "running" } } }),
         out("session.interrupt", { sessionID: SESSION }),
-        reply("session.interrupt", { interrupted: true }),
+        reply("session.interrupt", {
+          status: 502,
+          body: { _tag: "UnknownError", message: "bad gateway" },
+        }),
       ]);
       const ended = yield* terminals(runtime, 2);
       yield* runtime.startTurn(turnInput(thread)).pipe(Effect.ignore);
@@ -3388,7 +3391,10 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         out("session.active"),
         reply("session.active", { data: { [SESSION]: { type: "running" } } }),
         out("session.interrupt", { sessionID: SESSION }),
-        reply("session.interrupt", { interrupted: true }),
+        reply("session.interrupt", {
+          status: 502,
+          body: { _tag: "UnknownError", message: "bad gateway" },
+        }),
       ]).pipe(
         Effect.provideService(ProviderContinuationRequests.ProviderContinuationRequests, {
           offer: () => Deferred.succeed(offered, undefined).pipe(Effect.asVoid),
