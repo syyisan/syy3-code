@@ -20,6 +20,7 @@ import { questionAttachmentDraftId, usePendingUserInputAnswers } from "~/questio
 import { getRouter } from "~/router";
 import {
   dispatchedCommands,
+  emitThreadEvent,
   ENVIRONMENT_ID,
   installFakeEnvironment,
   threadWithHistory,
@@ -29,7 +30,28 @@ import {
 } from "../../test/fakeEnvironment";
 import { act, render } from "../../test/render";
 
-const voice = vi.hoisted(() => ({ activeOwner: null as string | null }));
+const voice = vi.hoisted(() => ({
+  activeOwner: null as string | null,
+  dictating: false,
+  composerDisabled: undefined as boolean | undefined,
+  queuedSend: null as ((text: string) => void) | null,
+}));
+vi.mock(import("~/speech/useEnvironmentSpeechInput"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    useEnvironmentSpeechInput: (input) => {
+      const speech = actual.useEnvironmentSpeechInput(input);
+      if (!voice.dictating || input.persistentDraft === undefined) return speech;
+      voice.composerDisabled = input.disabled;
+      return {
+        ...speech,
+        blocksSubmission: true,
+        submitAfterDictation: (submit) => void (voice.queuedSend = submit),
+      };
+    },
+  };
+});
 vi.mock(import("~/speech/voiceInputSession"), async (importOriginal) => {
   const actual = await importOriginal();
   return {
@@ -67,6 +89,8 @@ const promptOf = (thread: FakeThread) =>
 
 async function openThread(thread: FakeThread) {
   voice.activeOwner = null;
+  voice.dictating = false;
+  voice.queuedSend = null;
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -183,4 +207,46 @@ it("says why an answer is not sent while a comment on one of its citations is be
 
   await expect.element(page.getByText("Finish voice input")).toBeVisible();
   expect(dispatchedCommands()).toHaveLength(before);
+});
+
+it("keeps dictating when an approval arrives, and holds the send queued before it", async () => {
+  const thread = threadWithHistory("thread-dictation-approval", 1);
+  const asking = threadWithQuestion("thread-dictation-approval", "Unused");
+  const [request] = asking.runtimeRequests ?? [];
+  const question = asking.items.at(-1);
+  if (!request || question?.type !== "user_input_request") throw new Error("no request");
+  const { questions: _questions, responseMode: _mode, type: _type, ...item } = question;
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  useComposerDraftStore.getState().setPrompt(threadRef, "Ship it");
+  await using _app = await openThread(thread);
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  const sent = () => dispatchedCommands().filter(({ type }) => type !== "thread.visit");
+
+  voice.dictating = true;
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await userEvent.keyboard("{End} now");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(voice.queuedSend).not.toBeNull());
+  const before = sent().length;
+
+  await emitThreadEvent(thread.id, {
+    type: "turn-item.updated",
+    payload: {
+      ...item,
+      type: "approval_request",
+      requestKind: "command",
+      prompt: "rm -rf build",
+    },
+  });
+  await emitThreadEvent(thread.id, {
+    type: "runtime-request.updated",
+    payload: { ...request, kind: "command", responseCapability: { type: "live" } } as never,
+  });
+  await expect.element(page.getByText("rm -rf build")).toBeVisible();
+  await act(async () => voice.queuedSend?.("Ship it now"));
+
+  expect(voice.composerDisabled).toBe(false);
+  expect(sent()).toHaveLength(before);
+  expect(promptOf(thread)).toBe("Ship it now");
 });

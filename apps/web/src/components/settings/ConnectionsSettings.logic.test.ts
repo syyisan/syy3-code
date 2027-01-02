@@ -8,6 +8,7 @@ import {
   formatAccessTimestamp,
   isServerNetworkAccessible,
   parseManualDesktopSshTarget,
+  pausedTailscaleHttpsTailnet,
   resolveAccessEnvironmentId,
   resolveCurrentOriginPairingUrl,
   resolveLocalVersionStatusLabel,
@@ -222,6 +223,25 @@ describe("selectQrEndpointOption", () => {
     expect(selectQrEndpointOption(options, "tailscale-ip:gone", "nope")?.id).toBe(
       "tailscale-ip:http://100.84.12.7:4780",
     );
+  });
+});
+
+describe("pausedTailscaleHttpsTailnet", () => {
+  it.each([
+    ["tailscale-magicdns:paused:home.ts.net", "home.ts.net"],
+    ["tailscale-magicdns:https://desktop.home.ts.net/", null],
+  ])("reads the tailnet from %s", (id, tailnet) => {
+    const endpoint = createAdvertisedEndpoint({
+      id,
+      label: "Tailscale HTTPS",
+      httpBaseUrl: "https://desktop.work.ts.net",
+      reachability: "private-network",
+      status: "unavailable",
+      provider: { id: "tailscale", label: "Tailscale", kind: "private-network", isAddon: true },
+      source: "desktop-addon",
+    });
+
+    expect(pausedTailscaleHttpsTailnet(endpoint)).toBe(tailnet);
   });
 });
 

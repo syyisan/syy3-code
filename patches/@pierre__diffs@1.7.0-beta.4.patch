@@ -704,6 +704,80 @@ index fdf127abf7907e1597005a59ee5b54a9ae29fee6..b316889789dadfaa1a2dba819209cfc2
  		const slotName = element.getAttribute("name") ?? void 0;
  		return slotName != null && slotName.startsWith("annotation-") ? slotName : void 0;
  	}
+diff --git a/dist/rows/RowSource.js b/dist/rows/RowSource.js
+index 0e1cb35543f50839777a8347d3270e82e2e80d2d..16a357ba999a4560ea9e0f5b7e484f52882b3a04 100644
+--- a/dist/rows/RowSource.js
++++ b/dist/rows/RowSource.js
+@@ -13,6 +13,9 @@ var RowSource = class {
+ 	#deletionRows = [];
+ 	#additionRows = [];
+ 	#additionLines = [];
++	#readDeletionRows = /* @__PURE__ */ new Map();
++	#readAdditionRows = /* @__PURE__ */ new Map();
++	#readAdditionSource;
+ 	#rowsById;
+ 	#tokens = /* @__PURE__ */ new Map();
+ 	#tokenRows = /* @__PURE__ */ new WeakMap();
+@@ -21,13 +24,19 @@ var RowSource = class {
+ 	constructor(rows) {
+ 		this.setHighlightRows(rows);
+ 	}
+-	/** Binds the rows of a highlight result, keeping the editor's tokens. */
++	/**
++	* Binds the rows of a highlight result, keeping the editor's tokens. An edit
++	* session binds the result already on screen again, so its rows are kept.
++	*/
+ 	setHighlightRows({ deletionRows, additionRows, additionLines, lineIds }) {
++		if (deletionRows !== this.#deletionRows) this.#readDeletionRows = /* @__PURE__ */ new Map();
++		if (additionRows !== this.#readAdditionSource) this.#readAdditionRows = /* @__PURE__ */ new Map();
+ 		this.#deletionRows = deletionRows;
++		this.#readAdditionSource = additionRows;
+ 		if (lineIds != null) {
+ 			const rowsById = /* @__PURE__ */ new Map();
+ 			for (let line = 0; line < additionLines.length; line++) {
+-				const row = additionRows[line];
++				const row = readRow(additionRows, this.#readAdditionRows, line);
+ 				if (row?.type === "element") rowsById.set(lineIds[line], {
+ 					row,
+ 					text: additionLines[line]
+@@ -80,7 +89,7 @@ var RowSource = class {
+ 	* lines as plain text until it is highlighted again.
+ 	*/
+ 	deletionRow(model, lineIndex) {
+-		const row = this.#deletionRows[lineIndex];
++		const row = readRow(this.#deletionRows, this.#readDeletionRows, lineIndex);
+ 		if (row?.type === "element") return row;
+ 		const text = cleanLastNewline(model.diff.deletionLines[lineIndex] ?? "");
+ 		const plain = this.#plainDeletionRows.get(lineIndex);
+@@ -110,7 +119,7 @@ var RowSource = class {
+ 			const original = rowsById.get(lineId);
+ 			if (original != null && original.text === text) return original.row;
+ 		} else {
+-			const row = this.#additionRows[lineIndex];
++			const row = readRow(this.#additionRows, this.#readAdditionRows, lineIndex);
+ 			if (row?.type === "element" && this.#additionLines[lineIndex] === text) return row;
+ 		}
+ 		const plain = this.#plainRows.get(lineId);
+@@ -123,6 +132,19 @@ var RowSource = class {
+ 		return row;
+ 	}
+ };
++/**
++* Reads a highlight row once per bound result. A worker's rows decode on
++* every read, so an unchanged line would otherwise be a new object each
++* render and the layout would rewrite its markup.
++*/
++function readRow(rows, read, lineIndex) {
++	let row = read.get(lineIndex);
++	if (row === void 0) {
++		row = rows[lineIndex];
++		if (row !== void 0) read.set(lineIndex, row);
++	}
++	return row;
++}
+ function areTokensEqual(a, b) {
+ 	if (a === b) return true;
+ 	if (a.length !== b.length) return false;
 diff --git a/dist/utils/getComposedSelectionRange.js b/dist/utils/getComposedSelectionRange.js
 index acdec2ce50fc47572b9fd8db7d630e08e4a54066..46ca2e5abbff92f42f9dde2ce2a5d6db0c75eb64 100644
 --- a/dist/utils/getComposedSelectionRange.js

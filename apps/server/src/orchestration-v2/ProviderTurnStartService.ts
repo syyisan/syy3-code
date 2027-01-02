@@ -3,6 +3,7 @@ import {
   classifyCodexManagedError,
   isCodexRejectedAudioInput,
 } from "../provider/CodexManagedErrors.ts";
+import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
@@ -116,6 +117,7 @@ import {
   makeProviderFailure,
 } from "@t3tools/provider-core/server/failure";
 import { nativeSessionLoadFailed, outcomeUnknown, refusedBeforePrompt } from "./promptDelivery.ts";
+import { SNOOZED_WAKE_NOTE } from "./pullRequestWatch.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
@@ -366,8 +368,8 @@ const isProviderAdapterOpenSessionError = Schema.is(
 const sameConversationMessage = Schema.toEquivalence(OrchestrationV2ConversationMessage);
 
 /**
- * Whether a non-truncating provider's native session lost the conversation kept before `run`.
- * Rollback resets it: the newest accepted turn was rolled back (works without legacy-missing
+ * Whether the native session lost the conversation kept before `run`.
+ * Rollback resets it on a non-truncating provider, and on any after an earlier session was lost: the newest accepted turn was rolled back (works without legacy-missing
  * native ids) or ran under another native id (rollback of runs the provider never accepted).
  */
 const nativeSessionMissesKeptTurns = (
@@ -377,9 +379,15 @@ const nativeSessionMissesKeptTurns = (
   >,
   providerThread: OrchestrationV2ProviderThread,
   run: OrchestrationV2Run,
+  options: {
+    readonly canRewindNatively: boolean;
+    readonly allowPendingFreshSession?: boolean;
+    /** Whether this prompt sends the unsent summary, or the session already has its turns. */
+    readonly reachesSession: (handoff: OrchestrationV2ContextHandoff) => boolean;
+  },
 ): boolean => {
   const nativeId = providerThread.nativeThreadRef?.nativeId;
-  if (nativeId === undefined) return false;
+  if (nativeId === undefined && options.allowPendingFreshSession !== true) return false;
   const acceptedAttemptIds = new Set(
     projection.providerTurns.filter(isDeliveredProviderTurn).map((turn) => turn.runAttemptId),
   );
@@ -387,11 +395,38 @@ const nativeSessionMissesKeptTurns = (
   const runsById = new Map(projection.runs.map((source) => [source.id, source]));
   const ordinalOf = (attempt: OrchestrationV2RunAttempt) =>
     runsById.get(attempt.runId)?.ordinal ?? 0;
-  const newest = accepted
+  const ranHere = accepted
     .filter((attempt) => attempt.providerThreadId === providerThread.id)
-    .toSorted((a, b) => ordinalOf(a) - ordinalOf(b) || a.attemptOrdinal - b.attemptOrdinal)
-    .at(-1);
+    .toSorted((a, b) => ordinalOf(a) - ordinalOf(b) || a.attemptOrdinal - b.attemptOrdinal);
+  const newest = ranHere.at(-1);
   if (newest === undefined) return false;
+  if (options.canRewindNatively) {
+    // A native rewind keeps the turns, unless their session was lost: the current one then only had
+    // a summary of them, which the rewind removed.
+    const kept = ranHere.findLast(
+      (attempt) => runsById.get(attempt.runId)?.status !== "rolled_back",
+    );
+    if (
+      kept === undefined ||
+      !ContextHandoffService.ranInLostSession(
+        kept,
+        ordinalOf(kept),
+        nativeId,
+        projection.contextHandoffs,
+      ) ||
+      // A summary whose own prompt never arrived is still sent with this one.
+      projection.contextHandoffs.some(
+        (handoff) =>
+          handoff.toProviderThreadId === providerThread.id &&
+          handoff.delivery === undefined &&
+          ContextHandoffService.isRecoverySummary(handoff) &&
+          handoff.coveredRunOrdinals.to >= ordinalOf(kept) &&
+          runsById.get(handoff.targetRunId)?.status !== "rolled_back" &&
+          options.reachesSession(handoff),
+      )
+    )
+      return false;
+  }
   // Inherited fork history is kept even when every local run was rolled back.
   const keepsHistory =
     projection.thread.forkedFrom?.type === "run" ||
@@ -408,7 +443,8 @@ const nativeSessionMissesKeptTurns = (
     !projection.contextHandoffs.some(
       (handoff) =>
         handoff.toProviderThreadId === providerThread.id &&
-        handoff.delivery?.nativeThreadId === nativeId &&
+        handoff.delivery !== undefined &&
+        handoff.delivery.nativeThreadId === nativeId &&
         handoff.delivery.status !== "pending",
     )
   );
@@ -1466,6 +1502,8 @@ export const layer: Layer.Layer<
           (handoff.transferId == null || !subagentResultTransfers.has(handoff.transferId)) &&
           isPendingForRun(handoff),
       );
+      const reachesSession = (handoff: OrchestrationV2ContextHandoff) =>
+        handoffs.includes(handoff) || isHeldByNativeSession(handoff);
       // Carried forward until a provider turn accepts them, and re-sent when a fresh native
       // session rebuilds full history (provider switch, resume recovery, or rewind). A fresh
       // session starts without them, and an unscheduled fresh run retires them. A schedule's fresh
@@ -2050,19 +2088,27 @@ export const layer: Layer.Layer<
       }
       const session = sessionResult.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
+      const canRewindNatively =
+        session.providerSession.capabilities.checkpointing.providerCanRollbackConversation;
       // A compaction carries no inline history, so with a full summary still pending the native
       // session holds none of the conversation: compacting it would summarize nothing.
       if (
         session.injectHistory === undefined &&
         providerMessage.attachments.length === 0 &&
         providerMessage.text.trim().toLowerCase() === "/compact" &&
-        handoffs.some(
+        (handoffs.some(
           (handoff) =>
             handoff.strategy === "full_thread_summary" &&
             (providerThread.nativeThreadRef === null ||
               handoff.delivery?.nativeThreadId !== providerThread.nativeThreadRef.nativeId ||
               handoff.delivery.status === "pending"),
-        )
+        ) ||
+          (providerThread.nativeThreadRef === null &&
+            nativeSessionMissesKeptTurns(projection, providerThread, run, {
+              canRewindNatively,
+              reachesSession,
+              allowPendingFreshSession: true,
+            })))
       ) {
         const now = yield* DateTime.now;
         yield* writeBeforeStart({
@@ -2330,10 +2376,19 @@ export const layer: Layer.Layer<
       const skipInHandoff = (deliveredItemIds: ReadonlySet<string>) =>
         new Set([...deliveredItemIds, ...waitingItemIds]);
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
-      const userText =
+      const request =
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
           ? promptText
           : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
+      // Added here, not to the stored wake: the snooze can start or end while the wake is queued.
+      const wakeSource = providerMessage.notification?.source;
+      const userText =
+        wakeSource?.kind === "monitor" &&
+        wakeSource.pullRequest !== undefined &&
+        projection.thread.snoozedUntil != null &&
+        DateTime.formatIso(projection.thread.snoozedUntil) === INDEFINITE_SNOOZE_UNTIL
+          ? `${request}\n\n${SNOOZED_WAKE_NOTE}`
+          : request;
       // A scheduled side session can leave the last visible answer outside the conversation we resume.
       // An undelivered send stays in the retry handoff until a prompt reaches the provider.
       const followUp = resumeSource ?? run;
@@ -3165,8 +3220,16 @@ export const layer: Layer.Layer<
           return loaded;
         }
         if (providerThread.nativeThreadRef === null) {
+          // A rewind past a lost session leaves no native turns: replay the kept ones into a fresh one.
+          const rewoundPastLostSession =
+            canRewindNatively &&
+            nativeSessionMissesKeptTurns(projection, providerThread, run, {
+              canRewindNatively,
+              reachesSession,
+              allowPendingFreshSession: true,
+            });
           // Pass the stored provider row for adoption; adapter-minted duplicates make activeProviderThreadId flap.
-          return yield* loadFromProvider(
+          const loaded = yield* loadFromProvider(
             session.ensureThread({
               threadId: projection.thread.id,
               title: projection.thread.title,
@@ -3174,8 +3237,29 @@ export const layer: Layer.Layer<
               runtimePolicy: resolvedRuntimePolicy,
               providerSessionId,
               existingProviderThread: providerThread,
+              ...(rewoundPastLostSession ? { forceNewNativeThread: true } : {}),
             }),
           );
+          if (loaded === undefined || !rewoundPastLostSession || rewoundHandoff !== undefined) {
+            return loaded;
+          }
+          const {
+            handoff,
+            turnItem: handoffTurnItem,
+            events: recoveryEventList,
+          } = yield* recoveryRecords();
+          const recoveryWrite = yield* eventSink.writeIfRunCurrent({
+            threadId: projection.thread.id,
+            runId: run.id,
+            activeAttemptId: attempt.id,
+            expectedStatus: "starting",
+            events: recoveryEventList,
+          });
+          if (!recoveryWrite.committed) return undefined;
+          effectiveHandoffs = withRecoveryHandoff(handoff);
+          resumeFellBack = true;
+          recoveryTurnItem = handoffTurnItem;
+          return loaded;
         }
         const uncertainDelivery = projection.contextHandoffs.some(
           (handoff) =>
@@ -3243,11 +3327,13 @@ export const layer: Layer.Layer<
         if (rejectedHistory && (yield* hasPendingWork(providerThread))) {
           return yield* failForPendingWork;
         }
-        // A provider that cannot truncate rolls back into a fresh native session holding none of the kept turns.
+        // A rewind can leave a native session that holds none of the kept turns.
         const nativeSessionLacksKeptTurns =
           rewoundHandoff === undefined &&
-          !session.providerSession.capabilities.checkpointing.providerCanRollbackConversation &&
-          nativeSessionMissesKeptTurns(projection, providerThread, run);
+          nativeSessionMissesKeptTurns(projection, providerThread, run, {
+            canRewindNatively,
+            reachesSession,
+          });
         // Dispatch prepares no import handoff for a session import: its history is in the native session.
         const importedNativeSession =
           projection.thread.historyOrigin === "v1_import" &&

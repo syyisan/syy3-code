@@ -118,6 +118,8 @@ const RELEASE_SCOPE_CLOSE_TIMEOUT_MS = 30 * 1000;
 const LIVE_OUTPUT_SAVE_INTERVAL_MS = 45 * 1000;
 /** Leaves the rest of the launcher's 5 s shutdown deadline to the sessions' own cleanup. */
 const SHUTDOWN_OUTPUT_SAVE_TIMEOUT_MS = 1_500;
+/** Leaves restart recovery room to write within the launcher's 5 s stop deadline. */
+const SHUTDOWN_DRAIN_TIMEOUT_MS = 3 * 1000;
 /** Past adapters' own 10 s stop fallbacks, so they settle first when the provider answers at all. */
 export const PROVIDER_INTERRUPT_TIMEOUT_MS = 15 * 1000;
 
@@ -470,6 +472,9 @@ interface IdleThreadUnload {
 interface SessionSubscriber {
   readonly queue: Queue.Queue<ProviderSessionEventSignal, Cause.Done>;
   readonly accept: ((event: ProviderAdapter.ProviderAdapterV2Event) => boolean) | undefined;
+  /** Resolves when the consumer closes its subscription, after storing what it took. */
+  readonly closed: Deferred.Deferred<void>;
+  consuming: boolean;
 }
 
 type ProviderSessionEventSignal =
@@ -1418,20 +1423,39 @@ export const layerWithOptions = (
 
       // Server shutdown interrupts subscribers rather than ending them: a
       // cleanly ended stream without a terminal fails its run, while an
-      // interrupted one leaves run settlement to restart recovery.
+      // interrupted one leaves run settlement to restart recovery. Consumers
+      // store what was already queued first, since it can hold the finished answer.
       const interruptSubscribers = Effect.fn("ProviderSessionManager.interruptSubscribers")(
         function* (entry: LiveSessionEntry) {
           const subscribers = yield* Ref.getAndSet(entry.eventSubscribers, new Map());
-          yield* Effect.forEach(
-            subscribers.values(),
-            ({ queue }) => Queue.clear(queue).pipe(Effect.andThen(Queue.interrupt(queue))),
-            { discard: true },
+          return yield* Effect.forEach(subscribers.values(), (subscriber) =>
+            (subscriber.consuming ? Effect.void : Queue.clear(subscriber.queue)).pipe(
+              Effect.andThen(Queue.interrupt(subscriber.queue)),
+              Effect.as(subscriber),
+            ),
           );
         },
       );
 
-      // Server shutdown intentionally clears them; a provider-announced Stop
-      // must let consumers drain them before the stream completes.
+      const awaitInterruptedSubscribers = Effect.fn(
+        "ProviderSessionManager.awaitInterruptedSubscribers",
+      )(function* (entry: LiveSessionEntry, subscribers: ReadonlyArray<SessionSubscriber>) {
+        const consuming = subscribers.filter((subscriber) => subscriber.consuming);
+        const drained = yield* Effect.forEach(consuming, ({ closed }) => Deferred.await(closed), {
+          discard: true,
+        }).pipe(Effect.timeoutOption(SHUTDOWN_DRAIN_TIMEOUT_MS));
+        if (Option.isSome(drained)) return;
+        yield* Effect.logWarning("orchestration-v2.provider-session-shutdown-drain-timeout", {
+          providerSessionId: entry.runtime.providerSessionId,
+          timeoutMs: SHUTDOWN_DRAIN_TIMEOUT_MS,
+        });
+        // Restart recovery settles the run from what was stored so far.
+        yield* Effect.forEach(consuming, ({ queue }) => Effect.exit(Queue.clear(queue)), {
+          discard: true,
+        });
+      });
+
+      // A provider-announced Stop lets consumers drain queued events before the stream completes.
       const endSubscribers = Effect.fn("ProviderSessionManager.endSubscribers")(function* (
         entry: LiveSessionEntry,
         afterDrain: Effect.Effect<void>,
@@ -1993,6 +2017,20 @@ export const layerWithOptions = (
         );
       });
 
+      // A queued update can hold a command's first output, or an older one that would replace the
+      // tail, so the tail is saved after them, in what is left of their time.
+      const storeBeforeShutdown = Effect.fn("ProviderSessionManager.storeBeforeShutdown")(
+        function* (entry: LiveSessionEntry, subscribers: ReadonlyArray<SessionSubscriber>) {
+          const startedAt = yield* Clock.currentTimeMillis;
+          yield* awaitInterruptedSubscribers(entry, subscribers);
+          const left = startedAt + SHUTDOWN_DRAIN_TIMEOUT_MS - (yield* Clock.currentTimeMillis);
+          if (left <= 0) return;
+          yield* saveLiveOutput(entry).pipe(
+            Effect.timeoutOption(Math.min(left, SHUTDOWN_OUTPUT_SAVE_TIMEOUT_MS)),
+          );
+        },
+      );
+
       const noteUnsavedOutput = (
         entry: LiveSessionEntry,
         { threadId, itemId }: CommandOutputHub.CommandOutputTarget,
@@ -2473,13 +2511,11 @@ export const layerWithOptions = (
                     logReleaseFailure(input.providerSessionId),
                     Effect.andThen(endsToolCalls ? Effect.void : saveLiveOutput(entry)),
                   );
+                  let interrupted: ReadonlyArray<SessionSubscriber> = [];
                   if (input.gracefulSubscribers === true) {
                     yield* endSubscribers(entry, afterDrain);
                   } else if (input.reason === "server_shutdown") {
-                    yield* interruptSubscribers(entry);
-                    yield* saveLiveOutput(entry).pipe(
-                      Effect.timeoutOption(SHUTDOWN_OUTPUT_SAVE_TIMEOUT_MS),
-                    );
+                    interrupted = yield* interruptSubscribers(entry);
                   } else {
                     yield* failSubscribers(
                       entry,
@@ -2489,10 +2525,18 @@ export const layerWithOptions = (
                       input.detachedThreadId,
                     );
                   }
-                  const closeExit = yield* closeScopeWithin(entry.scope, {
-                    providerSessionId: input.providerSessionId,
-                    reason: input.reason,
-                  });
+                  const [closeExit] = yield* Effect.all(
+                    [
+                      closeScopeWithin(entry.scope, {
+                        providerSessionId: input.providerSessionId,
+                        reason: input.reason,
+                      }),
+                      input.reason === "server_shutdown"
+                        ? storeBeforeShutdown(entry, interrupted)
+                        : Effect.void,
+                    ],
+                    { concurrency: 2 },
+                  );
                   const records = {
                     entry,
                     reason: input.reason,
@@ -3735,12 +3779,18 @@ export const layerWithOptions = (
         ): Effect.fn.Return<ProviderAdapter.ProviderAdapterV2EventSubscription> {
           const queue = yield* Queue.unbounded<ProviderSessionEventSignal, Cause.Done>();
           const subscriberId = yield* Ref.getAndUpdate(nextSubscriberId, (value) => value + 1);
+          const subscriber: SessionSubscriber = {
+            queue,
+            accept,
+            closed: yield* Deferred.make<void>(),
+            consuming: false,
+          };
           yield* Ref.update(subscribers, (current) => {
             const updated = new Map(current);
-            updated.set(subscriberId, { queue, accept });
+            updated.set(subscriberId, subscriber);
             return updated;
           });
-          const close = Ref.modify(subscribers, (current) => {
+          const unsubscribe = Ref.modify(subscribers, (current) => {
             if (!current.has(subscriberId)) {
               return [false, current] as const;
             }
@@ -3763,12 +3813,22 @@ export const layerWithOptions = (
             ),
           );
           const events = Stream.fromQueue(queue).pipe(
+            Stream.onStart(
+              Effect.sync(() => {
+                subscriber.consuming = true;
+              }),
+            ),
             Stream.mapEffect((signal) =>
               signal.type === "event"
                 ? Effect.succeed(signal.event)
                 : Effect.failCause(signal.cause),
             ),
-            Stream.ensuring(close),
+            Stream.ensuring(unsubscribe),
+          );
+          // The stream ends before its last events are stored, so only the consumer's own close counts.
+          const close = unsubscribe.pipe(
+            Effect.andThen(Deferred.succeed(subscriber.closed, undefined)),
+            Effect.asVoid,
           );
           return { events, close } satisfies ProviderAdapter.ProviderAdapterV2EventSubscription;
         },
@@ -3884,7 +3944,9 @@ export const layerWithOptions = (
           },
           subscribeEvents,
           events: Stream.unwrap(
-            subscribeEvents().pipe(Effect.map((subscription) => subscription.events)),
+            subscribeEvents().pipe(
+              Effect.map(({ events, close }) => events.pipe(Stream.ensuring(close))),
+            ),
           ),
           ensureThread: (input) =>
             observeActivity(

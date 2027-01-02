@@ -5,6 +5,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   globalIdleCompaction,
   InferenceServerId,
+  MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
   type ManagedPolicyDocument,
   type McpServerConfig,
   type McpServerOAuth,
@@ -4799,6 +4800,54 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
             schemaVersion: 1,
             organization: "Example Corp",
             limits: { maxRuntimeMode: "auto-accept-edits" },
+          }),
+        ),
+      ),
+    );
+
+    it.effect("runs only locked cleanup rules when settings.json is unreadable", () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(config.settingsPath, '{"storageCleanup": {');
+
+        const settings = yield* service.getSettings;
+        assert.isNull(settings.worktreeCleanup);
+        assert.equal(settings.workflowSkippedRunsKept, MAX_WORKFLOW_SKIPPED_RUNS_KEPT);
+        assert.deepEqual(settings.storageCleanup, {
+          worktreeKeepWhen: "any-local-files",
+          worktreeAfterDays: null,
+          worktreeSettledAfterDays: null,
+          worktreeOnMerge: false,
+          worktreeOnDelete: false,
+          worktreeUnchanged: false,
+          browserArtifactsAfterDays: null,
+          logsAfterDays: 30,
+        });
+      }).pipe(
+        Effect.provide(
+          layerServerSettings({
+            schemaVersion: 1,
+            organization: "Example Corp",
+            settings: {
+              worktreeCleanup: {
+                value: {
+                  mode: "custom",
+                  rules: {
+                    worktreeAfterDays: 7,
+                    worktreeOnMerge: true,
+                    worktreeOnDelete: true,
+                    worktreeUnchanged: true,
+                  },
+                },
+                locked: false,
+              },
+              "storageCleanup.worktreeAfterDays": { value: 7, locked: false },
+              "storageCleanup.worktreeOnMerge": { value: true, locked: false },
+              "storageCleanup.browserArtifactsAfterDays": { value: 7, locked: false },
+              "storageCleanup.logsAfterDays": { value: 30, locked: true },
+            },
           }),
         ),
       ),

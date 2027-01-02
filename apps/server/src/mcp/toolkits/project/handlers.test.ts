@@ -46,6 +46,7 @@ import * as ServerSettings from "../../../serverSettings.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
+import * as WorkspacePaths from "../../../workspace/WorkspacePaths.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SourceControlProviderRegistry from "../../../sourceControl/SourceControlProviderRegistry.ts";
@@ -2896,5 +2897,88 @@ it.effect("a project update or create that is refused tells the agent why", () =
       })
       .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
     expect(dropped.at(-1)?.result).toMatchObject({ code: "invalid_request" });
+  }),
+);
+
+it.effect("a launch refusing a sent attachment says how to prepare a fresh upload", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const result = yield* toolkit
+        .handle("t3_thread_launch", {
+          projectId,
+          modelSelection,
+          title: "Reuse",
+          message: "Look at this",
+          attachments: [
+            {
+              type: "image",
+              id: "thread-source-c4d0134a-3f9e-4384-bcc1-74a09c5eadc7",
+              name: "shot.png",
+              mimeType: "image/png",
+              sizeBytes: 68,
+            },
+          ],
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+
+      expect(launched).toHaveLength(0);
+      expect(result.at(-1)?.result).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("t3_attachment_prepare_upload"),
+      });
+    }),
+  ),
+);
+
+it.effect("creating a project through MCP says why its folder was refused", () =>
+  Effect.gen(function* () {
+    const harness = clientLaunchHarness({ runtimeModeCeiling: "full-access", launched: [] });
+    const folder = { workspaceRoot: "~/gone", normalizedWorkspaceRoot: "/home/user/gone" };
+    for (const [cause, code, message] of [
+      [
+        new WorkspacePaths.WorkspaceRootNotExistsError(folder),
+        "invalid_request",
+        "Workspace root does not exist: /home/user/gone",
+      ],
+      [
+        new WorkspacePaths.WorkspaceRootNotDirectoryError(folder),
+        "invalid_request",
+        "Workspace root is not a directory: /home/user/gone",
+      ],
+      [new Error("private detail"), "orchestration_error", expect.not.stringContaining("private")],
+    ] as const) {
+      const dependencies = Layer.merge(
+        harness.dependencies,
+        Layer.mock(Project.ProjectService)({
+          create: () =>
+            Effect.fail(
+              new Project.ProjectOperationError({ operation: "normalize-workspace", cause }),
+            ),
+        }),
+      );
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const refused = yield* toolkit
+        .handle("t3_project_create", { title: "gone", workspaceRoot: "~/gone" })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      expect(refused.at(-1)?.result).toMatchObject({ code, message });
+    }
   }),
 );

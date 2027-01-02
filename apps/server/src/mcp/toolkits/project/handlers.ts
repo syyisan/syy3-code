@@ -34,6 +34,7 @@ import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.t
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import { projectFileLeadsToForeignShare } from "../../../workspace/foreignShareLinks.ts";
+import * as WorkspacePaths from "../../../workspace/WorkspacePaths.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as DateTime from "effect/DateTime";
@@ -69,9 +70,14 @@ import { ThreadToolkit } from "../thread/tools.ts";
 import { type ProjectListRow, ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
+const isMissingFolderError = Schema.is(WorkspacePaths.WorkspaceRootNotExistsError);
+const isNotFolderError = Schema.is(WorkspacePaths.WorkspaceRootNotDirectoryError);
 
 function projectFailure(error: Project.ProjectServiceError) {
-  if (error._tag === "ProjectOperationError") return unavailable();
+  if (error._tag === "ProjectOperationError")
+    return isMissingFolderError(error.cause) || isNotFolderError(error.cause)
+      ? new OrchestratorMcpFailure({ code: "invalid_request", message: error.cause.message })
+      : unavailable();
   const message =
     error._tag === "ProjectInvalidError"
       ? error.detail
@@ -369,7 +375,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             if (attachments.some((attachment) => !Claims.attachmentIsPendingUpload(attachment)))
               return yield* new OrchestratorMcpFailure({
                 code: "invalid_request",
-                message: "A new thread accepts only pending attachment uploads.",
+                message:
+                  "A new thread accepts only pending attachment uploads. Upload each file with t3_attachment_prepare_upload and pass the returned id; ids from sent messages cannot be reused. No thread was created.",
               });
             if (
               input.scratch === true &&

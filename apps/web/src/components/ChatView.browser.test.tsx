@@ -2749,6 +2749,38 @@ it("the alternate steer shortcut sends the first queued message from an empty co
   });
 });
 
+it("keeps another agent selected for a queued message edited while a turn starts", async () => {
+  const name = "queued-edit-agent";
+  const history = threadWithHistory(name, 2);
+  const thread = {
+    ...history,
+    runs: [
+      { ...history.runs[0]!, status: "starting" as const, startedAt: null, completedAt: null },
+      {
+        ...history.runs[1]!,
+        status: "queued" as const,
+        startedAt: null,
+        completedAt: null,
+        modelSelection: {
+          instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER.instanceId),
+          model: "claude-opus-4-6",
+        },
+      },
+    ],
+    items: history.items.filter((item) => item.type === "user_message"),
+  };
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    providers: [CODEX_PROVIDER, CLAUDE_PROVIDER],
+  });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await page.getByRole("button", { name: "Edit queued message" }).click();
+  const composer = page.elementLocator(
+    page.getByTestId("composer-editor").element().closest("form")!,
+  );
+  await expect.element(composer.getByRole("button", { name: /Claude|Opus/ })).toBeVisible();
+});
+
 it("keeps an edited queued message open when moving it to the stash fails", async () => {
   const name = "stash-queued-edit-refused";
   const history = threadWithHistory(name, 2);
@@ -3891,4 +3923,33 @@ it("archiving a side chat from its header does not add it to Reopen Closed Tab h
       .getState()
       .entries.map((entry) => (entry.kind === "panel-tab" ? entry.surface.id : entry.kind)),
   ).toEqual(["diff"]);
+});
+
+it("keeps an unused side chat with an unsent draft when closing its tab", async () => {
+  await page.viewport(1400, 900);
+  const parent = threadWithHistory("parent-draft", 1);
+  const sideChat = { ...threadWithHistory("side-draft", 0), sideChatOf: parent.id };
+  const parentRef = scopeThreadRef(ENVIRONMENT_ID, parent.id);
+  const sideChatRef = scopeThreadRef(ENVIRONMENT_ID, sideChat.id);
+  using _environment = installFakeEnvironment([parent, sideChat], { acceptCommands: true });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${parent.id}`);
+  await expect.element(page.getByText(`Answer 0 for ${parent.id}.`)).toBeVisible();
+  act(() => useRightPanelStore.getState().openThread(parentRef, sideChat.id));
+  const pane = page.getByTestId("side-thread-pane");
+  await userEvent.click(pane.getByTestId("composer-editor"));
+  await insertText("unfinished notes");
+  await vi.waitFor(() => expect(readComposerDraftPrompt(sideChatRef)).toBe("unfinished notes"));
+  await userEvent.click(page.getByRole("button", { name: `Close ${sideChat.title}`, exact: true }));
+  await expect.element(pane).not.toBeInTheDocument();
+  expect(dispatchedCommands().map((command) => command.type)).not.toContain("thread.delete");
+  await userEvent.keyboard("{ControlOrMeta>}{Shift>}t{/Shift}{/ControlOrMeta}");
+  await expect.element(pane.getByTestId("composer-editor")).toHaveTextContent("unfinished notes");
+
+  await userEvent.click(pane.getByTestId("composer-editor"));
+  await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}{Backspace}");
+  await vi.waitFor(() => expect(readComposerDraftPrompt(sideChatRef)).toBe(""));
+  await userEvent.click(page.getByRole("button", { name: `Close ${sideChat.title}`, exact: true }));
+  await vi.waitFor(() =>
+    expect(dispatchedCommands().map((command) => command.type)).toContain("thread.delete"),
+  );
 });

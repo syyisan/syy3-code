@@ -5612,22 +5612,30 @@ describe("storage cleanup reports and local file policies", () => {
       }),
     ),
   );
-  it.live.each(["broken", "repaired"] as const)(
-    "keeps a worktree with a %s Git link when its project folder was moved",
-    (link) =>
+  it.live.each([
+    ["broken", "missing"],
+    ["repaired", "missing"],
+    ["repaired", "file"],
+    ["broken", "file ancestor"],
+  ] as const)(
+    "keeps a worktree with a %s Git link when its project folder was moved (%s)",
+    ([link, replacement]) =>
       runCleanupTest(
         Effect.gen(function* () {
-          const { service, fs, repo, worktree, command, join } = yield* cleanupFixture({
-            ...DEFAULT_SERVER_SETTINGS.storageCleanup,
-            worktreeOnMerge: true,
-            worktreeAfterDays: null,
-          });
+          const { service, fs, repo, worktree, command, join, setProjectRoots } =
+            yield* cleanupFixture({
+              ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+              worktreeOnMerge: true,
+              worktreeAfterDays: null,
+            });
           const moved = join(
             yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-moved-" }),
             "repo",
           );
           yield* fs.rename(repo, moved);
           if (link === "repaired") yield* command(moved, ["worktree", "repair", worktree]);
+          if (replacement !== "missing") yield* fs.writeFileString(repo, "regular file");
+          if (replacement === "file ancestor") setProjectRoots([join(repo, "project")]);
 
           expect((yield* service.runNow).entries[0]).toMatchObject({
             outcome: "kept",
@@ -6625,6 +6633,7 @@ describe("settled worktree rechecks", () => {
             }),
           remove: (input) =>
             Effect.gen(function* () {
+              expect(input.resumeBranch).toBe("feature");
               const verdict = yield* input.inspect!(
                 {
                   worktreePath: fixture.worktree,

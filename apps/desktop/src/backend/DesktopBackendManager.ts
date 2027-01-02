@@ -36,7 +36,7 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as NetService from "@t3tools/shared/Net";
 import { waitForHttpReady as waitForHttpReadyShared } from "@t3tools/shared/httpReadiness";
-import { manageTailscaleServe } from "@t3tools/tailscale";
+import { manageTailscaleServe, type TailscaleServeTailnetStore } from "@t3tools/tailscale";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 
 import { m } from "../i18n/messages.ts";
@@ -107,6 +107,7 @@ export interface DesktopBackendStartConfig extends BackendProcessContext {
   readonly hostTailscaleServe?: {
     readonly tailscaleServeEnabled: boolean;
     readonly tailscaleServePort: number;
+    readonly tailnetStore?: TailscaleServeTailnetStore;
   };
   readonly runningDistro?: string;
   readonly wslRuntimeId?: string;
@@ -758,6 +759,7 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
           yield* manageTailscaleServe({
             localPort: options.bootstrap.port,
             servePort: hostServe.tailscaleServePort,
+            ...(hostServe.tailnetStore ? { tailnetStore: hostServe.tailnetStore } : {}),
           }).pipe(Scope.provide(hostServeScope));
         });
 
