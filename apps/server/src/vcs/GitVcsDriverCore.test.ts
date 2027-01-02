@@ -8139,6 +8139,46 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("expanding an added or deleted file starts only the Git processes its side needs", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        yield* writeTextFile(cwd, "added.txt", "added\n");
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const commands: Array<string> = [];
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make((command) => {
+              if (ChildProcess.isStandardCommand(command)) commands.push(command.args.join(" "));
+              return delegate.spawn(command);
+            }),
+          ),
+        );
+        const read = (input: Parameters<typeof makeReviewDiffFileContentsInput>[1]) =>
+          driver.getReviewDiffFileContents(
+            makeReviewDiffFileContentsInput(cwd, {
+              sourceKind: "branch-range",
+              baseRef: initialBranch,
+              ...input,
+            }),
+          );
+
+        const added = yield* read({
+          changeType: "new",
+          oldPath: "added.txt",
+          newPath: "added.txt",
+        });
+        assert.deepStrictEqual(added, { oldContents: "", newContents: "added\n" });
+        assert.isFalse(commands.some((command) => command.includes("merge-base")));
+
+        commands.length = 0;
+        const deleted = yield* read({ changeType: "deleted" });
+        assert.deepStrictEqual(deleted, { oldContents: "# test\n", newContents: "" });
+        assert.isFalse(commands.some((command) => command.includes("--show-toplevel")));
+      }),
+    );
+
     it.effect("loads full file contents for working-tree diff expansion", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
