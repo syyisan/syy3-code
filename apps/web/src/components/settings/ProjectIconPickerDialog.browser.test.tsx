@@ -48,3 +48,24 @@ it("Escape in the icon search clears it without closing the dialog", async () =>
   await userEvent.keyboard("{Escape}");
   expect(onOpenChange.mock.calls.map(([open]) => open)).toEqual([false]);
 });
+
+it("Enter in the icon search does not submit a form around the picker", async () => {
+  await using _screen = await render(
+    <ProjectIconPickerDialog
+      current={null}
+      projectName="Project"
+      open
+      onOpenChange={() => {}}
+      onSelect={() => {}}
+    />,
+  );
+  const search = page.getByRole("searchbox", { name: "Search Lucide icons" });
+  const press = async (init: KeyboardEventInit) => {
+    const event = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
+    await act(() => search.element().dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  // Enter that ends an input method's composition stays with the input method.
+  expect(await press({ key: "Enter", isComposing: true })).toBe(false);
+  expect(await press({ key: "Enter" })).toBe(true);
+});
