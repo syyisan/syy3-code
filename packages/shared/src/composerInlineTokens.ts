@@ -1,7 +1,7 @@
 import { nextCodeFence } from "./composerCodeFence.ts";
 import { collectComposerContextReferences } from "./composerContextReferences.ts";
 import { composerFileLinkPath } from "./composerTrigger.ts";
-import { SCRIPT_PUNCTUATION } from "./markdownLinks.ts";
+import { markdownCodeRanges, SCRIPT_PUNCTUATION } from "./markdownLinks.ts";
 import { fileBasename } from "./path.ts";
 
 /** The formulas a Markdown parser finds in text, as source offsets. */
@@ -47,6 +47,73 @@ export const SKILL_MENTION_PATTERN = new RegExp(
   `${SKILL_MENTION_SOURCE}${SKILL_TRAILING_BOUNDARY}`,
   "gu",
 );
+
+/** Items that overlap none of the `excluded` ranges, in their original order. */
+function excludeOverlappingRanges<
+  T extends { readonly start: number; readonly end: number },
+>(
+  items: ReadonlyArray<T>,
+  excluded: ReadonlyArray<{ readonly start: number; readonly end: number }>,
+): T[] {
+  if (items.length === 0 || excluded.length === 0) return [...items];
+  const sorted = [...excluded].sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged: Array<{ start: number; end: number }> = [];
+  for (const range of sorted) {
+    const last = merged.at(-1);
+    if (last && range.start < last.end) {
+      if (range.end > last.end) last.end = range.end;
+    } else {
+      merged.push({ start: range.start, end: range.end });
+    }
+  }
+  return items.filter((item) => {
+    let low = 0;
+    let high = merged.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (merged[mid]!.end > item.start) high = mid;
+      else low = mid + 1;
+    }
+    const range = merged[low];
+    return range === undefined || range.start >= item.end;
+  });
+}
+
+/** `items` must be in text order. */
+function excludeMarkdownCode<T extends { readonly start: number; readonly end: number }>(
+  text: string,
+  items: ReadonlyArray<T>,
+): T[] {
+  const last = items.at(-1);
+  if (!last) return [];
+  const lineEnd = text.indexOf("\n", last.end);
+  const source = lineEnd === -1 ? text : text.slice(0, lineEnd);
+  return excludeOverlappingRanges(items, markdownCodeRanges(source));
+}
+
+/** Skills named in Markdown source. In code, `$name` is a variable. */
+export function matchSkillMentions(text: string) {
+  return excludeMarkdownCode(
+    text,
+    Array.from(text.matchAll(SKILL_MENTION_PATTERN), (match) => ({
+      name: match[2] ?? "",
+      start: match.index + (match[1]?.length ?? 0),
+      end: match.index + match[0].length,
+    })),
+  );
+}
+
+/** Rewrites the skills `matchSkillMentions` finds; `undefined` keeps one as written. */
+export function replaceSkillMentions(text: string, replace: (name: string) => string | undefined) {
+  let result = "";
+  let cursor = 0;
+  for (const { name, start, end } of matchSkillMentions(text)) {
+    result += text.slice(cursor, start) + (replace(name) ?? text.slice(start, end));
+    cursor = end;
+  }
+  return result + text.slice(cursor);
+}
+
 // Markers that wrap a formula from the left: `($x$)`, `（$x$）`, `**$a + b$**`.
 const FORMULA_OPEN_MARKERS = "(（*~";
 const WRAPPED_FORMULA_REGEX = /\$\$[^$]+\$\$|\$(?!\s)[^$\r\n]*[^$\s]\$/y;
@@ -302,7 +369,7 @@ export function collectComposerInlineTokens(
   text: string,
   options: CollectComposerInlineTokensOptions = {},
 ): ReadonlyArray<ComposerInlineToken> {
-  const matches = collectMentionTokens(text);
+  const found = collectMentionTokens(text);
 
   // `$` is the only ASCII currency symbol (`\p{Sc}`); skip regex scan for plain ASCII without `$`.
   let mayHaveSkill = text.includes("$");
@@ -324,7 +391,7 @@ export function collectComposerInlineTokens(
       }
       const start = (match.index ?? 0) + prefix.length;
       const end = start + fullMatch.length - prefix.length;
-      matches.push({
+      found.push({
         type: "skill",
         value,
         source: text.slice(start, end),
@@ -338,14 +405,23 @@ export function collectComposerInlineTokens(
     if (
       token.end === text.length &&
       text.slice(token.start, token.end) === token.source &&
-      !matches.some(
+      !found.some(
         (match) =>
           match.type === token.type && match.start === token.start && match.end === token.end,
       )
     ) {
-      matches.push(token);
+      found.push(token);
     }
   }
+
+  // Before the formula scan, which a text whose only tokens are variables in code then skips.
+  const matches = [
+    ...found.filter((token) => token.type !== "skill"),
+    ...excludeMarkdownCode(
+      text,
+      found.filter((token) => token.type === "skill"),
+    ),
+  ];
 
   // TeX can contain literal skill and file tokens, especially inside \text{}.
   // They remain formula source rather than becoming composer context chips.
@@ -354,11 +430,9 @@ export function collectComposerInlineTokens(
     matches.length > 0 && options.findMath
       ? composerMathRanges(text, options.findMath, matches)
       : [];
-  const sorted = matches
-    .filter(
-      (match) => !math.some((formula) => match.start < formula.end && match.end > formula.start),
-    )
-    .sort((left, right) => left.start - right.start || right.end - left.end);
+  const sorted = excludeOverlappingRanges(matches, math).sort(
+    (left, right) => left.start - right.start || right.end - left.end,
+  );
   const resolved: ComposerInlineToken[] = [];
   let cursor = 0;
   let lineStart = 0;
