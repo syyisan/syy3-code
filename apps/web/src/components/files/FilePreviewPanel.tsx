@@ -95,7 +95,7 @@ import { FILE_PREVIEW_DIALOG_ID } from "~/lib/previewFocus";
 import { requestWorkspaceFocus } from "~/lib/workspaceFocus";
 import type { ChatFileAttachment } from "~/types";
 import { isHostPath } from "@t3tools/shared/path";
-import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
+import { resolveLiteralFilePath } from "@t3tools/shared/fileLinks";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
@@ -1972,7 +1972,7 @@ export default function FilePreviewPanel({
     breadcrumbPath === ""
       ? cwd
       : relativePath && attachment === undefined
-        ? resolvePathLinkTarget(relativePath, cwd)
+        ? resolveLiteralFilePath(relativePath, cwd)
         : null;
   const downloadFile = useFileDownload(environmentId);
   // PDFs, large text, and binary or document files render their own Save button.
@@ -2302,6 +2302,7 @@ export default function FilePreviewPanel({
         >
           {keptDocuments.map((path) => {
             const shown = path === previewPath;
+            const documentPath = resolveLiteralFilePath(path, cwd);
             return (
               <KeptWorkspaceDocument
                 key={path}
@@ -2311,13 +2312,13 @@ export default function FilePreviewPanel({
               >
                 {(revision) => (
                   <WorkspaceDocumentPreview
-                    key={`${environmentId}:${threadRef.threadId}:${resolvePathLinkTarget(path, cwd)}`}
+                    key={`${environmentId}:${threadRef.threadId}:${documentPath}`}
                     environmentId={environmentId}
                     threadRef={threadRef}
                     draft={draft}
                     document
                     sourceOnly={false}
-                    absolutePath={resolvePathLinkTarget(path, cwd)}
+                    absolutePath={documentPath}
                     workspaceRoot={cwd}
                     name={path.split(/[\\/]/).at(-1) || path}
                     workspaceMutationId={revision.workspaceMutationId}
