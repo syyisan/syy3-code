@@ -1032,7 +1032,10 @@ export interface ClaudeAgentSdkQuerySession {
   readonly backgroundTasks: (
     toolUseId: string,
   ) => Effect.Effect<boolean, ClaudeAgentSdkQueryRunnerError>;
-  /** True when Claude confirms, or refuses and all it sent before that is handled. */
+  /**
+   * True only when Claude confirms it will not run the prompt. It also refuses one it has taken but
+   * not reported yet, so a refusal resolves once all it sent before is handled and proves nothing.
+   */
   readonly withdrawPrompt?: (
     uuid: string,
   ) => Effect.Effect<boolean, ClaudeAgentSdkQueryRunnerError>;
@@ -2742,7 +2745,7 @@ export const layerQueryRunner: Layer.Layer<
               const queue: object = Reflect.get(queryRuntime, "inputStream");
               Reflect.apply(Reflect.get(queue, "enqueue"), queue, [marker]);
               await caughtUp;
-              return true;
+              return false;
             },
             catch: (cause) => queryRunnerError(cause, "withdrawPrompt"),
           }),
@@ -12636,7 +12639,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           context: ActiveClaudeTurnContext,
           messageId: MessageId,
           status: "pending" | "completed" | "cancelled",
-          atPromptStart = false,
+          detail: { readonly atPromptStart?: true; readonly unconfirmed?: true } = {},
         ) =>
           emitProviderEvent({
             type: "steer.updated",
@@ -12645,7 +12648,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             runId: context.input.runId,
             messageId,
             status,
-            ...(atPromptStart ? { atPromptStart: true } : {}),
+            ...detail,
           });
 
         /** The reply a successful result carries, unless it only repeats a notice. */
@@ -12733,7 +12736,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               context,
               steer.messageId,
               "completed",
-              message.type !== "result",
+              message.type === "result" ? {} : { atPromptStart: true },
             );
           }
           if (
@@ -12769,6 +12772,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           readonly threadDisposition?: "reusable" | "broken";
           readonly result?: SDKResultMessage;
           readonly promptDropped?: boolean;
+          /** Claude never said what became of the steers still pending. */
+          readonly steersUnconfirmed?: true;
         }) {
           // A turn stopped by the retry budget settles as failed with the retry's error.
           const retryBudgetFailure = requested.context.retryBudgetFailure;
@@ -12811,7 +12816,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             yield* emitSteerStatus(
               input.context,
               messageId,
-              input.status === "completed" ? "completed" : "cancelled",
+              input.status === "completed" && !input.steersUnconfirmed ? "completed" : "cancelled",
+              input.steersUnconfirmed ? { unconfirmed: true } : {},
             );
           }
           if (input.context.compaction?.status === "running") {
@@ -16346,7 +16352,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   yield* Effect.sleep(CLAUDE_WAKE_TURN_START_DEADLINE);
                   if ([...context.pendingSteers.keys()].some((uuid) => !waited.has(uuid))) continue;
                   if (!(yield* waiting)) return;
-                  // Without an answer Claude may still run the steer, so it is not sent again.
+                  // Without a confirmation Claude may still run the steer, so a person's is reported
+                  // and not sent again.
                   const withdrawn = yield* Effect.filter(waited, (uuid) =>
                     (liveQuery.query.withdrawPrompt?.(uuid) ?? Effect.succeed(false)).pipe(
                       Effect.timeout("10 seconds"),
@@ -16368,6 +16375,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                         status: "completed",
                         completedAt: yield* DateTime.now,
                         result: message,
+                        steersUnconfirmed: true,
                       });
                     }),
                   );
