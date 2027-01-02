@@ -29,7 +29,12 @@ const host = vi.hoisted(() => ({
   busy: 0,
   reads: 0,
   load: 0,
-  disk: { bavail: 512 * 1024 * 1024, blocks: 1024 * 1024 * 1024, bsize: 512 },
+  disk: { bavail: 512 * 1024 * 1024, blocks: 1024 * 1024 * 1024, bsize: 512 } as {
+    bavail: number;
+    blocks: number;
+    bsize: number;
+    frsize?: number;
+  },
   worktreesDisk: null as { bavail: number; blocks: number; bsize: number } | null,
   disksByPath: {} as Record<string, { bavail: number; blocks: number; bsize: number }>,
   hungStatfsPaths: new Set<string>(),
@@ -1389,6 +1394,26 @@ describe("HostResources pressure on Linux", () => {
             }),
           ),
         ),
+      ),
+    ),
+  );
+
+  it.effect("measures a nearly full disk whose transfer size is larger than its blocks", () =>
+    Effect.gen(function* () {
+      setup();
+      host.disk = {
+        bavail: GiB / 4096,
+        blocks: (100 * GiB) / 4096,
+        bsize: 1024 * 1024,
+        frsize: 4096,
+      };
+      const pressure = yield* (yield* HostResources.HostResources).readPressure;
+      expect(pressure).toMatchObject({ disk: "severe", diskFreeBytes: GiB });
+    }).pipe(
+      Effect.provide(
+        pressured({
+          "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
+        }),
       ),
     ),
   );

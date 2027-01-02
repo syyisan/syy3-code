@@ -19,6 +19,7 @@ import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import { fileSystemBlockSize } from "../fileSystemBlockSize.ts";
 import * as LegacyV1ThreadImporter from "../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { layerEventSink } from "../orchestration-v2/runtimeLayer.ts";
@@ -126,7 +127,7 @@ const fingerprint = (database: string) =>
 
 export const freeBytesOf = (directory: string) => {
   const stats = NodeFS.statfsSync(directory);
-  return stats.bavail * stats.bsize;
+  return stats.bavail * fileSystemBlockSize(stats);
 };
 
 const canRead = (path: string) => {
