@@ -7599,6 +7599,16 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.deepInclude(source.files?.[0], { path: "sub", additions: 1, deletions: 1 });
         assert.include(source.diff, `-Subproject commit ${oldSha}`);
         assert.include(source.diff, `+Subproject commit ${newSha}`);
+
+        // The branch diff shows it too. An empty folder is how Git leaves an uncloned submodule.
+        yield* (yield* FileSystem.FileSystem).makeDirectory(NodePath.join(cwd, "sub"));
+        const baseSha = yield* git(cwd, ["rev-parse", "HEAD~1"]);
+        yield* writeTextFile(cwd, ".gitmodules", '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n');
+        const branch = (yield* driver.getReviewDiffPreview({ cwd, baseRef: baseSha })).sources.find(
+          (candidate) => candidate.kind === "branch-range",
+        )!;
+        assert.include(branch.diff, `-Subproject commit ${oldSha}`);
+        assert.include(branch.diff, `+Subproject commit ${newSha}`);
       }),
     );
 
