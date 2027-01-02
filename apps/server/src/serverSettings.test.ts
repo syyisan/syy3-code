@@ -5,6 +5,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   globalIdleCompaction,
   InferenceServerId,
+  MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
   type ManagedPolicyDocument,
   type McpServerConfig,
   type McpServerOAuth,
@@ -4813,6 +4814,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
 
         const settings = yield* service.getSettings;
         assert.isNull(settings.worktreeCleanup);
+        assert.equal(settings.workflowSkippedRunsKept, MAX_WORKFLOW_SKIPPED_RUNS_KEPT);
         assert.deepEqual(settings.storageCleanup, {
           worktreeKeepWhen: "any-local-files",
           worktreeAfterDays: null,
