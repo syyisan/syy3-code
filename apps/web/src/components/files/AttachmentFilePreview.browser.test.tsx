@@ -3144,33 +3144,39 @@ it("finds text in a rendered Markdown attachment while focus is on the panel hea
 });
 
 it("finds a typeset formula in a rendered Markdown attachment and tints it whole", async () => {
-  const file = new Blob(["Energy $E = mc^2$ holds.\n\nThen $E = mc^2$ again.\n"], {
-    type: "text/markdown",
-  });
-  await using screen = await render(
-    <div data-preview-panel-mode="inline">
-      <AttachmentFilePreview
-        name="math.md"
-        mimeType={file.type}
-        sizeBytes={file.size}
-        file={file}
-      />
-    </div>,
-  );
-  const formulas = () => [
-    ...screen.container.querySelectorAll<HTMLElement>('[data-markdown-math="inline"]'),
-  ];
-  await vi.waitFor(() => expect(formulas()).toHaveLength(2));
-  (screen.getByRole("button", { name: "Show markdown source" }).element() as HTMLElement).focus();
-  await userEvent.keyboard("{ControlOrMeta>}f{/ControlOrMeta}");
-  await screen.getByRole("searchbox", { name: "Find in file" }).fill("E = mc^2");
-  await expect.element(screen.getByRole("search")).toHaveTextContent("1/2");
-  const tints = () => formulas().map((formula) => formula.dataset.fileFindMatch);
-  await vi.waitFor(() => expect(tints()).toEqual(["active", "match"]));
-  await userEvent.keyboard("{Enter}");
-  await vi.waitFor(() => expect(tints()).toEqual(["match", "active"]));
-  await userEvent.keyboard("{Escape}");
-  await vi.waitFor(() => expect(tints()).toEqual([undefined, undefined]));
+  const previousSettings = getClientSettings();
+  __setClientSettingsForTests({ ...previousSettings, mathRenderingEnabled: true });
+  try {
+    const file = new Blob(["Energy $E = mc^2$ holds.\n\nThen $E = mc^2$ again.\n"], {
+      type: "text/markdown",
+    });
+    await using screen = await render(
+      <div data-preview-panel-mode="inline">
+        <AttachmentFilePreview
+          name="math.md"
+          mimeType={file.type}
+          sizeBytes={file.size}
+          file={file}
+        />
+      </div>,
+    );
+    const formulas = () => [
+      ...screen.container.querySelectorAll<HTMLElement>('[data-markdown-math="inline"]'),
+    ];
+    await vi.waitFor(() => expect(formulas()).toHaveLength(2));
+    (screen.getByRole("button", { name: "Show markdown source" }).element() as HTMLElement).focus();
+    await userEvent.keyboard("{ControlOrMeta>}f{/ControlOrMeta}");
+    await screen.getByRole("searchbox", { name: "Find in file" }).fill("E = mc^2");
+    await expect.element(screen.getByRole("search")).toHaveTextContent("1/2");
+    const tints = () => formulas().map((formula) => formula.dataset.fileFindMatch);
+    await vi.waitFor(() => expect(tints()).toEqual(["active", "match"]));
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(tints()).toEqual(["match", "active"]));
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() => expect(tints()).toEqual([undefined, undefined]));
+  } finally {
+    __setClientSettingsForTests(previousSettings);
+  }
 });
 
 it("keeps a workspace PDF open across URL renewals and reloads it when the file changes", async () => {
