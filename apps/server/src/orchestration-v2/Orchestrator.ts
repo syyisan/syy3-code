@@ -14624,11 +14624,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     ) {
       const projection = yield* projectionStore
-        .getThreadRecords(
-          command.threadId,
-          ["runs", "nodes", "turnItems", "attempts", "providerTurns"],
-          { turnItemTypes: ["handoff_request"], messageRoles: [] },
-        )
+        .getRunCardRecords(command.threadId, command.runId, command.nodeId, "handoff_request")
         .pipe(
           Effect.mapError(
             (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
@@ -19619,6 +19615,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         delegatedTaskMessagesOnly: true,
         turnItemTypes: ["user_message", "notification"],
         turnItemStatuses: ["pending"],
+        omitSettledSubagents: true,
       },
     );
 
@@ -22799,6 +22796,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           runtimeRequestStatuses: ["pending"],
           turnItemTypes: ["user_message", "notification"],
           turnItemStatuses: ["pending"],
+          omitSettledSubagents: true,
+          providerThreadsWithPendingBackgroundTasksOnly: true,
         },
       );
       const { limitedRunIds, subagents } = yield* readDelegatedWaitState(childThreadId, records);
@@ -22909,7 +22908,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .getThreadRecords(
             command.threadId,
             ["runs", "messages", "subagents", "providerThreads", "runtimeRequests"],
-            { messageRoles: ["user"], runtimeRequestStatuses: ["pending"] },
+            {
+              messageRoles: ["user"],
+              runtimeRequestStatuses: ["pending"],
+              omitSettledSubagents: true,
+              providerThreadsWithPendingBackgroundTasksOnly: true,
+            },
           )
           .pipe(mapDispatchError(command));
         const followUpRun = child.runs
@@ -22948,7 +22952,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               .getThreadRecords(
                 command.threadId,
                 ["runs", "messages", "subagents", "providerThreads"],
-                { messageRoles: ["user"] },
+                {
+                  messageRoles: ["user"],
+                  omitSettledSubagents: true,
+                  providerThreadsWithPendingBackgroundTasksOnly: true,
+                },
               )
               .pipe(mapDispatchError(command));
             const followUpRun = child.runs

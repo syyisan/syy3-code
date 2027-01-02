@@ -17272,7 +17272,16 @@ it.layer(layerSharedApplicationDataPlaneTest)("run output after a stop", (it) =>
       yield* send("before-fresh", { type: "object" });
       yield* complete("before-fresh");
       yield* send("fresh", undefined, true);
+      // Only prompts can say so; the thread's other items, here an unreadable one, are not read.
+      const sql = yield* SqlClient.SqlClient;
+      const unreadable = TurnItemId.make("runtime-layer-owed-output-unreadable");
+      yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id, thread_id, type, status, ordinal, updated_at, payload_json)
+        VALUES (${unreadable}, ${threadId}, 'command_execution', 'completed', 1,
+          '2026-01-01T00:00:00.000Z', '{}')`;
       yield* refused("fresh");
+      yield* sql`DELETE FROM orchestration_v2_projection_turn_items
+        WHERE turn_item_id = ${unreadable}`;
     }),
   );
 

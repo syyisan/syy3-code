@@ -1868,14 +1868,17 @@ export const make = Effect.gen(function* () {
     }),
     mailNext: Effect.fn("WorkflowStore.mailNext")(function* (addresses, passed = new Set()) {
       const at = yield* now;
+      const exclude =
+        passed.size === 0
+          ? sql``
+          : sql`AND signal_id NOT IN (SELECT value FROM json_each(${jsonText([...passed])}))`;
       // One query, so a newer signal to one address does not go before an older one to another.
-      // The first `passed.size + 1` rows hold at least one that was not passed.
-      const rows = yield* sql<MailRow>`
+      const [mail] = yield* sql<MailRow>`
         SELECT signal_id, address, value_json, expires_at, sender_json FROM workflow_mail
         WHERE ${sql.in("address", addresses.map(mailAddress))} AND expires_at > ${at}
-        ORDER BY rowid LIMIT ${passed.size + 1}
+        ${exclude}
+        ORDER BY rowid LIMIT 1
       `.pipe(Effect.orDie);
-      const mail = rows.find((row) => !passed.has(row.signal_id));
       const address = addresses.find((each) => mailAddress(each) === mail?.address);
       if (mail === undefined || address === undefined) return undefined;
       return keptSignal(mail, address);
@@ -1940,13 +1943,12 @@ export const make = Effect.gen(function* () {
       const prefixEnd = prefix === null ? null : prefixUpperBound(prefix);
       const open = (kind: string) =>
         sql`w.signalled_at IS NULL AND w.request_json IS NOT NULL AND json_extract(w.request_json, '$.kind') = ${kind}`;
-      // With no filter that narrows the runs first, start from the open questions, which are
-      // few, rather than probe the waits of every run ever kept. With one, that filter reads less.
+      // A cursor alone can leave most of the history to scan. Start from the open questions
+      // on every page unless another filter narrows the runs first.
       const openQuestionOf = (kind: string) =>
         filter.workflow === undefined &&
         filter.status === undefined &&
         filter.keyPrefix === undefined &&
-        filter.before === undefined &&
         filter.tag === undefined &&
         filter.subject === undefined
           ? sql`r.run_id IN (SELECT w.run_id FROM workflow_waits w WHERE ${open(kind)})`
