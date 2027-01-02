@@ -3034,8 +3034,9 @@ export const layer: Layer.Layer<
                   ))))
           ) {
             // Rolled-back turns are no longer in the source conversation, so they cannot bound a fork.
+            const forkSourceAttempts = sourceProjection.attempts;
             const rolledBackAttemptIds = new Set(
-              sourceProjection.attempts
+              forkSourceAttempts
                 .filter((attempt) =>
                   sourceProjection.runs.some(
                     (candidate) =>
@@ -3068,6 +3069,21 @@ export const layer: Layer.Layer<
                     Effect.map(({ messages }) => messages.length > 0),
                     Effect.orElseSucceed(() => true),
                   ),
+                readEarlierTurnMessages: (turn) => {
+                  const earlierRunId = forkSourceAttempts.find(
+                    (attempt) => attempt.id === turn.runAttemptId,
+                  )?.runId;
+                  return earlierRunId === undefined
+                    ? Effect.succeed([])
+                    : projectionStore
+                        .getThreadRecords(nativeForkTransfer.sourceThreadId, ["messages"], {
+                          messageRunIds: [earlierRunId],
+                        })
+                        .pipe(
+                          Effect.map(({ messages }) => messages),
+                          Effect.orElseSucceed(() => []),
+                        );
+                },
                 sourceProviderTurns: sourceProjection.providerTurns.filter(
                   (turn) =>
                     turn.runAttemptId === null || !rolledBackAttemptIds.has(turn.runAttemptId),
