@@ -6545,6 +6545,22 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("lists every commit when the repository has no base branch", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        yield* git(cwd, ["branch", "-M", "solo"]);
+        yield* git(cwd, ["commit", "--allow-empty", "-m", "second"]);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        const result = yield* driver.getReviewBranchCommits({ cwd });
+        assert.deepStrictEqual(
+          result.commits.map((commit) => commit.sha),
+          (yield* git(cwd, ["rev-list", "HEAD"])).split("\n"),
+        );
+      }),
+    );
+
     it.effect("reads commit subjects as UTF-8 whatever the log output encoding", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
