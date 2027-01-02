@@ -405,6 +405,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1167 委譲したタスク、エージェントが起動するスレッド、MCP ハンドラー](upstream-ledger/syy3-1167-delegation.md)
 - [#1166・#1168 0.1.18 の残り、停止まわり](upstream-ledger/syy3-1166-stop.md)
 - [#1168 使用量の集計と、プロバイダーの更新](upstream-ledger/syy3-1168-usage.md)
+- [#1168 Claude・Codex のアダプターと使用量（1.2.2-rc.8 の 1 回目）](upstream-ledger/syy3-1168-rc8-1.md)
 - [#1208 0.1.18 の残り、束 B: プロバイダー](upstream-ledger/syy3-1208-b.md)
 - [#1167 別のマシンへのスレッドの移動](upstream-ledger/syy3-1167-handoff.md)
 - [#1208 0.1.18 の残り、束 D: GitLab・GitHub、内蔵ブラウザー、入力欄、タイムライン](upstream-ledger/syy3-1208-d.md)
