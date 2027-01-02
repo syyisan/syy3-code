@@ -261,6 +261,11 @@ export class TaskFolders extends Context.Service<
       readonly root: string;
       readonly force: boolean;
       readonly forget: boolean;
+      /**
+       * The branch of the thread that can bring the folder back. A project's layout command rebuilds
+       * every checkout on it, so nothing goes while another checkout holds it.
+       */
+      readonly resumeBranch?: string | null | undefined;
       /** Anything but permitted leaves the project's teardown command out. */
       readonly projectCommands: ProjectCommandsNow;
       readonly deleteBranch?: string | undefined;
@@ -1559,9 +1564,32 @@ const make = Effect.gen(function* () {
     yield* findWork;
     const keptBefore = keptWork();
     if (keptBefore !== null) return keptBefore;
-    const inspect = (checkout: TaskFolderCheckout, phase: "teardown" | "remove") =>
-      input.inspect?.(checkout, phase) ??
-      Effect.succeed({ keep: null, force: input.force, allowUntracked: false });
+    const resumeBranch =
+      input.resumeBranch && (yield* worktreeLayout(taskFolder.projectRoot))?.create !== undefined
+        ? input.resumeBranch
+        : null;
+    const realKey = (target: string) =>
+      fileSystem.realPath(target).pipe(
+        Effect.orElseSucceed(() => target),
+        Effect.map(checkoutKey),
+      );
+    const inspect = Effect.fnUntraced(function* (
+      checkout: TaskFolderCheckout,
+      phase: "teardown" | "remove",
+    ) {
+      const inspection = yield* (
+        input.inspect?.(checkout, phase) ??
+        Effect.succeed({ keep: null, force: input.force, allowUntracked: false })
+      );
+      if (inspection.keep !== null || resumeBranch === null) return inspection;
+      const holder = yield* gitDriver
+        .readBranchWorktree(checkout.repositoryPath, resumeBranch)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (holder === null) return { ...inspection, keep: "could not check the thread's branch" };
+      if (holder !== "" && (yield* realKey(holder)) !== (yield* realKey(checkout.worktreePath)))
+        return { ...inspection, keep: "thread's branch is checked out in another worktree" };
+      return inspection;
+    });
     // The project's own teardown goes first; what it leaves is removed below as usual. Only when
     // every checkout may go: the command cannot be told which ones to keep.
     const layout = laidOut

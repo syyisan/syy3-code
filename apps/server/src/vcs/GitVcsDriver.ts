@@ -745,6 +745,11 @@ export class GitVcsDriver extends Context.Service<
       cwd: string,
       include?: (worktree: string) => boolean,
     ) => Effect.Effect<string[], GitCommandError>;
+    /** The checkout holding this local branch, "" when free, null when Git cannot tell. */
+    readonly readBranchWorktree: (
+      cwd: string,
+      branch: string,
+    ) => Effect.Effect<string | null, GitCommandError>;
     readonly deleteLocalBranch: (
       input: GitDeleteLocalBranchInput,
     ) => Effect.Effect<void, GitCommandError>;

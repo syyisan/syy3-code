@@ -6633,6 +6633,7 @@ describe("settled worktree rechecks", () => {
             }),
           remove: (input) =>
             Effect.gen(function* () {
+              expect(input.resumeBranch).toBe("feature");
               const verdict = yield* input.inspect!(
                 {
                   worktreePath: fixture.worktree,
