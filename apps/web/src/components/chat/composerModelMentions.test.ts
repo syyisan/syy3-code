@@ -1,5 +1,5 @@
 import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
-import { DEFAULT_CLIENT_SETTINGS, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import { expect, it } from "vite-plus/test";
 
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
@@ -57,8 +57,7 @@ it("excludes a thread's hidden model from @ suggestions while keeping it in pick
     ],
   };
   const settings = {
-    ...DEFAULT_CLIENT_SETTINGS,
-    ...DEFAULT_SERVER_SETTINGS,
+    ...DEFAULT_UNIFIED_SETTINGS,
     providerModelPreferences: {
       [work]: { hiddenModels: ["gpt-5.4"], modelOrder: [] },
     },
