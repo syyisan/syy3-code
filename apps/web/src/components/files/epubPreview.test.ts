@@ -258,7 +258,7 @@ describe("openEpub", () => {
       .file("b.css", "p{margin:0}")
       .file("c.css", "p{padding:0}");
     const page = await (await openEpub(archive)).page(0);
-    expect(page.styles.map((style) => style.css)).toEqual([
+    expect(page.styles?.map((style) => style.css)).toEqual([
       "p{color:red}",
       "p{margin:0}",
       "p{padding:0}",
