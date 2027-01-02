@@ -14372,6 +14372,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             text,
             turnInput.message.attachments,
           );
+          let steeredTurn: ActiveAcpTurn | undefined;
           const dispatch = yield* runtimeTransitionPermit.withPermit(
             Effect.gen(function* () {
               const context = yield* Ref.get(activeTurn);
@@ -14394,6 +14395,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   detail: `Provider turn ${turnInput.providerTurnId} is not active and cannot be steered.`,
                 });
               }
+              steeredTurn = context;
               const generation = yield* Ref.get(runtimeCallbackGeneration);
               const checkPromptOutcome =
                 flavor.watchPromptOutcome === undefined
@@ -14403,6 +14405,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       context.turnOutcomeCheck,
                     );
               const dispatched = yield* Deferred.make<void, never>();
+              // The server resends a declined steer, so the steer is either sent or withdrawn.
+              let sendState: "unsent" | "sent" | "withdrawn" = "unsent";
+              const claimSend = () => {
+                if (sendState === "withdrawn") return false;
+                sendState = "sent";
+                return true;
+              };
               let pendingSteer: PendingPromptSteer | undefined;
               const steered = yield* runRuntimeCallbackAtGeneration(
                 generation,
@@ -14523,6 +14532,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       return yield* runtime.prompt(payload, {
                         dispatched,
                         released: releasedForSteer,
+                        claimSend,
                       });
                     }
                     const attempt = yield* Deferred.make<void, never>();
@@ -14532,7 +14542,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       Effect.forkIn(sessionScope),
                     );
                     return yield* runtime
-                      .prompt(payload, { dispatched: attempt, released: releasedForSteer })
+                      .prompt(payload, {
+                        dispatched: attempt,
+                        released: releasedForSteer,
+                        claimSend,
+                      })
                       .pipe(
                         Effect.ensuring(
                           Deferred.isDone(attempt).pipe(
@@ -14641,7 +14655,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               // The provider prompt lives on if its caller stops waiting for dispatch.
               return yield* Effect.raceFirst(
                 Deferred.await(dispatched).pipe(Effect.as(true)),
-                Deferred.await(context.completed).pipe(Effect.andThen(Deferred.isDone(dispatched))),
+                Deferred.await(context.completed).pipe(
+                  Effect.andThen(Deferred.isDone(dispatched)),
+                  Effect.map((done) => {
+                    if (done || sendState === "sent") return true;
+                    sendState = "withdrawn";
+                    return false;
+                  }),
+                ),
               ).pipe(
                 Effect.tap((accepted) =>
                   Effect.gen(function* () {
@@ -14668,6 +14689,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             }),
           );
           if (dispatch === undefined || !(yield* Fiber.join(dispatch))) {
+            // The turn ended before the steer went out, so it can still run as its own turn. Stop
+            // ends the turn for the message too.
+            if (steeredTurn?.interrupted !== true) {
+              return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                driver,
+                providerThreadId: turnInput.providerThread.id,
+                providerTurnId: turnInput.providerTurnId,
+              });
+            }
             return yield* new ProviderAdapter.ProviderAdapterProtocolError({
               driver,
               detail: `Provider turn ${turnInput.providerTurnId} ended before it could be steered.`,

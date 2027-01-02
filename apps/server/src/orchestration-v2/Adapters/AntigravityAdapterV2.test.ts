@@ -2682,6 +2682,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   const prompts: Array<{
     readonly prompt: ReadonlyArray<EffectAcpSchema.ContentBlock>;
     readonly released: Deferred.Deferred<void> | undefined;
+    readonly claimSend: (() => boolean) | undefined;
   }> = [];
   const steered = yield* Deferred.make<void>();
   const releaseSteer = yield* Deferred.make<void>();
@@ -2738,7 +2739,11 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
             }).pipe(Effect.andThen(runtime.handleRequestPermission(handler))),
           prompt: (payload, promptOptions) =>
             Effect.gen(function* () {
-              prompts.push({ prompt: payload.prompt, released: promptOptions?.released });
+              prompts.push({
+                prompt: payload.prompt,
+                released: promptOptions?.released,
+                claimSend: promptOptions?.claimSend,
+              });
               if (prompts.length > 1 && options?.steerDispatchGate !== undefined) {
                 yield* Deferred.succeed(options.steerDispatchGate.reached, undefined);
                 yield* Deferred.await(options.steerDispatchGate.release);
@@ -4072,53 +4077,87 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
-  it.effect("rejects a steer that has yet to dispatch when the silent turn times out", () =>
-    Effect.gen(function* () {
-      const steerDispatchGate = {
-        reached: yield* Deferred.make<void>(),
-        release: yield* Deferred.make<void>(),
-      };
-      const opened = yield* openSessionWithRunningCommand(
-        {},
-        undefined,
-        { agentVersion: "1.5.11", holdsFirstPrompt: true },
-        { initialToolCalls: [], steerDispatchGate },
-      );
-      yield* opened.startTurn(1, false);
-      const began = yield* opened.until(
-        (event) =>
-          event.type === "turn_item.updated" && event.turnItem.type === "assistant_message",
-      );
-      const running = began.find((event) => event.type === "provider_turn.updated");
-      if (running === undefined) throw new Error("Missing provider turn");
-      const terminal = yield* opened.throughTerminal.pipe(
-        Effect.forkScoped({ startImmediately: true }),
-      );
+  /** A steer waits to go out one minute before the silent turn times out. */
+  const steerBeforeDeadline = Effect.gen(function* () {
+    const steerDispatchGate = {
+      reached: yield* Deferred.make<void>(),
+      release: yield* Deferred.make<void>(),
+    };
+    const opened = yield* openSessionWithRunningCommand(
+      {},
+      undefined,
+      { agentVersion: "1.5.11", holdsFirstPrompt: true },
+      { initialToolCalls: [], steerDispatchGate },
+    );
+    yield* opened.startTurn(1, false);
+    const began = yield* opened.until(
+      (event) => event.type === "turn_item.updated" && event.turnItem.type === "assistant_message",
+    );
+    const running = began.find((event) => event.type === "provider_turn.updated");
+    if (running === undefined) throw new Error("Missing provider turn");
+    const terminal = yield* opened.throughTerminal.pipe(
+      Effect.forkScoped({ startImmediately: true }),
+    );
 
-      yield* TestClock.adjust("14 minutes");
-      const steer = yield* opened.session
-        .steerTurn({
-          threadId: opened.threadId,
-          runId: RunId.make("run-antigravity-wake-1"),
-          providerThread: opened.providerThread,
-          providerTurnId: running.providerTurn.id,
-          message: {
-            createdBy: "user",
-            creationSource: "web",
-            messageId: MessageId.make("check-in-before-deadline"),
-            text: "Are you still working?",
-            attachments: [],
-          },
-        })
-        .pipe(Effect.exit, Effect.forkScoped({ startImmediately: true }));
-      yield* Deferred.await(steerDispatchGate.reached);
+    yield* TestClock.adjust("14 minutes");
+    const steer = yield* opened.session
+      .steerTurn({
+        threadId: opened.threadId,
+        runId: RunId.make("run-antigravity-wake-1"),
+        providerThread: opened.providerThread,
+        providerTurnId: running.providerTurn.id,
+        message: {
+          createdBy: "user",
+          creationSource: "web",
+          messageId: MessageId.make("check-in-before-deadline"),
+          text: "Are you still working?",
+          attachments: [],
+        },
+      })
+      .pipe(Effect.forkScoped({ startImmediately: true }));
+    yield* Deferred.await(steerDispatchGate.reached);
+    return { opened, steer, terminal, providerTurnId: running.providerTurn.id };
+  });
+
+  // regression: the steer failed instead of being declined, so the server dropped the message
+  it.effect("declines a steer that has yet to dispatch when the silent turn times out", () =>
+    Effect.gen(function* () {
+      const { steer, terminal, opened } = yield* steerBeforeDeadline;
 
       yield* TestClock.adjust("1 minute");
       assert.isDefined(terminal.pollUnsafe());
       const failed = (yield* Fiber.join(terminal)).at(-1);
       assert.equal(failed?.type === "turn.terminal" && failed.status, "failed");
       assert.isDefined(steer.pollUnsafe(), "a steer awaiting dispatch should end with the turn");
-      assert.isTrue(Exit.isFailure(yield* Fiber.join(steer)));
+      const declined = yield* Fiber.join(steer).pipe(Effect.flip);
+      assert.equal(declined._tag, "ProviderAdapterSteerDeclinedError");
+      // The server resends the declined message, so this prompt must not go out as well.
+      assert.isFalse(opened.prompts.at(-1)?.claimSend?.());
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("does not hand a steer back for resending when Stop ends its turn", () =>
+    Effect.gen(function* () {
+      const { opened, steer, providerTurnId } = yield* steerBeforeDeadline;
+      yield* opened.session.interruptTurn({
+        providerThread: opened.providerThread,
+        providerTurnId,
+        requestRuntimeRestart: true,
+      });
+      const stopped = yield* Fiber.join(steer).pipe(Effect.flip);
+      assert.notEqual(stopped._tag, "ProviderAdapterSteerDeclinedError");
+      assert.isFalse(opened.prompts.at(-1)?.claimSend?.());
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("counts a steer as taken when it went out just before the turn ended", () =>
+    Effect.gen(function* () {
+      const { opened, steer, terminal } = yield* steerBeforeDeadline;
+      assert.isTrue(opened.prompts.at(-1)?.claimSend?.());
+      yield* TestClock.adjust("1 minute");
+      const failed = (yield* Fiber.join(terminal)).at(-1);
+      assert.equal(failed?.type === "turn.terminal" && failed.status, "failed");
+      yield* Fiber.join(steer);
     }).pipe(Effect.provide(layerSession)),
   );
 
