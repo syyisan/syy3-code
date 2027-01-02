@@ -3971,6 +3971,11 @@ it.effect("a daily schedule saved in another time zone moves to its time here", 
     assert.lengthOf(yield* boot(swept, standup), 1);
     yield* TestClock.setTime(Date.parse(tomorrow!.next_at) + 60_000);
     assert.lengthOf(yield* boot(swept, standup), 1);
+    // Same crash, but the first sweep is at 09:01 here, inside the catch-up window.
+    const nextDay = yield* saved;
+    yield* db((sql) => sql`UPDATE workflow_triggers SET next_at = ${started}`);
+    assert.lengthOf(yield* boot(swept, standup), 1);
+    assert.deepStrictEqual(yield* saved, nextDay);
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
