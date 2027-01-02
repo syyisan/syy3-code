@@ -9,6 +9,8 @@ export function queuedRunCancellationEvents(
   projection: Pick<OrchestrationV2ThreadProjection, "nodes" | "attempts">,
   run: OrchestrationV2Run,
   now: DateTime.Utc,
+  // A run dropped on an idle thread never ran: given the previous turn's end, that turn stays latest.
+  endedAt?: DateTime.Utc | null,
 ): ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">> {
   const rootNode = projection.nodes.find((node) => node.id === run.rootNodeId);
   const attempt = projection.attempts.find((candidate) => candidate.id === run.activeAttemptId);
@@ -20,7 +22,7 @@ export function queuedRunCancellationEvents(
       ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
       providerInstanceId: run.providerInstanceId,
       occurredAt: now,
-      payload: { ...run, status: "cancelled", queuePosition: null, completedAt: now },
+      payload: { ...run, status: "cancelled", queuePosition: null, completedAt: endedAt ?? now },
     },
   ];
   if (attempt !== undefined && rootNode !== undefined) {

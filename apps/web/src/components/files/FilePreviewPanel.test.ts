@@ -1134,6 +1134,15 @@ Third}`;
           cells: [
             { cell_type: "markdown", source: ["# Results"] },
             {
+              cell_type: "markdown",
+              source: ["![plot](attachment:plot.png)"],
+              attachments: {
+                "plot.png": { "image/png": ["iVBORw0KGgoAAAAN\n", "SUhEUgAAAAIAAAAB"] },
+                "damaged.png": { "image/png": "not base64" },
+                "large.png": { "image/png": "a".repeat(4 * 1024 * 1024 + 4) },
+              },
+            },
+            {
               cell_type: "code",
               source: ["print(42)"],
               outputs: [
@@ -1185,6 +1194,18 @@ Third}`;
                     "text/plain": "SVG with entities",
                   },
                 },
+                {
+                  data: {
+                    "image/png": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAAB",
+                    "text/plain": "cut-off PNG label",
+                  },
+                },
+                {
+                  data: {
+                    "image/png": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAAB",
+                    "text/plain": "a".repeat(256_001),
+                  },
+                },
               ],
             },
           ],
@@ -1196,6 +1217,12 @@ Third}`;
       language: "python",
       cells: [
         { kind: "markdown", source: "# Results", outputs: [] },
+        {
+          kind: "markdown",
+          source: "![plot](attachment:plot.png)",
+          images: new Map([["plot.png", "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAAB"]]),
+          outputs: [],
+        },
         {
           kind: "code",
           source: "print(42)",
@@ -1220,6 +1247,16 @@ Third}`;
             },
             { kind: "text", text: "cut-off SVG label" },
             { kind: "text", text: "SVG with entities" },
+            {
+              kind: "image",
+              text: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAAB",
+              fallback: "cut-off PNG label",
+            },
+            {
+              kind: "image",
+              text: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAAB",
+              fallback: "",
+            },
           ],
         },
       ],
@@ -1400,7 +1437,7 @@ Third}`;
       return result.cells[0]!.outputs;
     };
     expect(outputs(image(20))).toEqual([
-      { kind: "image", text: `data:image/jpeg;base64,${image(20)}` },
+      { kind: "image", text: `data:image/jpeg;base64,${image(20)}`, fallback: "Photo" },
     ]);
     expect(outputs(image(60_000))).toEqual([{ kind: "text", text: "Photo" }]);
   });

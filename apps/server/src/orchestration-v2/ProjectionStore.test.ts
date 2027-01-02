@@ -70,6 +70,7 @@ import {
 } from "./threadHistoryPaging.ts";
 import { buildBoundedThreadStreamSnapshot } from "./ThreadStream.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { makeTurnItem, turnItemUpdatedEvent } from "./testkit/PersistenceFixtures.ts";
 
 import { layerReaderDatabase, traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 
@@ -3011,7 +3012,11 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
     ["no-delivery", settledRun, "interrupted", null],
     ["running", settledRun, "running", null],
     ["active-run-delivered", activeRun, "completed", "delivered"],
+    ["native", settledRun, "completed", null],
+    ["active-run-native", activeRun, "completed", null],
   ] as const;
+  const originOf = (name: string) =>
+    name.endsWith("native") ? ("provider_native" as const) : ("app_owned" as const);
   // A follow-up reuses its task's child thread.
   const childThreadIds: Partial<Record<(typeof subagents)[number][0], ThreadId>> = {
     delivered: ThreadId.make("thread:settled-subagents:child-a"),
@@ -3046,7 +3051,7 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
         completedAt: status === "running" ? null : now,
         updatedAt: now,
         subagentId: id,
-        origin: "app_owned",
+        origin: originOf(name),
         driver,
         providerInstanceId,
         childThreadId,
@@ -3068,7 +3073,7 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
         threadId,
         runId: run.id,
         parentNodeId: run.rootNodeId!,
-        origin: "app_owned",
+        origin: originOf(name),
         createdBy: "agent",
         driver,
         providerInstanceId,
@@ -3128,6 +3133,9 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
         // One settled task ran in a provider session this thread also uses.
         providerSessionId: name === "acknowledged" ? sharedSessionId : null,
         ownerNodeId: null,
+        ...(name === "delivered" || name === "running"
+          ? { pendingBackgroundTasks: [{ taskId: `task:${name}`, kind: "command" }] }
+          : {}),
         nativeThreadRef: null,
         nativeConversationHeadRef: null,
         lastRunOrdinal: null,
@@ -3144,7 +3152,14 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
     (provider_session_id, thread_id) VALUES (${sharedSessionId}, ${threadId})`;
   // A command drops the node and the provider thread of each task it drops. The provider thread
   // in the shared session stays: detaching that session probes it for background work.
-  const kept = ["active-run-delivered", "claimed", "no-delivery", "pending-delivery", "running"];
+  const kept = [
+    "active-run-delivered",
+    "active-run-native",
+    "claimed",
+    "no-delivery",
+    "pending-delivery",
+    "running",
+  ];
   const commandTrace = traceSqlStatements();
   const commandRecords = yield* store
     .getThreadRecords(threadId, ["nodes", "providerThreads"], {
@@ -3166,6 +3181,12 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
   assert.lengthOf(
     (yield* store.getThreadRecords(threadId, ["providerThreads"])).providerThreads,
     subagents.length,
+  );
+  assert.deepEqual(
+    (yield* store.getThreadRecords(threadId, ["providerThreads"], {
+      providerThreadsWithPendingBackgroundTasksOnly: true,
+    })).providerThreads.map((thread) => thread.id.split(":").at(-1)),
+    ["delivered", "running"],
   );
   // A dispatch narrows to recent runs and still drops their settled tasks' nodes.
   const dispatchTrace = traceSqlStatements();
@@ -3255,7 +3276,7 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
     subagentNames(
       yield* store.getThreadRecords(threadId, ["subagents"], { omitSettledSubagents: true }),
     ),
-    ["active-run-delivered", "claimed", "no-delivery", "pending-delivery", "running"],
+    kept,
   );
   assert.deepEqual(
     subagentNames(yield* store.getThreadRecords(threadId, ["subagents"])),
@@ -3270,6 +3291,7 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
   });
   assert.deepEqual(subagentNames(forTask), [
     "active-run-delivered",
+    "active-run-native",
     "claimed",
     "delivered",
     "no-delivery",
@@ -6230,6 +6252,40 @@ it.effect("a fork reads older local history without indexing its parent", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("changes a tool's active status without rewriting its position indexes", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:tool-status");
+    const itemId = TurnItemId.make("item:tool-status");
+    const item = makeTurnItem(threadId, itemId, now, {
+      type: "dynamic_tool",
+      toolName: "mcp__test_tool",
+      input: {},
+      status: "running",
+    });
+    yield* store.apply(turnItemUpdatedEvent("event:start", item));
+    yield* sql`
+      CREATE TEMP TRIGGER reject_position_rewrite
+      BEFORE UPDATE OF thread_id, run_id, ordinal ON orchestration_v2_projection_turn_items
+      BEGIN
+        SELECT RAISE(ABORT, 'Tool status changes must reuse the existing position');
+      END
+    `;
+    const statuses = ["pending", "running", "waiting", "running"] as const;
+    for (const [index, status] of statuses.entries()) {
+      const next = { ...item, status, output: { index } };
+      yield* store.apply(turnItemUpdatedEvent(`event:update:${index}`, next));
+      assert.deepEqual(yield* store.getTurnItem({ threadId, itemId }), next);
+      assert.deepEqual(
+        yield* sql`SELECT status FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ${itemId}`,
+        [{ status }],
+      );
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.layer(layerTest)("ProjectionStoreV2", (it) => {
   it.effect("getNodeErrorItems seeks the run instead of walking the whole thread", () =>
     Effect.gen(function* () {
@@ -7419,9 +7475,30 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.deepEqual(yield* read, page);
       }
       {
+        // A long tail of commands must not turn finding one message into a scan of the tail.
+        yield* sql`
+          WITH RECURSIVE tail(n) AS (VALUES(1001) UNION ALL SELECT n+1 FROM tail WHERE n < 5096)
+          INSERT INTO orchestration_v2_projection_turn_items (
+            turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json
+          ) SELECT 'tail:' || n, ${threadId}, n, 'command_execution', 'completed', ${nowIso}, '{}'
+          FROM tail`;
+        const start = pageStatements.length;
+        const latest = yield* recordPageStatements(
+          projectionStore.getTimelinePage(threadId, {
+            view: "messages",
+            beforePosition: Number.POSITIVE_INFINITY,
+            limit: 1,
+          }),
+        );
+        assert.deepEqual(
+          latest.items.map((row) => row.position),
+          [999],
+        );
         const pagePath = "file:/history-page-steps?vfs=memdb";
         using copy = new NodeSqlite.DatabaseSync(pagePath);
         yield* sql`VACUUM INTO ${pagePath}`;
+        yield* sql`DELETE FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ${threadId} AND turn_item_id LIKE 'tail:%'`;
         // Only statements that count positions may grow with the history, and those read an
         // index alone. Every other statement costs the same when the rows below the page are gone.
         const countsPositions = ([query]: readonly [string, ReadonlyArray<unknown>]) =>
@@ -7437,19 +7514,29 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             `${query}\n${plan.join("\n")}`,
           );
         }
-        const rowReads = pageStatements.filter((statement) => !countsPositions(statement));
-        const rowReadSteps = () =>
-          rowReads.reduce((steps, [query, params]) => {
+        const stepsFor = (reads: typeof pageStatements) =>
+          reads.reduce((steps, [query, params]) => {
             const statement = copy.prepare(query);
             statement.all(...(params as ReadonlyArray<NodeSqlite.SQLInputValue>));
             return steps + statement.stat("vmStep");
           }, 0);
-        const fullSteps = rowReadSteps();
+        const counts = pageStatements.slice(start).filter(countsPositions);
+        const tailSteps = stepsFor(counts);
+        const trimTail = copy.prepare(
+          "DELETE FROM orchestration_v2_projection_turn_items WHERE thread_id = ? AND ordinal > ?",
+        );
+        trimTail.run(threadId, 3048);
+        assert.isAtMost(tailSteps, stepsFor(counts) * 1.1);
+        trimTail.run(threadId, 1000);
+        const rowReads = pageStatements
+          .slice(0, start)
+          .filter((statement) => !countsPositions(statement));
+        const fullSteps = stepsFor(rowReads);
         assert.isAbove(fullSteps, 0);
         copy.exec(
           "DELETE FROM orchestration_v2_projection_turn_items WHERE ordinal BETWEEN 2 AND 400",
         );
-        assert.isAtMost(fullSteps, rowReadSteps() * 1.1);
+        assert.isAtMost(fullSteps, stepsFor(rowReads) * 1.1);
       }
       // Rows that a rolled-back run hides below the page still shift every position above them.
       const setOldRunStatus = (status: "rolled_back" | "completed") => sql`
@@ -7992,6 +8079,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         using copy = new NodeSqlite.DatabaseSync(copyPath);
         yield* sql`VACUUM INTO ${copyPath}`;
         assert.isNotEmpty(windowStatements);
+        assert.isFalse(windowStatements.some(([query]) => query.includes("visible_tail")));
         const windowSteps = () =>
           windowStatements.reduce((steps, [query, params]) => {
             const statement = copy.prepare(query);
