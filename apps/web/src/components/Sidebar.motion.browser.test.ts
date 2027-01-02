@@ -54,6 +54,32 @@ describe("sidebar list motion", () => {
     expect(sliding).toEqual([...rows.slice(0, 7), rows[9]]);
   });
 
+  it("shows a row once when its group reopens before the row finished fading out", async () => {
+    await using screen = await render(null);
+    const { list, rows, motion } = createList(screen.container);
+    using _motion = { [Symbol.dispose]: () => motion.dispose() };
+    const makeRow = () => {
+      const row = document.createElement("li");
+      row.style.height = "64px";
+      row.innerHTML = '<div data-sidebar-row="local:thread"></div>';
+      return row;
+    };
+    const first = makeRow();
+    list.insertBefore(first, rows[1]!);
+    motion.update(false);
+    first.remove();
+    motion.update(true);
+    expect(list.querySelectorAll('[data-sidebar-row="local:thread"]')).toHaveLength(1);
+
+    const returned = makeRow();
+    list.insertBefore(returned, rows[1]!);
+    motion.update(true);
+
+    expect([...list.querySelectorAll('[data-sidebar-row="local:thread"]')]).toEqual([
+      returned.firstElementChild,
+    ]);
+  });
+
   it("keeps the release scroll position after a reorder at the bottom of the list", async () => {
     await using screen = await render(null);
     const { viewport, list, motion, scroll } = createList(screen.container);

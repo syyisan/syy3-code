@@ -4109,6 +4109,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
                 type: "multiselect",
                 title: "Pair",
                 minItems: 2,
+                maxItems: 2,
                 options: ["red", "blue", "green"].map((value) => ({ value, label: value })),
               },
             ],
@@ -4135,11 +4136,16 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           : [],
       );
       assert.deepEqual(
-        questions.map((question) => [question.id, question.required, question.minSelections]),
+        questions.map((question) => [
+          question.id,
+          question.required,
+          question.minSelections,
+          question.maxSelections,
+        ]),
         [
-          ["extras", undefined, undefined],
-          ["targets", true, undefined],
-          ["pair", true, 2],
+          ["extras", undefined, undefined, undefined],
+          ["targets", true, undefined, undefined],
+          ["pair", true, 2, 2],
         ],
       );
       const request = events.find((event) => event.type === "runtime_request.updated");
