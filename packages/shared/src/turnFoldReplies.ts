@@ -1,4 +1,4 @@
-import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
+import type { OrchestrationV2TurnItem, RunId } from "@t3tools/contracts";
 import { looksLikeInterimNarration } from "./orchestrationV2Timeline.ts";
 
 type AssistantMessagePhase = Extract<
@@ -29,6 +29,8 @@ export type TurnFoldReplyEntry =
   | {
       readonly kind: "work";
       readonly toolName?: string | undefined;
+      /** A task's own row. A follow-up to a finished task adds one after the turn's answer. */
+      readonly subagent?: true;
       /** How many items the row stands for when the server sent only the first of a long run. */
       readonly count?: number | undefined;
     };
@@ -89,6 +91,7 @@ export function turnItemFoldReplyEntry(
   if (item !== undefined && INTERACTIVE_REQUEST_TYPES.has(item.type)) {
     return { kind: "interactive-pause" };
   }
+  if (item?.type === "subagent") return { kind: "work", subagent: true };
   return {
     kind: "work",
     toolName: item?.type === "dynamic_tool" ? (item.toolName ?? undefined) : undefined,
@@ -163,7 +166,12 @@ export function selectRetainedTurnFoldAssistantIds(
       if (crossedPause || isSubstantiveReply(reply)) retained.add(reply.id);
     }
     if (entry.kind === "wake") {
-      const reply = replyBefore(entries, index, isAsyncAssistantReply);
+      const reply = replyBefore(
+        entries,
+        index,
+        (skipped) =>
+          isAsyncAssistantReply(skipped) || (skipped.kind === "work" && skipped.subagent === true),
+      );
       if (reply !== null && reply.phase !== "commentary" && isSubstantiveReply(reply)) {
         retained.add(reply.id);
       }
@@ -199,4 +207,40 @@ export function selectRetainedTurnFoldAssistantIds(
     retained.add(reply.id);
   }
   return retained;
+}
+
+/** Match wakes to the launching run first. A visible answer starts a new fold for the next
+ * wake, and subsequent brief updates belong to that fold until another answer. */
+export function wakeFoldTargets<Entry>(
+  groups: ReadonlyMap<
+    RunId,
+    {
+      entries: ReadonlyArray<Entry>;
+      wakeSegments: ReadonlyArray<{ startIndex: number; runId: RunId }>;
+    }
+  >,
+  retained: ReadonlySet<string>,
+  replyFor: (entry: Entry) => TurnFoldReplyEntry | null,
+) {
+  const targets = new Map<RunId, RunId>();
+  for (const [runId, group] of groups) {
+    let target = runId;
+    let start = 0;
+    for (const wake of group.wakeSegments) {
+      for (let index = wake.startIndex - 1; index >= start; index--) {
+        const reply = replyFor(group.entries[index]!);
+        if (reply?.kind !== "assistant" || reply.delivery === "async") continue;
+        if (
+          retained.has(reply.id) &&
+          (reply.phase === "final_answer" || isSubstantiveReply(reply))
+        ) {
+          target = wake.runId;
+        }
+        break;
+      }
+      if (target !== runId) targets.set(wake.runId, target);
+      start = wake.startIndex;
+    }
+  }
+  return targets;
 }

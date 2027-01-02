@@ -1,7 +1,11 @@
+import { composerModelMentionsToPlainText } from "@t3tools/client-runtime/composer-model-mentions";
 import type { ThreadId } from "@t3tools/contracts";
+import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
+import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
 import { msg } from "gt-react";
 import {
   formatComposerContextReference,
+  replaceComposerContextReferences,
   toKindScopedComposerContextId,
 } from "@t3tools/shared/composerContextReferences";
 import type { MessageResolver } from "~/i18n/messages";
@@ -93,6 +97,45 @@ export function terminalContextDisplayLabels(
       toKindScopedComposerContextId("terminal", context.id),
       terminalContextDisplayLabel(context, resolve),
     ]),
+  );
+}
+
+const HIDDEN_MODEL_PREFIX = "model\u0000:";
+
+/** The first line of an unsent prompt, with its chips as plain text; empty without any text. */
+function draftPromptPreview(
+  prompt: string,
+  labelFor: Parameters<typeof replaceComposerContextReferences>[1],
+): string {
+  const firstLine = (text: string) => text.trim().split("\n", 1)[0] ?? "";
+  // Only the user's own text names models: chip labels hide `model:` from the scan, and quotes expand after it.
+  const prose = replaceComposerContextReferences(prompt, (reference) =>
+    labelFor(reference).replaceAll("model:", HIDDEN_MODEL_PREFIX),
+  );
+  return firstLine(
+    assistantCitationsToPlainText(
+      composerModelMentionsToPlainText(
+        firstLine(composerFileLinksToPlainText(prose)),
+        (_source, { model }) => model,
+      ).replaceAll(HIDDEN_MODEL_PREFIX, "model:"),
+    ),
+  );
+}
+
+/** An unsent draft's row text, its terminal chips named in the user's language. */
+export function composerDraftPreview(
+  draft: {
+    readonly prompt: string;
+    readonly terminalContexts: ReadonlyArray<TerminalContextReferenceSource>;
+  },
+  resolve: MessageResolver,
+): string {
+  const terminalLabels = terminalContextDisplayLabels(draft.terminalContexts, resolve);
+  return draftPromptPreview(
+    draft.prompt,
+    (reference) =>
+      (reference.kind === "terminal" ? terminalLabels.get(reference.contextId) : undefined) ??
+      reference.label,
   );
 }
 

@@ -241,6 +241,7 @@ import {
   sortPinnedThreadsForSidebar,
   sortThreadsForSidebar,
   sortWorkingThreadsBySend,
+  threadGroupSnoozeTargets,
   useSnoozeWakeClock,
   threadShortcutContext,
   useThreadJumpHintsVisible,
@@ -4063,7 +4064,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             canSettle={canOperateThreads(outline.members, true)}
                             timestampFormat={timestampFormat}
                             snoozeNow={snoozeNow}
-                            onSnooze={(choice) => void snoozeThreads(outline.members, choice)}
+                            onSnooze={(choice) => {
+                              const targets = threadGroupSnoozeTargets(
+                                outline.members.map(({ environmentId, id }) =>
+                                  readThreadShell(scopeThreadRef(environmentId, id)),
+                                ),
+                                { groupId: outline.group.id, now: new Date().toISOString() },
+                              );
+                              if (targets.length > 0) void snoozeThreads(targets, choice);
+                            }}
                             onWake={() => {
                               if (!checkThreadOperations(outline.members, true)) return;
                               for (const member of outline.members)
