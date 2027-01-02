@@ -41,6 +41,7 @@ export class DesktopAppSshUnsupportedError extends Schema.TaggedError<DesktopApp
   "DesktopAppSshUnsupportedError",
   {},
 ) {
+  readonly [plainError] = true;
   override get message(): string {
     return `\`${APP_CLI_COMMAND} app\` only controls a desktop app on the same machine. It cannot run over SSH.`;
   }
@@ -50,10 +51,16 @@ export class DesktopAppPlatformUnsupportedError extends Schema.TaggedError<Deskt
   "DesktopAppPlatformUnsupportedError",
   { platform: Schema.String },
 ) {
+  readonly [plainError] = true;
   override get message(): string {
     return `\`${APP_CLI_COMMAND} app\` is not supported on ${this.platform}.`;
   }
 }
+
+const isSocketUnavailable = (cause: unknown) =>
+  cause instanceof Error &&
+  "code" in cause &&
+  (cause.code === "ENOENT" || cause.code === "ECONNREFUSED");
 
 export class DesktopAppUnreachableError extends Schema.TaggedError<DesktopAppUnreachableError>()(
   "DesktopAppUnreachableError",
@@ -64,7 +71,8 @@ export class DesktopAppUnreachableError extends Schema.TaggedError<DesktopAppUnr
     cause: Schema.Defect(),
   },
 ) {
-  readonly [plainError] = true;
+  // Another failure, such as an unsafe socket directory, is reported with its cause.
+  readonly [plainError] = isSocketUnavailable(this.cause);
   override get message(): string {
     return `Could not reach the ${APP_NAME} desktop app. Start or update the desktop app on this machine, then run \`${APP_CLI_COMMAND} app\` again. A running ${APP_NAME} server is not enough.`;
   }

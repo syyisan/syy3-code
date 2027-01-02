@@ -12,7 +12,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as TestConsole from "effect/testing/TestConsole";
-import { Command } from "effect/cli";
+import { CliError, Command } from "effect/cli";
 import { check, lock } from "proper-lockfile";
 import { vi } from "vite-plus/test";
 
@@ -186,7 +186,7 @@ describe("t3 theme", () => {
     Effect.gen(function* () {
       const baseDir = makeBaseDir();
 
-      const exit = yield* runCli([
+      const failure = yield* runCli([
         "theme",
         "set",
         "ocean",
@@ -194,10 +194,10 @@ describe("t3 theme", () => {
         "nightfall",
         "--base-dir",
         baseDir,
-      ]).pipe(Effect.exit);
+      ]).pipe(Effect.result);
 
-      assert.equal(exit._tag, "Failure");
-      assert.include(String(exit), "--id");
+      assert(failure._tag === "Failure");
+      assert.include(CliError.getUserMessage(failure.failure) ?? "", "--id");
       assert.equal(NodeFS.existsSync(settingsPathFor(baseDir)), false);
     }),
   );

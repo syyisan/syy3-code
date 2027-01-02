@@ -571,6 +571,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         });
         expect(error.message).toContain('sudo loginctl enable-linger "$(id -un)"');
         expect(error.message).toContain("last login session ends");
+        expect(CliError.getUserMessage(error)).toBe(error.message);
         expect(yield* fs.exists(before.unitPath)).toBe(false);
         expect(yield* fs.exists(statePath)).toBe(false);
         expect(commands.some((command) => command.includes("--version"))).toBe(false);
@@ -1032,6 +1033,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
           installedVersion: "1.2.4",
           targetVersion: "1.2.3",
         });
+        expect(CliError.getUserMessage(error)).toBe(error.message);
         expect(yield* fs.readFileString(statePath)).toBe(control.stateAfterStop);
         expect(yield* fs.readFileString(plan.unitPath)).toBe(unit);
         expect(
@@ -1290,6 +1292,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         _tag: "BootServiceUpdatePendingError",
         recoveryCommand: expect.stringContaining("/runtime/versions/1.2.3/t3' __service-launcher"),
       });
+      expect(CliError.getUserMessage(error)).toBe(error.message);
       expect(yield* fs.readFileString(statePath)).toBe(pendingState);
     }),
   );
