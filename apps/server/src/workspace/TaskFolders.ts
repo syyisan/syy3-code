@@ -255,7 +255,8 @@ export class TaskFolders extends Context.Service<
     /**
      * Removes nested checkouts before their parents. Teardown inspection must leave files in
      * place for the layout command. `forget` shrinks the record to what was kept. Otherwise
-     * the full record stays so the folder can be restored when its thread resumes.
+     * the full record stays so the folder can be restored when its thread resumes. Checkouts
+     * that are not on `resumeBranch`, that thread's branch, then come back on what they held.
      */
     readonly remove: (input: {
       readonly root: string;
@@ -1564,19 +1565,21 @@ const make = Effect.gen(function* () {
     yield* findWork;
     const keptBefore = keptWork();
     if (keptBefore !== null) return keptBefore;
-    const resumeBranch =
-      input.resumeBranch && (yield* worktreeLayout(taskFolder.projectRoot))?.create !== undefined
-        ? input.resumeBranch
-        : null;
+    const rebuiltByLayout =
+      input.resumeBranch !== undefined &&
+      (yield* worktreeLayout(taskFolder.projectRoot))?.create !== undefined;
+    // The layout command rebuilds every checkout on the thread's branch; others come back alone.
+    const layoutBranch = (rebuiltByLayout && input.resumeBranch) || null;
+    const resumeBranch = rebuiltByLayout ? undefined : input.resumeBranch;
     const realKey = (target: string) =>
       fileSystem.realPath(target).pipe(
         Effect.orElseSucceed(() => target),
         Effect.map(checkoutKey),
       );
     const branchHeld = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
-      if (resumeBranch === null) return null;
+      if (layoutBranch === null) return null;
       const holder = yield* gitDriver
-        .readBranchWorktree(checkout.repositoryPath, resumeBranch)
+        .readBranchWorktree(checkout.repositoryPath, layoutBranch)
         .pipe(Effect.orElseSucceed(() => null));
       if (holder === null) return "could not check the thread's branch";
       return holder !== "" && (yield* realKey(holder)) !== (yield* realKey(checkout.worktreePath))
@@ -1663,11 +1666,19 @@ const make = Effect.gen(function* () {
         kept.push({ path: checkout.worktreePath, reason: keep });
         return false;
       }
-      return yield* removeCheckout(
+      const removal = removeCheckout(
         checkout,
         force,
         branchToDelete(checkout.repositoryPath),
         allowUntracked,
+      );
+      return yield* (
+        resumeBranch === undefined
+          ? removal
+          : gitDriver.removeKeepingHead(
+              { path: checkout.worktreePath, branch: resumeBranch },
+              removal,
+            )
       ).pipe(
         Effect.as(true),
         Effect.tap(() => Effect.sync(() => removed.push(checkout.worktreePath))),

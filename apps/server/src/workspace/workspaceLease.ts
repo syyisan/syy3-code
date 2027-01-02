@@ -48,15 +48,20 @@ const realPath = (target: string, linksLeft = 40): string => {
     : realPath(NodePath.resolve(realPath(parent, linksLeft), linkedTo), linksLeft - 1);
 };
 
-/** Every spelling of a directory shares one lease: linked parents and Windows letter case. */
+/**
+ * One key for every spelling of a workspace path, linked parents and Windows letter case included,
+ * whether or not the folder exists.
+ */
+export const workspaceKey = (cwd: string) =>
+  Effect.map(HostProcess.isWindows, (isWindows) => {
+    const resolved = realPath(cwd);
+    return isWindows ? resolved.toLowerCase() : resolved;
+  });
+
 const withLeaseKey = <A, E, R>(
   cwd: string,
   run: (key: string) => Effect.Effect<A, E, R>,
-): Effect.Effect<A, E, R> =>
-  Effect.flatMap(HostProcess.isWindows, (isWindows) => {
-    const resolved = realPath(cwd);
-    return run(isWindows ? resolved.toLowerCase() : resolved);
-  });
+): Effect.Effect<A, E, R> => Effect.flatMap(workspaceKey(cwd), run);
 
 const makeKeyedLease = () => {
   const leases = new Map<string, { semaphore: Semaphore.Semaphore; users: number }>();

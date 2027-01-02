@@ -245,6 +245,39 @@ const makeWorktreeRefusal = Effect.gen(function* () {
   });
 });
 
+/**
+ * Checks a removed worktree out again on what storage cleanup recorded it had, which is not always
+ * the thread's branch. Returns the record, which the caller forgets once it keeps the checkout, or
+ * null when there is none.
+ */
+export const addSavedCheckout = Effect.fn("restoreMissingWorktree.addSavedCheckout")(function* (
+  gitWorkflow: GitWorkflowService.GitWorkflowService["Service"],
+  input: { readonly cwd: string; readonly worktreePath: string; readonly branch: string },
+  createWorktreeOptions: GitVcsDriver.CreateWorktreeOptions,
+) {
+  const { cwd, worktreePath } = input;
+  const saved = yield* gitWorkflow.findSavedWorktreeHead({ cwd, path: worktreePath });
+  if (saved === null) return null;
+  const { refName, savedRef } = saved;
+  // Only the branch it comes back on has to be free, not the thread's.
+  const branch: { readonly branch?: string } = refName === savedRef ? {} : { branch: refName };
+  yield* gitWorkflow.pruneWorktrees({ cwd, path: worktreePath, ...branch }).pipe(
+    // Git detaches HEAD for a ref outside refs/heads.
+    Effect.andThen(
+      gitWorkflow.createWorktree({ cwd, refName, path: worktreePath }, createWorktreeOptions),
+    ),
+    Effect.mapError(
+      (cause) =>
+        new WorktreeRecreateError({
+          worktreePath,
+          branch: branch.branch ?? input.branch,
+          cause,
+        }),
+    ),
+  );
+  return saved;
+});
+
 export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree")(function* (
   markSetupPending: (worktreePath: string) => Effect.Effect<void>,
 ) {
@@ -401,6 +434,11 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
     );
+    const saved = yield* addSavedCheckout(gitWorkflow, input, createWorktreeOptions);
+    if (saved !== null) {
+      yield* gitWorkflow.forgetWorktreeHead({ cwd, saved }).pipe(Effect.ignore({ log: true }));
+      return;
+    }
     yield* gitWorkflow.pruneWorktrees({ cwd, path: worktreePath, branch });
     const localBranchNames = yield* gitWorkflow.listLocalBranchNames(cwd);
     if (localBranchNames.includes(branch)) {
@@ -512,7 +550,8 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
                 }),
               ),
               Effect.mapError((cause) =>
-                cause._tag === "WorktreeRecreateNoBaseError"
+                cause._tag === "WorktreeRecreateNoBaseError" ||
+                cause._tag === "WorktreeRecreateError"
                   ? cause
                   : new WorktreeRecreateError({
                       worktreePath: checkout.worktreePath,
@@ -598,7 +637,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
         ),
         Effect.tapError(() => markRetainedCheckout(worktreePath)),
         Effect.mapError((cause) =>
-          cause._tag === "WorktreeRecreateNoBaseError"
+          cause._tag === "WorktreeRecreateNoBaseError" || cause._tag === "WorktreeRecreateError"
             ? cause
             : new WorktreeRecreateError({ worktreePath, branch, cause }),
         ),
