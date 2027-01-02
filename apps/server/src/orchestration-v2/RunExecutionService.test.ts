@@ -3351,6 +3351,40 @@ it.effect("does not overwrite Stop when ownership changes after the finalization
 );
 
 it.effect.each([
+  { name: "with a reason", reason: "Policy stop.", expected: "Policy stop." },
+  { name: "without a reason", expected: "Stopped by the provider" },
+  { name: "after an open request", unaccepted: true },
+  { name: "after a Stop", stopped: true },
+  { name: "because its session closed", broken: true },
+] as ReadonlyArray<{
+  readonly name: string;
+  readonly reason?: string;
+  readonly expected?: string;
+  readonly unaccepted?: boolean;
+  readonly stopped?: boolean;
+  readonly broken?: boolean;
+}>)("says when a provider cancels a turn on its own: $name", (scenario) =>
+  Effect.gen(function* () {
+    const { written } = yield* captureRootRunTermination({
+      key: "provider-cancel",
+      shouldFinalizeRun: () => Effect.succeed(true),
+      hasUnacceptedRequest: () => Effect.succeed(scenario.unaccepted === true),
+      hasUnpairedRunInterruptRequest: () => Effect.succeed(scenario.stopped === true),
+      events: (ids) =>
+        Stream.make({
+          ...rootTerminalEvent(ids, "cancelled"),
+          ...(scenario.reason === undefined ? {} : { reason: scenario.reason }),
+          ...(scenario.broken ? { threadDisposition: "broken" as const } : {}),
+        } as ProviderAdapter.ProviderAdapterV2Event),
+    });
+    assert.deepEqual(
+      written.flatMap((item) => (item.type === "system_notice" ? [item.message] : [])),
+      scenario.expected === undefined ? [] : [scenario.expected],
+    );
+  }),
+);
+
+it.effect.each([
   { providerReason: undefined, requestReason: undefined, expected: "Stopped by the provider" },
   {
     providerReason: "preCompact hook (project): Save a checkpoint.",
@@ -4680,6 +4714,7 @@ function captureRootRunTermination(input: {
   readonly shouldFinalizeRun: () => Effect.Effect<boolean, ProjectionStore.ProjectionStoreV2Error>;
   readonly rejectTerminalWrite?: boolean;
   readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
+  readonly hasUnacceptedRequest?: () => Effect.Effect<boolean>;
   readonly hasWorkspaceMoved?: () => Effect.Effect<boolean, never>;
   readonly loadRunInterruptReason?: () => Effect.Effect<string | undefined, never>;
   readonly loadDroppedInlineHandoffs?: RunExecutionService.RunExecutionServiceV2StartRootRunInput["loadDroppedInlineHandoffs"];
@@ -4935,6 +4970,9 @@ function captureRootRunTermination(input: {
           : {
               hasUnpairedRunInterruptRequest: input.hasUnpairedRunInterruptRequest,
             }),
+        ...(input.hasUnacceptedRequest === undefined
+          ? {}
+          : { hasUnacceptedRequest: input.hasUnacceptedRequest }),
         ...(input.hasWorkspaceMoved === undefined
           ? {}
           : { hasWorkspaceMoved: input.hasWorkspaceMoved }),

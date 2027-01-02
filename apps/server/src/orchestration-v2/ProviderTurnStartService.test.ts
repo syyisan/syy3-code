@@ -29,6 +29,7 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
+  RuntimeRequestId,
   TurnItemId,
   ProjectId,
   EnvironmentId,
@@ -3405,6 +3406,59 @@ effectIt.effect.each([
       expect(harness.projection().runs.at(-1)?.status).toBe("running");
       expect(harness.startRootRun).toHaveBeenCalledOnce();
     }),
+);
+
+effectIt.effect.each([
+  { name: "a cancelled approval", kind: "command", expected: "Stopped by user" },
+  { name: "a step that started after it", kind: "command", laterStep: true },
+  { name: "a cancelled question", kind: "user_input" },
+] as const)("reads why a run ended from $name", (scenario) =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "Continue",
+      previousTurn: { runStatus: "failed", turnStatus: "running" },
+    });
+    yield* harness.start;
+    const { attempt, loadRunInterruptReason, run } = harness.startRootRun.mock.calls[0]![0];
+    const projection = harness.projection();
+    const resolvedAt = projection.updatedAt;
+    const turn = { ...projection.providerTurns[0]!, runAttemptId: attempt.id };
+    harness.getThreadRecords.mockImplementation((_threadId, kinds) =>
+      Effect.succeed({
+        ...projection,
+        turnItems:
+          "laterStep" in scenario && kinds.length === 1
+            ? [
+                {
+                  type: "assistant_message",
+                  providerTurnId: turn.id,
+                  runId: run.id,
+                  startedAt: DateTime.add(resolvedAt, { seconds: 1 }),
+                } as OrchestrationV2TurnItem,
+              ]
+            : [],
+        providerTurns: [turn],
+        runtimeRequests: [
+          {
+            id: RuntimeRequestId.make("cancelled-request"),
+            nodeId: run.rootNodeId!,
+            providerTurnId: turn.id,
+            nativeRequestRef: null,
+            kind: scenario.kind,
+            status: "resolved",
+            responseCapability: { type: "not_resumable", reason: "done" },
+            createdAt: resolvedAt,
+            resolvedAt,
+            decision: "cancel",
+          },
+        ],
+      }),
+    );
+
+    expect(yield* loadRunInterruptReason!()).toBe(
+      "expected" in scenario ? scenario.expected : undefined,
+    );
+  }),
 );
 
 effectIt.effect("finds the Stop request of a run after one failed read", () =>
