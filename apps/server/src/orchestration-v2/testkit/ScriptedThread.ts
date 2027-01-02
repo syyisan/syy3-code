@@ -222,6 +222,7 @@ export const make = Effect.fn("ScriptedThread.make")(function* (
     dispatch,
     settle,
     emit,
+    offerEnd,
     send,
     providerTurnId,
     projection: Effect.fnUntraced(function* (threadId: ThreadId) {
