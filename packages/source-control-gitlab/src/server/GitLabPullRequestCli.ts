@@ -60,6 +60,7 @@ import {
   decodeLabelNameJson,
   decodeLabelPermissionJson,
   decodeMergeMessagesJson,
+  decodeMergeBlockerJson,
   decodeMergeRequestDetailJson,
   decodeMergeRequestDiffsJson,
   decodeMergeRequestChangesJson,
@@ -262,6 +263,8 @@ export class GitLabMutationRefusedError extends Schema.TaggedError<GitLabMutatio
     cwd: Schema.String,
     operation: Schema.String,
     reasons: Schema.Array(Schema.String),
+    /** Absent when GitLab answered with the reasons itself, or nothing was sent. */
+    cause: Schema.optional(Schema.Defect()),
   },
 ) {
   get detail(): string {
@@ -1507,6 +1510,38 @@ export const make = Effect.gen(function* () {
             });
       }),
     );
+
+  /** GitLab answers a merge its rules block with a bare 405, so the merge request says which rule. */
+  const explainMergeRefusal = Effect.fn("GitLabPullRequestCli.explainMergeRefusal")(function* (
+    input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+    },
+    error: GitLabCli.GitLabCliCommandError,
+  ) {
+    // Without an exit, such as after a timeout, GitLab may not have refused anything.
+    if (!isVcsProcessExitError(error.cause)) return yield* error;
+    const blocker = yield* api({
+      cwd: input.cwd,
+      host: input.host,
+      path: `projects/${projectPath(input.repository)}/merge_requests/${input.number}`,
+    }).pipe(
+      Effect.map((result) =>
+        Result.getOrElse(decodeMergeBlockerJson(result.stdout.trim()), () => null),
+      ),
+      Effect.orElseSucceed(() => null),
+    );
+    if (blocker === null) return yield* error;
+    return yield* new GitLabMutationRefusedError({
+      command: "glab",
+      cwd: input.cwd,
+      operation: "runMergeRequestAction",
+      reasons: [blocker],
+      cause: error,
+    });
+  });
 
   /** GitLab reverts a fast-forward merge without squash only when it landed as one commit. */
   const soleCommitSha = (input: {
@@ -3223,7 +3258,14 @@ export const make = Effect.gen(function* () {
             flags.push("--squash-message", squash);
           }
         }
-        yield* executeMr(subcommand!, ...flags);
+        const executed = executeMr(subcommand!, ...flags);
+        yield* input.action === "merge" && input.mergeTrainsEnabled !== true
+          ? executed.pipe(
+              Effect.catchTags({
+                GitLabCliCommandError: (error) => explainMergeRefusal(input, error),
+              }),
+            )
+          : executed;
       },
     ),
 
