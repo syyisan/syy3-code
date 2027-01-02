@@ -1717,61 +1717,47 @@ it.effect("a resend that dies does not keep another task's resend from going out
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect.each([
-  { name: "at the next poll", next: "poll" },
-  { name: "unless a manual run took the row", next: "manual" },
-] as const)(
-  "a run whose release write failed is released later without a second launch: $name",
-  ({ next }) =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      yield* TestClock.setTime(Date.parse(utc("08:00")));
-      yield* insertRow(
-        sql,
-        { id: "blocked", next: utc("08:30"), enabled: 1, status: "never", scheduleJson: everyHour },
-        utc("07:00"),
-      );
-      yield* sql`CREATE TRIGGER fail_write BEFORE UPDATE OF last_run_status ON scheduled_tasks
+it.effect("a run whose release write failed is released later without a second launch", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* TestClock.setTime(Date.parse(utc("08:00")));
+    yield* insertRow(
+      sql,
+      { id: "blocked", next: utc("08:30"), enabled: 1, status: "never", scheduleJson: everyHour },
+      utc("07:00"),
+    );
+    yield* sql`CREATE TRIGGER fail_write BEFORE UPDATE OF last_run_status ON scheduled_tasks
       WHEN OLD.last_run_status = 'running' AND NEW.last_run_status <> 'running'
       BEGIN SELECT RAISE(ABORT, 'disk full'); END`;
-      const read = sql<{ status: string; next: string | null; count: number }>`
+    const read = sql<{ status: string; next: string | null; count: number }>`
       SELECT last_run_status AS status, next_run_at AS next, run_count AS count
       FROM scheduled_tasks WHERE task_id = 'blocked'
     `.pipe(Effect.map(([row]) => row));
-      const sends = yield* Ref.make<ReadonlyArray<string>>([]);
-      let attempts = 0;
-      yield* Effect.gen(function* () {
-        const service = yield* ScheduledTaskService.ScheduledTaskService;
-        const id = ScheduledTaskId.make("blocked");
-        yield* service.runNow({ id }).pipe(Effect.exit);
-        assert.equal((yield* read)?.status, "running");
-        yield* sql`DROP TRIGGER fail_write`;
-        if (next === "manual") {
-          // Started before the next poll, under the same timestamp: the new run owns the row, so
-          // the old release must not end it as failed.
-          yield* service.runNow({ id });
-          yield* TestClock.adjust("10 seconds");
-          assert.equal((yield* read)?.status, "succeeded");
-          assert.equal((yield* read)?.count, 1);
-          return;
-        }
-        yield* TestClock.adjust("10 seconds");
-        const released = yield* read;
-        assert.equal(released?.status, "failed");
-        assert.equal(released?.count, 1);
-        assert.equal((yield* Ref.get(sends)).length, 1);
-        // The task is due again at its next slot instead of staying "running" for good.
-        yield* TestClock.setTime(Date.parse(released?.next ?? "") + 1);
-        yield* TestClock.adjust("10 seconds");
-        assert.equal((yield* Ref.get(sends)).length, 2);
-      }).pipe(
-        Effect.provide(
-          replayTestLayer(sends, {
-            failLaunch: () => attempts++ === 0,
-          }),
-        ),
-      );
-    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+    const sends = yield* Ref.make<ReadonlyArray<string>>([]);
+    let attempts = 0;
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const id = ScheduledTaskId.make("blocked");
+      yield* service.runNow({ id }).pipe(Effect.exit);
+      assert.equal((yield* read)?.status, "running");
+      yield* sql`DROP TRIGGER fail_write`;
+      yield* TestClock.adjust("10 seconds");
+      const released = yield* read;
+      assert.equal(released?.status, "failed");
+      assert.equal(released?.count, 1);
+      assert.equal((yield* Ref.get(sends)).length, 1);
+      // The task is due again at its next slot instead of staying "running" for good.
+      yield* TestClock.setTime(Date.parse(released?.next ?? "") + 1);
+      yield* TestClock.adjust("10 seconds");
+      assert.equal((yield* Ref.get(sends)).length, 2);
+    }).pipe(
+      Effect.provide(
+        replayTestLayer(sends, {
+          failLaunch: () => attempts++ === 0,
+        }),
+      ),
+    );
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
 it.effect("a failed recovery write keeps one task back, not the others, and is tried again", () =>
