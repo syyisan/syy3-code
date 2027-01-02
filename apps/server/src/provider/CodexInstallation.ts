@@ -598,9 +598,14 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
       const version = path.basename(directory);
       const active = yield* readRecord(activePath, ActiveRelease);
       if (active.version === version || leases.has(directory)) return;
-      const doomed = path.join(managedDirectory, `.install-removed-${version}`);
-      yield* fs.rename(directory, doomed);
-      yield* fs.remove(doomed, { recursive: true, force: true });
+      // A folder of its own: an interrupted delete of the same version may still be there.
+      const doomed = yield* fs.makeTempDirectory({
+        directory: managedDirectory,
+        prefix: ".install-",
+      });
+      yield* fs
+        .rename(directory, path.join(doomed, version))
+        .pipe(Effect.ensuring(Effect.ignore(fs.remove(doomed, { recursive: true, force: true }))));
     },
     (removal) => removal.pipe(Effect.ignore, Effect.uninterruptible),
   );
