@@ -12178,7 +12178,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         }),
       );
       const id = "bash-saved-call";
-      const stdout = "build log line\n".repeat(2000);
+      const stdout = "Error: ENOENT: no such file or directory\n".repeat(500);
       const path = "/home/user/.claude/projects/example/tool-results/build.txt";
       yield* harness.offerAndWait(
         claudeSdkFrame({
@@ -12230,6 +12230,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         type: "command_execution",
         output: stdout,
         savedOutputPath: path,
+        outputIndicatesFailure: false,
       });
     }).pipe(
       Effect.provide(
