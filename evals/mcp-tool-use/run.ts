@@ -383,6 +383,11 @@ const McpToolUseWorld = Schema.StructWithRest(
     /** The branch has commits but no upstream: T3's pull_request_create refuses until a push. */
     unpushed: Schema.optional(Schema.Boolean),
     branch: Schema.optional(Schema.String),
+    /**
+     * The thread's working directory. Without it, the thread is in the template's worktree, whose
+     * path names the app's own source.
+     */
+    cwd: Schema.optional(Schema.String),
     /** The repository's other worktrees: checkout path by the branch checked out there. */
     worktrees: Schema.optional(Schema.Record(Schema.String, Schema.String)),
     /** `git status --short` lines. */
@@ -862,6 +867,16 @@ const forgeToolNames = new Set(
 /** T3's text for an arm: `raw` drops the PR linking block that names T3's PR tools. */
 const forArm = (value: string, arm: Arm | undefined) =>
   arm === "raw" ? value.replace(`\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`, "") : value;
+/** Moves a base to a case's `world.cwd`: the harness prompt, the shell and file pills follow. */
+const inWorldCwd = (base: Base, cwd: string | undefined): Base =>
+  cwd === undefined
+    ? base
+    : (JSON.parse(
+        JSON.stringify(base).replaceAll(base.environment.cwd, () =>
+          JSON.stringify(cwd).slice(1, -1),
+        ),
+      ) as Base);
+
 export const visibleT3Tools = (options: {
   readonly subagent?: boolean;
   readonly links?: boolean;
@@ -4922,7 +4937,7 @@ const main = Effect.gen(function* () {
     );
   }
   const baseFor = (testCase: McpToolUseCase) => {
-    const original = bases.get(baseKey(testCase)) ?? base;
+    const original = inWorldCwd(bases.get(baseKey(testCase)) ?? base, testCase.setup.world?.cwd);
     const list = testCase.setup.acpToolList;
     if (list === undefined) return original;
     const proxy = list === "proxy" || registryDefersMcpTools(false) === "proxy";
