@@ -1816,8 +1816,8 @@ describe("source control tools", () => {
         pullRequests: {
           mergeLandsStack: () => Effect.succeed(false),
           stack: (_input, options) =>
-            options?.bypassCache !== true
-              ? Effect.die("a merge must not pin heads from the cache")
+            options?.bypassCache !== true || options.includeDetails !== false
+              ? Effect.die("a merge must pin fresh heads with one read")
               : Effect.succeed({
                   id: "stack-1",
                   number: 7,

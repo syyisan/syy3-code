@@ -638,7 +638,9 @@ const make = Effect.gen(function* () {
     thread: Pick<OrchestrationV2ThreadShell, "pullRequests">,
   ) {
     const stack =
-      (yield* pullRequests.stack(ref, { bypassCache: true }).pipe(Effect.mapError(forgeFailure))) ??
+      (yield* pullRequests
+        .stack(ref, { bypassCache: true, includeDetails: false })
+        .pipe(Effect.mapError(forgeFailure))) ??
       // A new stack lands every layer in it, so it takes only PRs this thread is linked to.
       (yield* pullRequests
         .linkStack({
