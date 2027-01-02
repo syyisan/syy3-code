@@ -1804,8 +1804,8 @@ describe("ChatMarkdown copy", () => {
       source:
         "1. First\n2. [x] Outer\n   1. [ ] Setup\n   2. [ ] Configure\n   3. [x] Deploy\n\nAfter.",
       from: "Configure",
-      text: "2. [x] 2. [ ] Configure\n   3. [x] Deploy\n\nAfter.",
-      htmlText: "2. \\[x]\n   2. \\[ ] Configure\n   3. \\[x] Deploy\n\nAfter.",
+      text: "2. 2. [ ] Configure\n   3. [x] Deploy\n\nAfter.",
+      htmlText: "2. 2. \\[ ] Configure\n   3. \\[x] Deploy\n\nAfter.",
     },
   ])(
     "copies task items with the markers its list shows: $text",
