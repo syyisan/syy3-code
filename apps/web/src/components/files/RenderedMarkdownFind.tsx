@@ -201,8 +201,9 @@ export function RenderedMarkdownFind(props: {
     setSearch({ ...search, indexed: null, measured: new Map() });
   }
   const { open, query } = find;
+  const hasQuery = query.trim().length > 0;
   const loading = props.loading === true;
-  const searching = open && query.length > 0 && !loading;
+  const searching = open && hasQuery && !loading;
   const indexes = props.rowText !== undefined;
   const findBarRef = useRef<HTMLDivElement | null>(null);
   const previousFocus = useRef<Element | null>(null);
@@ -499,13 +500,17 @@ export function RenderedMarkdownFind(props: {
             label={gt("Find in file")}
             query={query}
             countLabel={
-              !query ? "" : counting ? gt("Searching…") : formatThreadFindCount(activeIndex, total)
+              !hasQuery
+                ? ""
+                : counting
+                  ? gt("Searching…")
+                  : formatThreadFindCount(activeIndex, total)
             }
-            noResults={query.length > 0 && !counting && total === 0}
+            noResults={hasQuery && !counting && total === 0}
             navigationDisabled={cannotStep}
             focusRequestId={find.focusId}
             onQueryChange={(next) => {
-              pendingReveal.current = true;
+              pendingReveal.current = next.trim().length > 0;
               setFind((current) => ({ ...current, query: next }));
               setSearch(EMPTY_FIND_SEARCH);
             }}

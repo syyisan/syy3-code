@@ -800,3 +800,44 @@ it("copies the selected cell with Ctrl+C on a non-Latin layout", async () => {
   expect(root.dispatchEvent(new KeyboardEvent("keydown", { ...init, key: "j" }))).toBe(true);
   await vi.waitFor(() => expect(write).toHaveBeenCalledWith("42"));
 });
+
+it("selects every cell with Ctrl+A on a layout that types another letter", async () => {
+  const archive = new JSZip()
+    .file(
+      "xl/workbook.xml",
+      '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sample" sheetId="1" r:id="sheet"/></sheets></workbook>',
+    )
+    .file(
+      "xl/_rels/workbook.xml.rels",
+      '<Relationships><Relationship Id="sheet" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+    )
+    .file(
+      "xl/worksheets/sheet1.xml",
+      '<worksheet><sheetData><row r="1"><c r="A1"><v>42</v></c><c r="B1"><v>43</v></c></row><row r="2"><c r="A2"><v>44</v></c></row></sheetData></worksheet>',
+    );
+  const container = document.createElement("div");
+  Object.assign(container.style, { display: "flex", width: "500px", height: "300px" });
+  const onDetails = vi.fn<(text: string) => void>();
+  await using screen = await render(
+    createElement(Spreadsheet, {
+      bytes: await archive.generateAsync({ type: "arraybuffer" }),
+      view: { hiddenGridlines: [], themeFonts: { major: "Calibri Light", minor: "Calibri" } },
+      onDetails,
+      onError: vi.fn(),
+    }),
+    { container },
+  );
+  const grid = screen.getByRole("grid", { name: "Sample" });
+  await expect.element(grid).toBeVisible();
+  const event = new KeyboardEvent("keydown", {
+    key: "ф",
+    code: "KeyA",
+    ctrlKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  await act(() => {
+    grid.element().dispatchEvent(event);
+  });
+  expect(event.defaultPrevented).toBe(true);
+});

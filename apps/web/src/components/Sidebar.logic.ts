@@ -97,6 +97,20 @@ export function shouldNavigateAfterThreadPark(input: {
   );
 }
 
+/** A member can move to Snoozed on another device while the group's menu is open. */
+export function threadGroupSnoozeTargets<
+  T extends ThreadSnoozeShell & { readonly group?: { readonly id: string } | null | undefined },
+>(
+  members: ReadonlyArray<T | null>,
+  input: { readonly groupId: string; readonly now: string },
+): T[] {
+  return members.flatMap((thread) =>
+    thread?.group?.id === input.groupId && !effectiveSnoozed(thread, { now: input.now })
+      ? [thread]
+      : [],
+  );
+}
+
 export const THREAD_JUMP_HINT_SHOW_DELAY_MS = 200;
 
 export function resolveSidebarRowAccessibility(input: {

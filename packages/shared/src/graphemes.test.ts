@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { graphemePrefix, graphemePrefixByCodePoints, graphemeSuffix } from "./graphemes.ts";
 
@@ -65,6 +65,13 @@ describe("graphemePrefixByCodePoints", () => {
     expect(graphemePrefixByCodePoints("😀😀😀", 2)).toBe("😀😀");
     expect(graphemePrefixByCodePoints("😀🇯🇵x", 2)).toBe("😀");
     expect(graphemePrefixByCodePoints("😀🇯🇵", 3)).toBe("😀🇯🇵");
+  });
+
+  it("returns text that already fits without walking it", () => {
+    using walk = vi.spyOn(String.prototype, Symbol.iterator);
+    const text = graphemePrefixByCodePoints("fits", 4);
+    const walks = walk.mock.calls.length;
+    expect([text, walks]).toEqual(["fits", 0]);
   });
 });
 
