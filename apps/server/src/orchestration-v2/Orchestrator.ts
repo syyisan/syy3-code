@@ -7080,17 +7080,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         isListedThreadLineage(member.lineage),
       );
       const nowMs = DateTime.toEpochMillis(now);
-      // As the client shows it: a wait marked for the user after the snooze wakes the member.
-      const asleep = (member: (typeof members)[number]) =>
-        isSnoozed(member, nowMs) &&
-        !(member.pendingBackgroundTasks ?? []).some(
-          (task) =>
-            task.needsUserAction === true &&
-            (member.snoozedAt == null ||
-              task.needsUserActionAt === undefined ||
-              DateTime.toEpochMillis(member.snoozedAt) < Date.parse(task.needsUserActionAt)),
-        );
-      if (members.length > 0 && members.every(asleep)) {
+      if (members.length > 0 && members.every((member) => isSnoozed(member, nowMs))) {
         const projection = yield* loadSnoozeRecords(command);
         const shell = yield* projectionStore
           .getThreadShell(command.threadId)
