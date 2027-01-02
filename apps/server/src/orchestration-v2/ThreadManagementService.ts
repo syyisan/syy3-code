@@ -1460,14 +1460,20 @@ const make = Effect.gen(function* () {
           | undefined,
       })),
   });
-  const readDelegatedWork = Effect.fnUntraced(function* (input: ThreadManagementWaitInput) {
+  /** Undefined when `queueMs` ran out behind another wait's read, which goes on undisturbed. */
+  const readDelegatedWork = Effect.fnUntraced(function* (
+    input: ThreadManagementWaitInput,
+    queueMs: number,
+  ) {
     const shared = yield* RcMap.get(delegatedWorkReads, {
       projectId: input.projectId,
       threadId: input.threadId,
     });
     const startedBefore = shared.started;
-    return yield* shared.lock.withPermit(
+    let admitted = false;
+    const read = shared.lock.withPermit(
       Effect.gen(function* () {
+        admitted = true;
         if (shared.latest === undefined || shared.latest.read <= startedBefore) {
           // Lets the other checks that the same update woke queue behind this one.
           yield* Effect.yieldNow;
@@ -1476,6 +1482,13 @@ const make = Effect.gen(function* () {
         }
         return shared.latest.records;
       }),
+    );
+    // Only the queue is timed: a wait's own read still decides when no time is left.
+    return yield* Effect.raceFirst(
+      read,
+      Effect.sleep(Duration.millis(Math.max(1, queueMs))).pipe(
+        Effect.flatMap(() => (admitted ? Effect.never : Effect.undefined)),
+      ),
     );
   }, Effect.scoped);
 
@@ -1748,7 +1761,8 @@ const make = Effect.gen(function* () {
       if (input.runId !== undefined && neverStarted(answeringRun)) {
         return { resultRun: answeringRun, runs: [], allRuns: [] };
       }
-      const all = yield* readDelegatedWork(input);
+      const all = yield* readDelegatedWork(input, yield* remainingMs);
+      if (all === undefined) return undefined;
       // A run's work is its own tasks and the wakes they lead to, not what a message sent to the
       // thread after it started: that would hold it until the whole queue drains. A later run
       // counts when it continues a counted run or wakes for one. Notifications without a source
@@ -2020,6 +2034,7 @@ const make = Effect.gen(function* () {
       }
       return ids.toSorted();
     });
+    let expiredBehindRead = false;
     const evaluate = Effect.fn("orchestrationV2.threadManagement.evaluate")(function* (
       runs: ReadonlyArray<OrchestrationV2Run>,
     ) {
@@ -2027,10 +2042,12 @@ const make = Effect.gen(function* () {
       while (true) {
         const current = yield* outcome(snapshot);
         // Only the runs whose work holds this wait open can ask its caller a question.
-        const work =
-          current.settled && untilDelegatedWorkSettled
-            ? yield* delegatedWorkResult(current.run)
-            : undefined;
+        const readsWork = current.settled && untilDelegatedWorkSettled;
+        const work = readsWork ? yield* delegatedWorkResult(current.run) : undefined;
+        if (readsWork && work === undefined) {
+          expiredBehindRead = true;
+          return { ...current, settled: false, resultRun: undefined };
+        }
         if (input.questionCursor !== undefined && !current.held) {
           const pendingQuestionRequestIds = yield* blockingQuestions(
             work?.runs ?? [current.run],
@@ -2082,7 +2099,7 @@ const make = Effect.gen(function* () {
       ...(current.resultRun === undefined ? {} : { resultRun: current.resultRun }),
     });
     const initial = yield* evaluate(runs);
-    if (initial.settled) return settledResult(initial);
+    if (initial.settled || expiredBehindRead) return settledResult(initial);
 
     const steerDeliverySettled = Stream.fromQueue(steerDeliveries).pipe(
       Stream.switchMap(({ runId, afterSequence }) => {

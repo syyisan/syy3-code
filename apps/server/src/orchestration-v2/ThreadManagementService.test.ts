@@ -1007,6 +1007,98 @@ it.effect(
     }),
 );
 
+it.effect.each(["first", "final"] as const)(
+  "a wait's %s check times out behind another wait's stalled read without disturbing it",
+  (check) =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:thread-management:stalled-read");
+      const threadId = ThreadId.make("thread:thread-management:stalled-read");
+      const runId = RunId.make("run:thread-management:stalled-read");
+      const ended = DateTime.makeUnsafe(1_000);
+      const run = {
+        id: runId,
+        ordinal: 1,
+        status: "completed",
+        startedAt: ended,
+        completedAt: ended,
+      };
+      const firstRead = yield* Deferred.make<void>();
+      const stalled = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const stalledRead = check === "first" ? 1 : 2;
+      let subagents = [{ status: "running" }];
+      let workReads = 0;
+      let interruptedReads = 0;
+      const layerTest = ThreadManagementService.layer.pipe(
+        Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+        Layer.provide(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            getThreadEventSequence: () => Effect.succeed(0),
+            restartContinuationPending: () => Effect.succeed(false),
+            delegatedWaitState,
+            recoveredQuestionPending: () => Effect.succeed(false),
+            delegatedTaskResultPending: () => Effect.succeed(false),
+            streamStoredEventsFrom: () => Stream.never,
+            getThreadRecords: (_threadId, fields) =>
+              Effect.gen(function* () {
+                if (fields.some((field) => field === "subagents")) {
+                  workReads += 1;
+                  yield* Deferred.succeed(firstRead, undefined);
+                  if (workReads === stalledRead) {
+                    yield* Deferred.succeed(stalled, undefined);
+                    yield* Deferred.await(release).pipe(
+                      Effect.onInterrupt(() => Effect.sync(() => void (interruptedReads += 1))),
+                    );
+                  }
+                }
+                return {
+                  thread: { id: threadId, projectId, deletedAt: null },
+                  runs: [run],
+                  messages: [],
+                  subagents,
+                  providerThreads: [],
+                } as unknown as OrchestrationV2ThreadProjection;
+              }),
+          }),
+        ),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(layerReceiptsTest),
+      );
+      const service = yield* buildService(layerTest);
+      const wait = (timeoutMs: number) =>
+        service
+          .waitForThread({ projectId, threadId, runId, timeoutMs, untilDelegatedWorkSettled: true })
+          .pipe(Effect.forkChild);
+
+      let limited: Effect.Success<ReturnType<typeof wait>> | undefined;
+      if (check === "final") {
+        limited = yield* wait(1_000);
+        yield* Deferred.await(firstRead);
+        // Lets the first check end before the other wait takes the shared read.
+        yield* TestClock.adjust("10 millis");
+      }
+      const stalledWait = yield* wait(60_000);
+      yield* Deferred.await(stalled);
+      limited ??= yield* wait(10);
+      const queued = yield* wait(60_000);
+      yield* TestClock.adjust("2 seconds");
+      expect(yield* Fiber.join(limited)).toEqual({ threadId, run, timedOut: true });
+      expect([workReads, interruptedReads]).toEqual([stalledRead, 0]);
+
+      subagents = [{ status: "completed" }];
+      yield* Deferred.succeed(release, undefined);
+      for (const other of [stalledWait, queued]) {
+        expect(yield* Fiber.join(other)).toMatchObject({
+          timedOut: false,
+          resultRun: { id: runId },
+        });
+      }
+      expect(interruptedReads).toBe(0);
+      // A free read still decides, however little time is left.
+      expect(yield* Fiber.join(yield* wait(0))).toMatchObject({ timedOut: false });
+    }),
+);
+
 it.effect("a run's delegated work does not include a message queued behind it", () =>
   Effect.gen(function* () {
     const projectId = ProjectId.make("project:thread-management:wait-queued");
