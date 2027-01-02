@@ -176,7 +176,10 @@ it.effect(
       );
 
       yield* runCli(["project", "add", workspaceRoot, "--title", "Alpha", "--base-dir", baseDir]);
+      const printed = yield* TestConsole.logLines;
       const added = (yield* readProjects(baseDir)).projects[0];
+      // Creating the database logs its migrations, which must stay out of the result.
+      assert.deepEqual(printed, [`Added project ${added?.id} (Alpha) at ${workspaceRoot}.`]);
       assert.equal(added?.title, "Alpha");
       assert.equal(added?.workspaceRoot, workspaceRoot);
 
@@ -562,7 +565,8 @@ it.effect("prints why a project was not added, without a stack trace", () =>
       yield* add(other).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
     }
 
-    assert.deepEqual(yield* TestConsole.errorLines, [
+    // Logs, such as the database migrations, come before these lines on stderr.
+    assert.deepEqual((yield* TestConsole.errorLines).slice(-4), [
       `The folder does not exist: ${missing}`,
       `An active project already exists for '${workspaceRoot}'.`,
       "The folder holds worktrees.",
@@ -582,6 +586,30 @@ const makeProjectLookupFixture = Effect.fn("ProjectCliTest.makeProjectLookupFixt
   assert.isDefined(project);
   return { baseDir, workspaceRoot, project: project! };
 });
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || process.getuid?.() === 0)(
+  "says a project path could not be read instead of that no project has it",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { baseDir, workspaceRoot } = yield* makeProjectLookupFixture();
+      const closed = NodePath.join(NodePath.dirname(workspaceRoot), "closed");
+      yield* fs.makeDirectory(closed);
+      yield* Effect.acquireRelease(fs.chmod(closed, 0o000), () =>
+        fs.chmod(closed, 0o700).pipe(Effect.ignore),
+      );
+
+      const error = yield* runCli([
+        "project",
+        "remove",
+        NodePath.join(closed, "project"),
+        "--base-dir",
+        baseDir,
+      ]).pipe(Effect.flip);
+
+      assert.equal((error as { readonly _tag?: string })._tag, "WorkspaceRootStatFailedError");
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
 
 it.effect.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
   "rejects adding the same Windows folder with different letter case",
