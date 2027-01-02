@@ -1112,7 +1112,11 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
           const path = yield* Path.Path;
           const { sharedHome, shadowHome, layout } = yield* makeShadowLayout();
           const shared = [".tmp"];
-          const own = [".sandbox", "db-backups"];
+          const own = [
+            ".sandbox",
+            "db-backups",
+            ...(platform === "win32" ? [".sandbox-bin", ".sandbox-secrets"] : []),
+          ];
           yield* materializeCodexShadowHome(layout, {});
           for (const name of [...shared, ...own]) {
             yield* writeTextFile(path.join(shadowHome, name, "shadow.txt"), "shadow");
@@ -1210,15 +1214,19 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
     );
 
     // Windows sandbox setup refuses to write through a link.
-    it.effect.each(["win32", "linux"] as const)(
-      "neither creates .sandbox nor keeps a Windows link to it on %s",
-      (platform) =>
+    it.effect.each(
+      (["win32", "linux"] as const).flatMap((platform) =>
+        [".sandbox", ".sandbox-bin", ".sandbox-secrets"].map((name) => ({ platform, name })),
+      ),
+    )(
+      "neither creates $name nor keeps a Windows link to it on $platform",
+      ({ platform, name }) =>
         Effect.gen(function* () {
           const fileSystem = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
           const { sharedHome, shadowHome, layout } = yield* makeShadowLayout();
-          const sharedSandbox = path.join(sharedHome, ".sandbox");
-          const shadowSandbox = path.join(shadowHome, ".sandbox");
+          const sharedSandbox = path.join(sharedHome, name);
+          const shadowSandbox = path.join(shadowHome, name);
           const marker = path.join(sharedSandbox, "setup_marker.json");
           yield* materializeCodexShadowHome(layout, {});
           expect(yield* fileSystem.exists(sharedSandbox)).toBe(false);
@@ -1237,6 +1245,64 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
           const removed = yield* fileSystem.readLink(shadowSandbox).pipe(Effect.flip);
           expect(removed.reason._tag).toBe("NotFound");
         }).pipe(Effect.provideService(HostProcess.Platform, platform)),
+      { skip: !symlinksSupported },
+    );
+
+    it.effect.each(
+      [".sandbox", ".sandbox-bin", ".sandbox-secrets", ".Sandbox-Secrets"].flatMap((name) =>
+        (["shared", "elsewhere", "missing"] as const).map((leadsTo) => ({ name, leadsTo })),
+      ),
+    )(
+      "unlinks a Windows shadow's $name leading to $leadsTo, never its target",
+      ({ name, leadsTo }) => {
+        const warnings: unknown[] = [];
+        const logger = Logger.make(({ logLevel, message }) => {
+          if (logLevel === "Warn") warnings.push(message);
+        });
+        return Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { sharedHome, shadowHome, layout } = yield* makeShadowLayout();
+          const link = path.join(shadowHome, name);
+          const target =
+            leadsTo === "shared"
+              ? path.join(sharedHome, name)
+              : path.join(path.dirname(sharedHome), `elsewhere-${path.basename(sharedHome)}`);
+          const files = [
+            path.join(sharedHome, name, "users.json"),
+            ...(leadsTo === "elsewhere" ? [path.join(target, "nested", "users.json")] : []),
+          ];
+          yield* Effect.addFinalizer(() =>
+            leadsTo === "elsewhere"
+              ? fileSystem.remove(target, { recursive: true }).pipe(Effect.ignore)
+              : Effect.void,
+          );
+          for (const file of files) yield* writeTextFile(file, "kept");
+          yield* fileSystem.makeDirectory(shadowHome, { recursive: true });
+          yield* Effect.promise(() => NodeFSP.symlink(target, link, "junction"));
+
+          yield* materializeCodexShadowHome(layout, {});
+          yield* materializeCodexShadowHome(layout, {});
+
+          const removed = yield* fileSystem.readLink(link).pipe(Effect.flip);
+          expect(removed.reason._tag).toBe("NotFound");
+          for (const file of files) expect(yield* fileSystem.readFileString(file)).toBe("kept");
+          expect(warnings).toEqual(
+            leadsTo === "shared"
+              ? []
+              : [
+                  [
+                    expect.stringContaining("its link was removed"),
+                    { entryName: name, path: link, formerTarget: target },
+                  ],
+                ],
+          );
+        }).pipe(
+          Effect.scoped,
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+        );
+      },
       { skip: !symlinksSupported },
     );
 
