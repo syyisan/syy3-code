@@ -826,6 +826,9 @@ describe("composer rich text document model", () => {
 
   it.each([
     "```\ncode\n```",
+    "```ts\n```\nafter",
+    "```ts\n\n```",
+    "```ts\n",
     "```ts\nconst a = 1;\n```",
     "```ts\nconst a = 1;\n```\n",
     "before\n```ts\nconst a = 1;\n```\nafter",
