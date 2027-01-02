@@ -2267,6 +2267,25 @@ describe("ClaudeAdapterV2 with the fake query runner", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("ends the run for a stopped workflow at once, since Claude starts no turn for it", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      const workflow = { taskId: "task-workflow", toolUseId: "toolu-workflow" };
+      yield* h.startTurn("Run the workflow.");
+      yield* h.claude.emitAll([
+        F.assistantToolUse({ id: workflow.toolUseId, name: "Workflow", input: {} }),
+        F.taskStarted({ ...workflow, taskType: "local_workflow", workflowName: "probe" }),
+      ]);
+      yield* h.finishTurn("Running.");
+      yield* h.runtime.stopTask!({ providerThread: h.providerThread, taskId: workflow.taskId });
+      yield* h.claude.emitAndWait(F.taskNotification({ ...workflow, status: "stopped" }));
+      yield* h.awaitContinuation(1);
+      yield* h.startWakeTurn("Workflow stopped.", { providerTurnOrdinal: 2 });
+      // No clock moves here, so a run that waits for a wake would not have ended.
+      assert.equal((yield* h.awaitTerminal(2)).status, "completed");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect.each([{ status: "stopped" as const }, { ownedBySubagent: true }])(
     "a command whose end wakes no turn does not hold settlement: %j",
     (notice) =>
