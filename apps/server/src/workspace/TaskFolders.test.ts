@@ -2758,7 +2758,7 @@ const removeOnceReleased = (target: string) =>
     const fileSystem = yield* FileSystem.FileSystem;
     yield* fileSystem.remove(target, { recursive: true }).pipe(
       Effect.retry({
-        while: (error) => error.reason._tag === "Busy",
+        while: (error) => error.reason._tag === "Busy" || error.reason._tag === "DirectoryNotEmpty",
         // oxlint-disable-next-line t3code/no-real-time-wait-in-tests -- the OS releases the handle on its own schedule; no event marks it.
         schedule: Schedule.spaced("200 millis"),
         times: 25,
@@ -2902,6 +2902,92 @@ const layoutProject = Effect.gen(function* () {
   );
   return { fileSystem, path, run, project, ran, writeLayout, createFor, approved };
 });
+
+it.live("keeps a detached layout checkout while its thread's branch is in use elsewhere", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, run, project, ran, writeLayout, createFor } = yield* layoutProject;
+      yield* writeLayout("create", "remove");
+      state.workspaceRoot = project;
+      yield* approveLayoutCommands;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const created = yield* createFor("task");
+      const taskFolder = (yield* taskFolders.find(created!.worktree.path))!;
+      const { root, projectPath } = taskFolder;
+      yield* run(projectPath, "switch", "--detach");
+      yield* run(project, "switch", "task");
+      const cleanup = taskFolders.remove({
+        root,
+        force: false,
+        forget: false,
+        resumeBranch: "task",
+        projectCommands: "permitted",
+      });
+
+      const { kept } = yield* cleanup;
+      assert.deepEqual(
+        kept.map((entry) => entry.path),
+        [projectPath],
+      );
+      assert.isFalse(yield* ran("remove"));
+      assert.isTrue(yield* fileSystem.exists(projectPath));
+
+      yield* run(project, "switch", "main");
+      assert.deepEqual((yield* cleanup).kept, []);
+      assert.isTrue(yield* ran("remove"));
+      assert.isFalse(yield* fileSystem.exists(projectPath));
+      yield* taskFolders.restore({
+        taskFolder,
+        branch: "task",
+        projectCommands: "permitted",
+        recreate: () => Effect.die("the layout command rebuilds the folder"),
+      });
+      assert.equal(yield* run(projectPath, "symbolic-ref", "--short", "HEAD"), "task");
+    }),
+  ),
+);
+
+it.live("keeps every layout checkout while a sibling's thread branch is in use elsewhere", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, run, repository } = yield* fixture;
+      const ctx = yield* repository("x/ctx");
+      const app = yield* repository("x/app");
+      state.workspaceRoot = ctx;
+      state.trackedFolders = tracked(app);
+      const { taskFolder } = yield* create("feature", [{ path: app }]);
+      const { root, projectPath } = taskFolder;
+      const sibling = taskFolder.repositories[0]!.worktreePath;
+      yield* fileSystem.writeFileString(
+        path.join(ctx, "t3.json"),
+        JSON.stringify({ worktreeLayout: { create: "true" } }),
+      );
+      yield* run(sibling, "switch", "--detach");
+      yield* run(app, "switch", "feature");
+      const cleanup = (yield* TaskFolders.TaskFolders).remove({
+        root,
+        force: false,
+        forget: false,
+        resumeBranch: "feature",
+        projectCommands: "permitted",
+      });
+
+      const { removed, kept } = yield* cleanup;
+      assert.deepEqual(removed, []);
+      assert.deepEqual(
+        kept.map((entry) => entry.path),
+        [sibling],
+      );
+      assert.isTrue(yield* fileSystem.exists(projectPath));
+      assert.isTrue(yield* fileSystem.exists(sibling));
+
+      yield* run(app, "switch", "main");
+      assert.deepEqual((yield* cleanup).kept, []);
+      assert.isFalse(yield* fileSystem.exists(projectPath));
+      assert.isFalse(yield* fileSystem.exists(sibling));
+    }),
+  ),
+);
 
 it.live("runs a project's layout command only once its exact text is approved", () =>
   withState((state) =>

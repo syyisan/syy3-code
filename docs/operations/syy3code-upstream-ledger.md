@@ -417,6 +417,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1236 Btrfs・Wayland・Chrome サンドボックスと、サービス使用中のデスクトップの起動](upstream-ledger/syy3-1236.md)
 - [#1297 固まる・落ちる不具合](upstream-ledger/syy3-1297-hangs.md)
 - [#1238 依頼が止まる不具合と、利用上限の後の余計な再実行](upstream-ledger/syy3-1238.md)
+- [#1297 掃除と保存](upstream-ledger/syy3-1297-cleanup-storage.md)
 - [#1172 端末パネルとコマンド出力の不具合と性能](upstream-ledger/syy3-1172-terminal.md)
 - [#1173 担当 C: 差分のファイルの種類分け（`changedFileKind.ts`）](upstream-ledger/syy3-1173-filekind.md)
 - [#1175 組 3: 返信の引用とコメント欄](upstream-ledger/syy3-1175-citations.md)

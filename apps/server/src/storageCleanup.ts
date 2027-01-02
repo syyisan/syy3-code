@@ -2021,7 +2021,13 @@ const make = Effect.gen(function* () {
           );
         // Only Git-based rules can make a not-yet-due worktree eligible, so skip Git otherwise.
         if (!eligible && !unchangedApplies && !settings.worktreeOnMerge) return keep(notDueReason);
-        const projectFolderExists = fs.exists(path.resolve(project.workspaceRoot));
+        const projectFolderExists = fs.stat(path.resolve(project.workspaceRoot)).pipe(
+          Effect.map((root) => root.type === "Directory"),
+          Effect.catchIf(
+            (error) => error.reason._tag === "NotFound" || errorCode(error) === "ENOTDIR",
+            () => Effect.succeed(false),
+          ),
+        );
         // Moving a project can break its worktrees' Git links.
         if (!scratch && !(yield* projectFolderExists)) return keep("project folder is missing");
         // Re-read this path's threads and sessions so new activity cancels removal; full per-worktree snapshots take seconds.
@@ -2196,6 +2202,7 @@ const make = Effect.gen(function* () {
                 root: taskFolder.root,
                 force: false,
                 forget: deleted,
+                resumeBranch: deleted ? undefined : thread.branch,
                 projectCommands: TaskFolders.projectCommandsForLink(thread.linkOrigin),
                 inspect: (checkout, phase) =>
                   worktreeAdminDir(checkout.worktreePath).pipe(
