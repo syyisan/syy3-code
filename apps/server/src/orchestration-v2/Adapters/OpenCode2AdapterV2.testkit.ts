@@ -233,6 +233,7 @@ export const replayServer = (
   options?: {
     readonly external?: boolean;
     readonly processExit?: Effect.Effect<void>;
+    readonly beforeLend?: Effect.Effect<void>;
     readonly beforeResponse?: (path: string) => Effect.Effect<void>;
     readonly onPrompt?: (input: unknown) => void;
     readonly replayGate?: ProviderReplayGate;
@@ -276,7 +277,10 @@ export const replayServer = (
     return OpenCode2Server.OpenCode2Server.of({
       withConnection: (use) =>
         borrowers === undefined
-          ? Effect.suspend(() => use(lend()))
+          ? Effect.andThen(
+              options?.beforeLend ?? Effect.void,
+              Effect.suspend(() => use(lend())),
+            )
           : Effect.acquireUseRelease(
               Effect.sync(() => {
                 borrowers.current += 1;
@@ -299,6 +303,7 @@ const makeReplayAdapter = (
   options?: {
     readonly external?: boolean;
     readonly processExit?: Effect.Effect<void>;
+    readonly beforeLend?: Effect.Effect<void>;
     readonly beforeResponse?: (path: string) => Effect.Effect<void>;
     readonly onPrompt?: (input: unknown) => void;
     readonly replayGate?: ProviderReplayGate;
@@ -353,11 +358,12 @@ function layerRegistry(
   );
 }
 
-export const openCode2ReplayRuntime = (
+export const openCode2ReplayAdapter = (
   entries: ReadonlyArray<ProviderReplayEntry>,
   options?: {
     readonly external?: boolean;
     readonly processExit?: Effect.Effect<void>;
+    readonly beforeLend?: Effect.Effect<void>;
     readonly beforeResponse?: (path: string) => Effect.Effect<void>;
     readonly version?: string;
     readonly onPrompt?: (input: unknown) => void;
@@ -370,7 +376,7 @@ export const openCode2ReplayRuntime = (
 ) =>
   Effect.gen(function* () {
     const fileSystem = options?.fileSystem ?? (yield* FileSystem.FileSystem);
-    const adapter = yield* makeReplayAdapter(
+    return yield* makeReplayAdapter(
       {
         provider: OPENCODE_PROVIDER,
         protocol: OPENCODE2_HTTP_PROTOCOL,
@@ -380,19 +386,6 @@ export const openCode2ReplayRuntime = (
       },
       options,
     ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
-    return yield* adapter.openSession({
-      threadId: ThreadId.make("thread:opencode2-adapter"),
-      providerSessionId: ProviderSessionId.make("provider-session:opencode2-adapter"),
-      modelSelection: {
-        instanceId: ProviderInstanceId.make("opencode"),
-        model: "opencode/big-pickle",
-      },
-      runtimePolicy: {
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        cwd: "/work/opencode2",
-      },
-    });
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
@@ -407,6 +400,24 @@ export const openCode2ReplayRuntime = (
       ).pipe(Layer.provideMerge(NodeServices.layer)),
     ),
   );
+
+export const openCode2ReplayRuntime = (...args: Parameters<typeof openCode2ReplayAdapter>) =>
+  Effect.gen(function* () {
+    const adapter = yield* openCode2ReplayAdapter(...args);
+    return yield* adapter.openSession({
+      threadId: ThreadId.make("thread:opencode2-adapter"),
+      providerSessionId: ProviderSessionId.make("provider-session:opencode2-adapter"),
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("opencode"),
+        model: "opencode/big-pickle",
+      },
+      runtimePolicy: {
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: "/work/opencode2",
+      },
+    });
+  });
 
 export const OpenCode2OrchestratorReplayHarness: OrchestratorV2ProviderReplayHarness<
   OpenCode2ReplayTranscript,
