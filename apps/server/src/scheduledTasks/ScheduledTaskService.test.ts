@@ -1596,8 +1596,11 @@ const insertSavedPostponedRun = (sql: SqlClient.SqlClient, id: string, createdAt
 const replayTestLayer = (
   sends: Ref.Ref<ReadonlyArray<string>>,
   options: {
+    readonly beforeLaunch?: Effect.Effect<void>;
     readonly failLaunch?: (messageId: string) => boolean;
     readonly getThreadShell?: (threadId: ThreadId) => Effect.Effect<never>;
+    /** Launches keep the thread they name, which then shows the message it took. */
+    readonly accepts?: true;
   } = {},
 ) =>
   ScheduledTaskService.layer.pipe(
@@ -1609,11 +1612,12 @@ const replayTestLayer = (
           launch: (input) => {
             const messageId = input.initialMessage?.messageId ?? "";
             return Ref.update(sends, (all) => [...all, messageId]).pipe(
+              Effect.andThen(options.beforeLaunch ?? Effect.void),
               Effect.andThen(
                 options.failLaunch?.(messageId) === true
                   ? Effect.fail(new Error("launch refused") as never)
                   : Effect.succeed({
-                      threadId: ThreadId.make("thread:next"),
+                      threadId: options.accepts ? input.threadId : ThreadId.make("thread:next"),
                       resumed: false,
                     } as never),
               ),
@@ -1626,9 +1630,14 @@ const replayTestLayer = (
         }),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getThreadShell: (threadId) =>
-            options.getThreadShell?.(threadId) ?? Effect.succeed(null as never),
-          getProjectThreadRecords: () =>
-            Effect.succeed({ runs: [], messages: [], turnItems: [] } as never),
+            options.getThreadShell?.(threadId) ??
+            Effect.succeed((options.accepts ? { projectId: "project:test" } : null) as never),
+          getProjectThreadRecords: (_scope, _fields, filter) =>
+            Effect.succeed({
+              runs: [],
+              messages: options.accepts ? (filter?.messageIds ?? []).map((id) => ({ id })) : [],
+              turnItems: [],
+            } as never),
         }),
         Layer.mock(SecretRequests.SecretRequests)({}),
         NodeCrypto.layer,
@@ -1805,6 +1814,183 @@ it.effect("a run started by hand takes the row a failed recovery write left runn
       assert.equal(sent.length, 1);
       assert.notEqual(sent[0], interrupted);
     }).pipe(Effect.provide(replayTestLayer(sends)));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+// The claim and the row change together, so the thread and the task never both own the run.
+it.effect("a paused task's failed recovery write keeps the postponed run it consumed", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const id = ScheduledTaskId.make("blocked");
+    const interrupted = yield* insertSavedPostponedRun(sql, id, utc("07:30"));
+    yield* sql`UPDATE scheduled_tasks SET enabled = 0`;
+    yield* sql`CREATE TRIGGER fail_recovery BEFORE UPDATE OF last_run_status ON scheduled_tasks
+      BEGIN SELECT RAISE(ABORT, 'disk full'); END`;
+    yield* TestClock.setTime(Date.parse(utc("08:01")));
+    const sends = yield* Ref.make<ReadonlyArray<string>>([]);
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      assert.equal(yield* consumedClaims(sql), 1);
+      yield* sql`DROP TRIGGER fail_recovery`;
+      yield* service.setEnabled({ id, enabled: true });
+      yield* TestClock.adjust("30 seconds");
+      // The task sends it, so the thread must still be held from resuming it.
+      assert.deepEqual(yield* Ref.get(sends), [interrupted]);
+      assert.equal(yield* consumedClaims(sql), 1);
+    }).pipe(Effect.provide(replayTestLayer(sends)));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each([
+  { outcome: "refused", claims: 0 },
+  { outcome: "accepted", claims: 1 },
+] as const)(
+  "a $outcome manual run takes over the postponed run a failed recovery left",
+  ({ outcome, claims }) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* insertSavedPostponedRun(sql, "blocked", utc("07:30"));
+      yield* sql`CREATE TRIGGER fail_recovery BEFORE UPDATE ON scheduled_tasks
+        BEGIN SELECT RAISE(ABORT, 'disk full'); END`;
+      yield* TestClock.setTime(Date.parse(utc("08:01")));
+      const sends = yield* Ref.make<ReadonlyArray<string>>([]);
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        yield* sql`DROP TRIGGER fail_recovery`;
+        yield* service.runNow({ id: ScheduledTaskId.make("blocked") });
+        yield* TestClock.adjust("30 seconds");
+        assert.equal((yield* Ref.get(sends)).length, 1);
+        assert.equal(yield* consumedClaims(sql), claims);
+      }).pipe(Effect.provide(replayTestLayer(sends, { failLaunch: () => outcome === "refused" })));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a manual run leaves the row alone while its recovery still cannot be written", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const interrupted = yield* insertSavedPostponedRun(sql, "blocked", utc("07:30"));
+    yield* sql`CREATE TRIGGER fail_recovery BEFORE UPDATE OF next_run_at ON scheduled_tasks
+      WHEN NEW.last_run_at IS OLD.last_run_at BEGIN SELECT RAISE(ABORT, 'disk full'); END`;
+    yield* TestClock.setTime(Date.parse(utc("08:01")));
+    const sends = yield* Ref.make<ReadonlyArray<string>>([]);
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const manual = yield* Effect.exit(service.runNow({ id: ScheduledTaskId.make("blocked") }));
+      assert.isTrue(Exit.isFailure(manual));
+      assert.deepEqual(yield* Ref.get(sends), []);
+      yield* sql`DROP TRIGGER fail_recovery`;
+      yield* TestClock.adjust("30 seconds");
+      assert.deepEqual(yield* Ref.get(sends), [interrupted]);
+    }).pipe(Effect.provide(replayTestLayer(sends)));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+// The thread took the first launch's message, but every write after it failed.
+const unrecordedLaunch = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  threadMode: "continue" | "new_thread",
+) {
+  yield* TestClock.setTime(Date.parse(utc("08:00")));
+  yield* insertRow(
+    sql,
+    { id: "first", next: utc("08:30"), enabled: 1, status: "never", scheduleJson: everyHour },
+    utc("07:00"),
+  );
+  yield* sql`UPDATE scheduled_tasks SET thread_mode = ${threadMode}`;
+  const threadId = `scheduled-task:first:${Date.parse(utc("08:00"))}:manual`;
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_threads
+      (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+        created_at, updated_at, payload_json)
+    VALUES (${threadId}, 'project:test', 'task', 'codex', 'full-access', 'default',
+      ${utc("08:00")}, ${utc("08:00")}, '{}')
+  `;
+  yield* sql`CREATE TRIGGER fail_write BEFORE UPDATE ON scheduled_tasks
+    WHEN OLD.last_run_status = 'running' BEGIN SELECT RAISE(ABORT, 'disk full'); END`;
+  return threadId;
+});
+
+it.effect.each(["continue", "new_thread"] as const)(
+  "a first launch whose writes all failed keeps its thread once released (%s)",
+  (threadMode) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = yield* unrecordedLaunch(sql, threadMode);
+      const sends = yield* Ref.make<ReadonlyArray<string>>([]);
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        yield* Effect.exit(service.runNow({ id: ScheduledTaskId.make("first") }));
+        yield* sql`DROP TRIGGER fail_write`;
+        yield* TestClock.adjust("10 seconds");
+        const [row] = yield* sql<{ status: string; thread: string | null }>`
+          SELECT last_run_status AS status, thread_id AS thread FROM scheduled_tasks
+        `;
+        assert.deepEqual(row, {
+          status: "failed",
+          thread: threadMode === "continue" ? threadId : null,
+        });
+      }).pipe(Effect.provide(replayTestLayer(sends, { accepts: true })));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a late release does not fail a newer run that started at the same time", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* TestClock.setTime(Date.parse(utc("08:00")));
+    yield* insertRow(
+      sql,
+      { id: "twice", next: utc("08:30"), enabled: 1, status: "never", scheduleJson: everyHour },
+      utc("07:00"),
+    );
+    yield* sql`CREATE TRIGGER fail_write BEFORE UPDATE OF last_run_status ON scheduled_tasks
+      WHEN OLD.last_run_status = 'running' AND NEW.last_run_status <> 'running'
+      BEGIN SELECT RAISE(ABORT, 'disk full'); END`;
+    const sends = yield* Ref.make<ReadonlyArray<string>>([]);
+    const reading = yield* Deferred.make<void>();
+    const read = yield* Deferred.make<void>();
+    const launch = yield* Deferred.make<void>();
+    let holdNextRead = false;
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const id = ScheduledTaskId.make("twice");
+      yield* Effect.exit(service.runNow({ id }));
+      yield* sql`DROP TRIGGER fail_write`;
+      holdNextRead = true;
+      yield* TestClock.adjust("10 seconds");
+      yield* Deferred.await(reading);
+      // The clock steps back to the first run's start while the poll still reads its thread.
+      yield* TestClock.setTime(Date.parse(utc("08:00")));
+      const second = yield* service.runNow({ id }).pipe(Effect.exit, Effect.forkChild);
+      yield* TestClock.adjust("1 second");
+      yield* Deferred.succeed(read, undefined);
+      yield* TestClock.adjust("1 second");
+      yield* Deferred.succeed(launch, undefined);
+      const secondExit = yield* Fiber.join(second);
+      const [row] = yield* sql<{ status: string }>`
+        SELECT last_run_status AS status FROM scheduled_tasks
+      `;
+      assert.equal(row?.status, Exit.isSuccess(secondExit) ? "succeeded" : "failed");
+      // The task is free again once the release is through.
+      const third = yield* service.runNow({ id });
+      assert.equal(third.task.lastRunStatus, "succeeded");
+    }).pipe(
+      Effect.provide(
+        replayTestLayer(sends, {
+          beforeLaunch: Effect.suspend(() =>
+            holdNextRead || Deferred.isDoneUnsafe(reading) ? Deferred.await(launch) : Effect.void,
+          ),
+          getThreadShell: () =>
+            Effect.suspend(() => {
+              if (!holdNextRead) return Effect.succeed(null as never);
+              holdNextRead = false;
+              return Deferred.succeed(reading, undefined).pipe(
+                Effect.andThen(Deferred.await(read)),
+                Effect.as(null as never),
+              );
+            }),
+        }),
+      ),
+    );
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 

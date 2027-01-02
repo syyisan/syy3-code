@@ -2859,9 +2859,19 @@ export const layer: Layer.Layer<
                   event.type === "node.updated"
                     ? openRootToolCalls.values().some((nodeId) => nodeId === event.node.id)
                     : event.type === "turn_item.updated" &&
-                      openRootToolCalls.delete(event.turnItem.id),
+                      openRootToolCalls.has(event.turnItem.id),
                 ),
-                Stream.mapEffect((event) => ingestDelivered(event, event)),
+                // Dropped only once stored: the filter reads a whole batch before its first write.
+                Stream.mapEffect((event) =>
+                  ingestDelivered(event, event).pipe(
+                    Effect.tap(() =>
+                      Effect.sync(() => {
+                        if (event.type === "turn_item.updated")
+                          openRootToolCalls.delete(event.turnItem.id);
+                      }),
+                    ),
+                  ),
+                ),
                 Stream.takeUntil(() => openRootToolCalls.size === 0),
                 Stream.runDrain,
               ),

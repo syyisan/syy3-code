@@ -3592,6 +3592,81 @@ it.effect("ends a command that finishes after its turn failed to start", () =>
   }),
 );
 
+it.effect("stores a command's node and item that end in one batch after its turn failed", () =>
+  Effect.gen(function* () {
+    const key = "start-failure:command-batch";
+    const ids = backgroundScenarioIds(key);
+    const running = yield* Deferred.make<void>();
+    const failed = yield* Deferred.make<void>();
+    const nodeId = NodeId.make(`${key}:node`);
+    const item = (status: "running" | "completed") => {
+      const event = backgroundTurnItemEvent(ids, "command_execution", status, 1);
+      return event.type === "turn_item.updated"
+        ? { ...event, turnItem: { ...event.turnItem, nodeId } }
+        : event;
+    };
+    const completedNode = {
+      type: "node.updated",
+      driver,
+      node: {
+        id: nodeId,
+        threadId: ids.threadId,
+        runId: ids.runId,
+        parentNodeId: null,
+        rootNodeId: nodeId,
+        kind: "tool_call",
+        status: "completed",
+        countsForRun: false,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        runtimeRequestId: null,
+        checkpointScopeId: null,
+        startedAt: null,
+        completedAt: null,
+      },
+    } satisfies ProviderAdapter.ProviderAdapterV2Event;
+    const stored: Array<string> = [];
+    yield* captureRootRunTermination({
+      key,
+      shouldFinalizeRun: () => Effect.succeed(true),
+      events: () =>
+        Stream.make(item("running")).pipe(
+          Stream.concat(
+            Stream.fromArrayEffect(
+              Deferred.await(failed).pipe(Effect.as([completedNode, item("completed")])),
+            ),
+          ),
+        ),
+      ingestNormalized: ({ event }) => {
+        if (event.type === "node.updated") stored.push("node");
+        if (event.type !== "turn_item.updated") return Effect.succeed([]);
+        stored.push(event.turnItem.status);
+        return Deferred.succeed(running, undefined).pipe(Effect.as([]));
+      },
+      startTurn: (turnInput) =>
+        Deferred.await(running).pipe(
+          Effect.andThen(
+            Effect.fail(
+              new ProviderAdapter.ProviderAdapterTurnStartError({
+                driver,
+                threadId: turnInput.threadId,
+                providerThreadId: turnInput.providerThread.id,
+                runId: turnInput.runId,
+                cause: "refused",
+              }),
+            ),
+          ),
+        ),
+      afterStart: () =>
+        Deferred.succeed(failed, undefined).pipe(
+          Effect.andThen(Effect.yieldNow.pipe(Effect.repeat({ times: 20 }))),
+        ),
+    });
+    assert.deepEqual(stored, ["running", "node", "completed"]);
+  }),
+);
+
 it.effect("tells a final write which background tasks the run started from", () =>
   Effect.gen(function* () {
     let loadedFrom: ReadonlyArray<unknown> | undefined;
