@@ -377,7 +377,8 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
   await userEvent.click(issueRow);
   expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${linked.id}`);
   await expect.element(page.getByRole("heading", { name: liveTitle })).toBeVisible();
-  const linkedPr = page.getByRole("button", { name: /Fix keyboard shortcuts/ });
+  // Linear does not share its host with the pull request, so the row opens the pull request's own URL.
+  const linkedPr = page.getByRole("link", { name: /Fix keyboard shortcuts/ });
   const issueScroller = () =>
     linkedPr.element().closest<HTMLElement>("[data-pull-request-summary-scroll]")!;
   const prRow = await linkedPr.findElement();
@@ -385,7 +386,7 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
   prRow.scrollIntoView({ block: "center" });
   const issueScrollTop = issueScroller().scrollTop;
   expect(issueScrollTop).toBeGreaterThan(0);
-  await userEvent.click(linkedPr);
+  await userEvent.click(page.getByRole("link", { name: /^PR #124,/ }).first());
   // While the pull request panel loads, the issue is only hidden and would keep its own scroll.
   await vi.waitFor(() => expect(prRow.isConnected).toBe(false), { timeout: 10_000 });
   await userEvent.click(page.getByRole("button", { name: issue.key, exact: true }));
