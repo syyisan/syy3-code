@@ -117,12 +117,8 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
     const attached = (index: number) => {
       const { attachedComments, attachedExcerpts } = stored[index]!;
       return {
-        ...(attachedComments === undefined
-          ? {}
-          : { attachedComments: quote(attachedComments) }),
-        ...(attachedExcerpts === undefined
-          ? {}
-          : { attachedExcerpts: quote(attachedExcerpts) }),
+        ...(attachedComments === undefined ? {} : { attachedComments: quote(attachedComments) }),
+        ...(attachedExcerpts === undefined ? {} : { attachedExcerpts: quote(attachedExcerpts) }),
       };
     };
     const oldContext = quote(
