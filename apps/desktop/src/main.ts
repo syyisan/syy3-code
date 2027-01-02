@@ -6,7 +6,6 @@ for (const stream of [process.stdout, process.stderr]) {
 }
 
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
-import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Version output must flush before Electron exits, without acquiring the runtime.
@@ -259,9 +258,12 @@ const layerDesktopCliCommand = DesktopCliCommand.layer.pipe(
   ),
 );
 
+const desktopMain = DesktopLifecycle.makeRunMain();
+const layerDesktopLifecycle = DesktopLifecycle.layer(desktopMain.takeOverSignals);
+
 const layerDesktopBackend = DesktopBackendPool.layer.pipe(
   // The same layer as the application's, so both share one quit state.
-  Layer.provide(DesktopLifecycle.layer),
+  Layer.provide(layerDesktopLifecycle),
   Layer.provideMerge(DesktopAppIdentity.layer),
   Layer.provideMerge(DesktopBackendConfiguration.layer),
   Layer.provideMerge(layerDesktopWslEnvironment),
@@ -280,7 +282,7 @@ const layerDesktopLocalEnvironmentAuth = DesktopLocalEnvironmentAuth.layer.pipe(
 );
 
 const layerDesktopApplication = Layer.mergeAll(
-  DesktopLifecycle.layer,
+  layerDesktopLifecycle,
   layerDesktopAppActivation,
   DesktopWebLinks.layer,
   DesktopApplicationMenu.layer,
@@ -365,7 +367,7 @@ startAfterHomeImport(homeImport, DesktopHomeImport.startupImportHomes(NodeOS.hom
     DesktopApp.program.pipe(
       Effect.provide(layerDesktopRuntime),
       Effect.provideService(DesktopHomeImport.DesktopHomeImport, outcome),
-      NodeRuntime.runMain,
+      desktopMain.runMain,
     ),
   showErrorBox: Electron.dialog.showErrorBox,
   exit: (code) => Electron.app.exit(code),
