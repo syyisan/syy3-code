@@ -14,6 +14,7 @@ import {
   noIssuePicks,
 } from "@t3tools/client-runtime/issue-selection";
 import { isSelected, toggleSelection } from "@t3tools/client-runtime/pull-request-selection";
+import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { executeAtomQuery, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { ISSUE_CANDIDATES_QUERY_MAX_LENGTH } from "@t3tools/contracts";
 import type {
@@ -1023,7 +1024,8 @@ export function IssueDetailPanel({
                   scope={detail.scope}
                   threadRef={threadRef}
                   onSelect={
-                    onSelectPullRequest
+                    // Only a git host's tracker shares its host with the change request it links.
+                    onSelectPullRequest && sourceControlClients.find(reference.tracker)
                       ? () =>
                           onSelectPullRequest({
                             projectId: reference.projectId,
