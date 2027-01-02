@@ -1759,11 +1759,11 @@ export const layerWithOptions = (
           const providerSessionId = input.entry.runtime.providerSessionId;
           const released = [];
           for (const threadId of releasedThreadIds(input)) {
-            const projection = yield* projectionStore.getThreadRecords(threadId, [
-              "providerThreads",
-            ]);
-            const sessionThreads = projection.providerThreads.filter(
-              (providerThread) => providerThread.providerSessionId === providerSessionId,
+            // Without the filter this also reads the provider thread of every subagent the thread ever had.
+            const { providerThreads: sessionThreads } = yield* projectionStore.getThreadRecords(
+              threadId,
+              ["providerThreads"],
+              { providerThreadSessionId: providerSessionId },
             );
             // A run cut off here decides its own goal, which its continuation can still pursue.
             const activeRuns = sessionThreads.some(providerGoalEndsWithProcess)
@@ -1833,7 +1833,11 @@ export const layerWithOptions = (
       }: ReleasedProviderThread) {
         if (taskIds.size === 0 && endedGoal == null) return;
         for (let attempt = 0; attempt < 3; attempt++) {
-          const projection = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"]);
+          const projection = yield* projectionStore.getThreadRecords(
+            threadId,
+            ["providerThreads"],
+            { providerThreadIds: [providerThreadId] },
+          );
           const providerThread = projection.providerThreads.find(
             (candidate) => candidate.id === providerThreadId,
           );
@@ -3539,7 +3543,9 @@ export const layerWithOptions = (
           if (outcome === "unloaded" && input.archiveOnly !== true) {
             const entry = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
             const projection = yield* Effect.option(
-              projectionStore.getThreadRecords(input.threadId, ["providerThreads"]),
+              projectionStore.getThreadRecords(input.threadId, ["providerThreads"], {
+                providerThreadSessionId: input.providerSessionId,
+              }),
             );
             if (entry?.supportsMultipleProviderThreads === true && Option.isSome(projection)) {
               yield* unloadUnattachedProviderThreads({
@@ -3549,7 +3555,6 @@ export const layerWithOptions = (
                 unloadThread: entry.exposedRuntime.unloadThread,
                 providerThreads: projection.value.providerThreads.filter(
                   (providerThread) =>
-                    providerThread.providerSessionId === input.providerSessionId &&
                     (providerThread.appThreadId ?? input.threadId) !== input.threadId,
                 ),
                 keepWithPendingWork: true,
@@ -5284,16 +5289,18 @@ export const layerWithOptions = (
             let detachedProviderThreads: ReadonlyArray<OrchestrationV2ProviderThread> = [];
             if (currentEntry?.supportsMultipleProviderThreads === true) {
               const projection = yield* Effect.option(
-                projectionStore.getThreadRecords(input.threadId, [
-                  "providerThreads",
-                  "providerTurns",
-                ]),
+                projectionStore.getThreadRecords(
+                  input.threadId,
+                  ["providerThreads", "providerTurns"],
+                  {
+                    runningProviderTurnsOnly: true,
+                    providerThreadSessionId: input.providerSessionId,
+                  },
+                ),
               );
               if (Option.isSome(projection)) {
                 const providerThreads = new Map(
-                  projection.value.providerThreads
-                    .filter((thread) => thread.providerSessionId === input.providerSessionId)
-                    .map((thread) => [thread.id, thread] as const),
+                  projection.value.providerThreads.map((thread) => [thread.id, thread] as const),
                 );
                 detachedProviderThreads = [...providerThreads.values()];
                 const activeTurns = projection.value.providerTurns.filter(

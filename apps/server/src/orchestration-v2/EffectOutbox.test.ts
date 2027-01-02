@@ -121,6 +121,57 @@ it.layer(layerIsolatedOutbox)("effect worker lanes", (it) => {
     }).pipe(Effect.provide(layerIsolatedOutbox)),
   );
 
+  it.effect.each(["succeed", "fail"] as const)(
+    "%s wakes the settled lane and the lanes of its thread's later effects",
+    (settle) =>
+      Effect.gen(function* () {
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const workerId = "settle-wakeup-worker";
+        const threadId = ThreadId.make("thread:outbox-settle-wakeup");
+        const start = {
+          id: "effect:outbox-settle-wakeup:start",
+          commandId: CommandId.make("command:outbox-settle-wakeup:start"),
+          threadId,
+          request: {
+            type: "provider-turn.start" as const,
+            runId: RunId.make("run:outbox-settle-wakeup"),
+          },
+        };
+        yield* outbox.enqueue([
+          start,
+          {
+            ...start,
+            id: "effect:outbox-settle-wakeup:cleanup",
+            commandId: CommandId.make("command:outbox-settle-wakeup:cleanup"),
+            request: { type: "terminal.cleanup" },
+          },
+          {
+            ...start,
+            id: "effect:outbox-settle-wakeup:other-thread",
+            commandId: CommandId.make("command:outbox-settle-wakeup:other-thread"),
+            threadId: ThreadId.make("thread:outbox-settle-wakeup:other"),
+            request: { type: "thread-title.generate", kind: { type: "regenerate" } },
+          },
+        ]);
+        const claimed = Option.getOrThrow(yield* outbox.claimNext({ workerId, lane: "turns" }));
+        assert.equal(claimed.id, start.id);
+        const waits = yield* Effect.forEach(EffectOutbox.EFFECT_LANES, (lane) =>
+          outbox.awaitAvailable(lane).pipe(Effect.as(lane), Effect.forkChild),
+        );
+        yield* Effect.yieldNow;
+        if (settle === "succeed") yield* outbox.succeed({ effectId: start.id, workerId });
+        else yield* outbox.fail({ effectId: start.id, workerId, error: "broken" });
+        yield* Effect.yieldNow;
+
+        assert.deepEqual(
+          EffectOutbox.EFFECT_LANES.filter((_, index) => waits[index]!.pollUnsafe() !== undefined),
+          ["turns", "housekeeping"],
+        );
+        const next = yield* outbox.claimNext({ workerId, lane: "housekeeping" });
+        assert.equal(Option.getOrUndefined(next)?.request.type, "terminal.cleanup");
+      }).pipe(Effect.provide(layerIsolatedOutbox)),
+  );
+
   it.effect("runs control effects immediately when every turn slot and hard permit is wedged", () =>
     Effect.gen(function* () {
       const outbox = yield* EffectOutbox.EffectOutboxV2;

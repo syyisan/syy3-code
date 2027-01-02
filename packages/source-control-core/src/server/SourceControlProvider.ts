@@ -1,6 +1,7 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
+import { trimAsciiWhitespace } from "@t3tools/contracts";
 import type {
   RepositoryIdentity,
   ChangeRequest,
@@ -80,14 +81,14 @@ export function transportSafeSourceControlErrorValue(value: string): string {
 export function parseSourceControlOwnerRef(
   headSelector: string,
 ): SourceControlRefSelector | undefined {
-  const match = /^([^:/\s]+):(.+)$/u.exec(headSelector.trim());
-  const owner = match?.[1]?.trim();
-  const refName = match?.[2]?.trim();
+  const match = /^([^:/\s]+):([^\r\n]+)$/u.exec(trimAsciiWhitespace(headSelector));
+  const owner = match?.[1];
+  const refName = trimAsciiWhitespace(match?.[2] ?? "");
   return owner && refName ? { owner, refName } : undefined;
 }
 
 function normalizeSourceBranch(headSelector: string): string {
-  return parseSourceControlOwnerRef(headSelector)?.refName ?? headSelector.trim();
+  return parseSourceControlOwnerRef(headSelector)?.refName ?? trimAsciiWhitespace(headSelector);
 }
 
 export function sourceBranch(input: {

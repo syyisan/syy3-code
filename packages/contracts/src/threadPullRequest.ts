@@ -115,8 +115,8 @@ export const ThreadPullRequestWatch = Schema.Struct({
   /** Consecutive comment-only wakes; limited to prevent bot loops. */
   wakes: NonNegativeInt,
   /**
-   * Record pre-existing conflicts and check results on the first reliable read.
-   * Checks waiting on a maintainer still need a notification.
+   * Record pre-existing check results on the first reliable read without a notification.
+   * Conflicts, required rebases and checks waiting on a maintainer still need one.
    */
   awaitingBaseline: Schema.optional(Schema.Literals(["all", "checks"])),
   /**
@@ -129,6 +129,11 @@ export const ThreadPullRequestWatch = Schema.Struct({
    * watch keep its thread waiting; absent on watches not read since it existed.
    */
   checksPending: Schema.optional(Schema.Boolean),
+  /**
+   * The agent was given no checks status when the watch started, so a pass on the first reliable
+   * read is news. Unset after that read.
+   */
+  checksUnknown: Schema.optional(Schema.Boolean),
   /** The checks still running at the last read, to tell when a finished one starts again. */
   pendingChecks: Schema.optional(Schema.Array(Schema.String)),
   /** When checks last started: `checksPending` became true, or another check began running. */

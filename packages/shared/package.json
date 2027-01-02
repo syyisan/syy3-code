@@ -744,6 +744,10 @@
       "types": "./src/markdownMath.ts",
       "import": "./src/markdownMath.ts"
     },
+    "./markdownDisplayMath": {
+      "types": "./src/markdownDisplayMath.ts",
+      "import": "./src/markdownDisplayMath.ts"
+    },
     "./markdownClipboard": {
       "types": "./src/markdownClipboard.ts",
       "import": "./src/markdownClipboard.ts"
