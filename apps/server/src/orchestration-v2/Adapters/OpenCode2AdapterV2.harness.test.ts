@@ -1258,5 +1258,100 @@ it.layer(AdapterHarness.testLayer())(
         assert.isTrue(yield* Deferred.isDone(gaveUp), "session.background is still open");
       }),
     );
+
+    /** Records when the adapter says it lost the event stream, just before it waits to reconnect. */
+    const watchLosses = Effect.gen(function* () {
+      const losses = yield* Queue.unbounded<number>();
+      const logger = Logger.make(({ message, date }) => {
+        if (String(message).startsWith("Lost the OpenCode event stream"))
+          Queue.offerUnsafe(losses, date.getTime());
+      });
+      return { losses, layer: Logger.layer([logger]) };
+    });
+
+    it.effect("waits longer before each reconnect while new event streams end at once", () =>
+      Effect.gen(function* () {
+        const { losses, layer } = yield* watchLosses;
+        yield* Effect.gen(function* () {
+          const { thread } = yield* openResumed([
+            ...promptSeq(),
+            ...Array.from({ length: 4 }, () => [
+              ...reconnected({ [SESSION]: { type: "running" } }),
+              ...openRequests(),
+            ]).flat(),
+            execOk(),
+          ]);
+          const start = DateTime.toEpochMillis(yield* DateTime.now);
+          const turn = yield* thread.startTurn("hi");
+          const seen = [yield* Queue.take(losses)];
+          for (const seconds of [2, 4, 8]) {
+            seen.push(yield* Queue.take(losses));
+            yield* TestClock.adjust(Duration.seconds(seconds));
+          }
+          assert.equal((yield* turn.awaitTerminal()).status, "completed");
+          assert.deepEqual(
+            seen.map((at) => at - start),
+            [0, 0, 2000, 6000],
+          );
+        }).pipe(Effect.provide(layer));
+      }),
+    );
+
+    it.effect("reconnects at once for a message sent while it waits to reconnect", () =>
+      Effect.gen(function* () {
+        const { losses, layer } = yield* watchLosses;
+        const { thread } = yield* openResumed(
+          [
+            ...Array.from({ length: 2 }, () => [
+              { type: "runtime_exit" as const, status: "success" as const },
+              out("event.subscribe"),
+            ]).flat(),
+            ...reqData(
+              "session.get",
+              { sessionID: SESSION },
+              sessionInfo({ permissions: externalT3Rules }),
+            ),
+            ...promptSeq(),
+            execOk(),
+          ],
+          { external: true },
+        ).pipe(Effect.provide(layer));
+        yield* Queue.take(losses);
+        yield* Queue.take(losses);
+        // The test clock stands still, so only the message can end the wait.
+        assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
+      }),
+    );
+
+    it.effect("sends a message when the reopened event stream ends during its setup", () =>
+      Effect.gen(function* () {
+        const directoryRead = reqData(
+          "session.get",
+          { sessionID: SESSION },
+          sessionInfo({ permissions: externalT3Rules }),
+        );
+        const ended = [
+          { type: "runtime_exit" as const, status: "success" as const },
+          out("event.subscribe"),
+        ];
+        const reopenedAgain = yield* Deferred.make<void>();
+        let subscribes = 0;
+        const { thread } = yield* openResumed(
+          [...ended, ...directoryRead, ...ended, ...directoryRead, ...promptSeq(), execOk()],
+          {
+            external: true,
+            beforeResponse: (path) => {
+              if (path === "/api/event" && ++subscribes === 3)
+                return Deferred.succeed(reopenedAgain, undefined).pipe(Effect.asVoid);
+              return path.endsWith(SESSION) && subscribes > 1
+                ? Deferred.await(reopenedAgain)
+                : Effect.void;
+            },
+          },
+        );
+        // The test clock stands still, so a pause before the second reconnect would never end.
+        assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
+      }),
+    );
   },
 );
