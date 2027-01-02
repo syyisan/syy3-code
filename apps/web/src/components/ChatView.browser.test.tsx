@@ -3272,7 +3272,13 @@ it("shows and accepts a suggested prompt on touch-only iPad and collapsed phone 
   // At iPad width with no fine pointer, the expanded composer shows and accepts the suggestion.
   await page.viewport(820, 1180);
   await expect.element(page.getByText(/Check the touch composer tests/)).toBeVisible();
-  await page.getByRole("button", { name: "Use suggested prompt" }).click();
+  const hint = page.getByRole("button", { name: "Use suggested prompt" });
+  // A screen reader can focus the hint from browse mode; a letter typed there starts the draft.
+  hint.element().focus();
+  await userEvent.keyboard("h");
+  await vi.waitFor(() => expect(editor.element().textContent).toBe("h"));
+  await userEvent.keyboard("{Backspace}");
+  await hint.click();
   await expect.element(editor).toHaveTextContent("Check the touch composer tests");
 });
 
