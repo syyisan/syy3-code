@@ -1,0 +1,576 @@
+import { assert, it } from "@effect/vitest";
+import {
+  MessageId,
+  ProviderInstanceId,
+  ProviderSessionId,
+  ProviderThreadId,
+  ProviderTurnId,
+  ThreadId,
+  type ModelSelection,
+  type OrchestrationV2ProviderThread,
+  type ProviderReplayEntry,
+} from "@t3tools/contracts";
+import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { OPENCODE_2_STILL_STOPPING, OPENCODE_PROVIDER } from "@t3tools/provider-opencode/testing";
+import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
+import { makeProviderReplayGate } from "@t3tools/provider-testing/replayGate";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Logger from "effect/Logger";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as TestClock from "effect/testing/TestClock";
+
+import { openCode2ReplayAdapter } from "./OpenCode2AdapterV2.testkit.ts";
+
+const SESSION = "ses_f148ca2deffeJcwCnRQtb0YFNX";
+const CHILD = "ses_f1485c529ffea4URrYruwEg0Ja";
+const WORK = "/work/opencode2";
+const TITLE = "Prime check";
+const PROMPT_ID = "msg_0eb735d41001NJee1EvVePJAK5";
+const ASSISTANT = "msg_0eb735d5b001oAFVeY5jz3WD4Z";
+const instanceId = ProviderInstanceId.make("opencode");
+const threadId = ThreadId.make("thread:opencode2-adapter");
+const providerSessionId = ProviderSessionId.make("provider-session:opencode2-adapter");
+const STEER_MSG_ID = MessageId.make(`message:${threadId}:steer:1`);
+const STEER_ID = `msg_t3_steer_${SESSION}:${STEER_MSG_ID}`;
+const turnNativeId = (n: number, sentAt: DateTime.Utc) =>
+  `msg_t3_turn_${SESSION}:attempt:${threadId}:${n}:${DateTime.toEpochMillis(sentAt)}`;
+const bigPickle: ModelSelection = { instanceId, model: "opencode/big-pickle" };
+const defaultModel = { id: "big-pickle", providerID: "opencode", variant: "default" };
+const policy = (runtimeMode: "full-access" | "approval-required" = "full-access", cwd = WORK) => ({
+  runtimeMode,
+  interactionMode: "default" as const,
+  cwd,
+});
+const rule = (action: string, resource: string, effect: "allow" | "ask" | "deny") => ({
+  action,
+  resource,
+  effect,
+});
+const out = (type: string, input?: unknown): ProviderReplayEntry => ({
+  type: "expect_outbound",
+  frame: input === undefined ? { type } : { type, input },
+});
+const reply = (operation: string, data: unknown): ProviderReplayEntry => ({
+  type: "emit_inbound",
+  frame: { type: "sdk.response", operation, data },
+});
+const req = (op: string, input?: unknown, res: unknown = null) => [out(op, input), reply(op, res)];
+const reqData = (op: string, input: unknown, data: unknown) => req(op, input, { data });
+const ev = (
+  type: string,
+  data: Record<string, unknown>,
+  label?: string,
+  version = 1,
+): ProviderReplayEntry => ({
+  type: "emit_inbound",
+  frame: {
+    type: "sdk.event",
+    event: {
+      id: `evt_${type.replaceAll(".", "")}0000`,
+      created: 1,
+      type,
+      ...(type.startsWith("rpc.") ? { location: { directory: WORK } } : {}),
+      data,
+      durable: { aggregateID: SESSION, seq: 1, version },
+    },
+  },
+  ...(label === undefined ? {} : { label }),
+});
+
+const externalMcpRules = [
+  rule("t3-code-*", "*", "deny"),
+  rule("t3-code-c26f2f1fb6fbbcc2_*", "*", "allow"),
+];
+const automationRules = [
+  rule("automation_create", "*", "deny"),
+  rule("automation_update", "*", "deny"),
+  rule("automation_pause", "*", "deny"),
+  rule("automation_resume", "*", "deny"),
+  rule("automation_delete", "*", "deny"),
+];
+// Only a server T3 started lacks the desktop window OpenCode's browser tools need.
+const browserRule = rule("browser", "*", "deny");
+const mcpRules = [...externalMcpRules, browserRule, ...automationRules];
+const externalT3Rules = [rule("*", "*", "allow"), ...externalMcpRules];
+const t3Rules = [rule("*", "*", "allow"), ...mcpRules];
+const buildPaths = [
+  rule("external_directory", "/home/.local/share/opencode/tool-output/*", "allow"),
+];
+const supervisedRules = [
+  rule("shell", "*", "ask"),
+  rule("edit", "*", "ask"),
+  rule("external_directory", "*", "ask"),
+  ...buildPaths,
+  ...mcpRules,
+];
+const sessionInfo = (ov: Record<string, unknown> = {}) => ({
+  id: SESSION,
+  title: TITLE,
+  permissions: t3Rules,
+  projectID: "global",
+  model: defaultModel,
+  cost: 0,
+  tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  time: { created: 1790656601394, updated: 1790656601394 },
+  location: { directory: WORK },
+  ...ov,
+});
+const bigPickleEntry = {
+  id: "big-pickle",
+  modelID: "big-pickle",
+  providerID: "opencode",
+  family: "big-pickle",
+  name: "Big Pickle",
+  compatibility: { reasoningField: "reasoning_content" },
+  package: "@opencode/ai/providers/openai-compatible",
+  settings: { apiKey: "public", baseURL: "https://opencode.ai/zen/v1", provider: "opencode" },
+  capabilities: { tools: true, input: ["text"], output: ["text"] },
+  variants: [],
+  time: { released: 1760659200000 },
+  cost: [{ input: 0, output: 0, cache: { read: 0, write: 0 } }],
+  status: "active",
+  enabled: true,
+  limit: { context: 200000, input: 160000, output: 32000 },
+};
+const modelCatalog = {
+  location: { directory: WORK },
+  data: [
+    bigPickleEntry,
+    {
+      ...bigPickleEntry,
+      id: "deepseek/deepseek-v4-flash",
+      providerID: "openrouter",
+      variants: [{ id: "high" }],
+    },
+  ],
+};
+const agentList = {
+  location: { directory: WORK },
+  data: [
+    {
+      id: "build",
+      name: "Build",
+      request: { settings: {}, headers: {}, body: {} },
+      description: "Default.",
+      mode: "primary",
+      hidden: false,
+      permissions: [rule("*", "*", "allow"), ...buildPaths],
+    },
+  ],
+};
+const userMsg = (id: string, text: string, created = 1) => ({
+  id,
+  time: { created },
+  text,
+  type: "user",
+});
+const idleMsg = (id: string, outcome: string, created = 2) => ({
+  id,
+  time: { created },
+  type: "idle",
+  outcome,
+});
+const msgList = (data: ReadonlyArray<unknown>, q: Record<string, unknown> = {}) =>
+  req(
+    "message.list",
+    { sessionID: SESSION, order: "desc", limit: "1", ...q },
+    { data, cursor: {} },
+  );
+const promptSeq = (text = "<any>", id?: string, sid = SESSION) =>
+  reqData(
+    "session.prompt",
+    { sessionID: sid, ...(id ? { id } : {}), text },
+    {
+      id: id && id !== "<any>" ? id : PROMPT_ID,
+      sessionID: sid,
+      time: { created: 1790656601410 },
+      type: "user",
+      payload: { text: "hi" },
+      delivery: "steer",
+    },
+  );
+const steerSeq = (id: string, text: string, input: Record<string, unknown> | string = "<any>") =>
+  reqData("session.prompt", input, {
+    id,
+    sessionID: SESSION,
+    time: { created: 1790656601500 },
+    type: "user",
+    payload: { text },
+    delivery: "steer",
+  });
+const execStart = (sid = SESSION) => ev("session.execution.started", { sessionID: sid });
+const execOk = (sid = SESSION) => ev("session.execution.succeeded", { sessionID: sid });
+const execInt = (sid = SESSION, extra: Record<string, unknown> = {}) =>
+  ev("session.execution.interrupted", { sessionID: sid, ...extra });
+const textEnded = (msg: string, text: string, sid = SESSION) =>
+  ev("session.text.ended", { sessionID: sid, assistantMessageID: msg, ordinal: 0, text });
+const delivered = (inboxID: string) =>
+  ev("session.inbox.delivered", { sessionID: SESSION, inboxID });
+const modelSel = (sid: string, id: string, variant?: string, label?: string) =>
+  ev(
+    "session.model.selected",
+    { sessionID: sid, model: { providerID: "opencode", id, ...(variant ? { variant } : {}) } },
+    label,
+  );
+const interruptSeq = (sid = SESSION, interrupted = true) =>
+  req("session.interrupt", { sessionID: sid }, { interrupted });
+const activeSeq = (data: Record<string, unknown> = {}) =>
+  reqData("session.active", undefined, data);
+const openRequests = (
+  perms: ReadonlyArray<unknown> = [],
+  forms: ReadonlyArray<unknown> = [],
+  sid = SESSION,
+) => [
+  ...reqData("permission.list", { sessionID: sid }, perms),
+  ...reqData("session.form.list", { sessionID: sid }, forms),
+];
+const dirResp = (data: unknown) => ({ location: { directory: WORK }, data });
+const emptyShells = req("shell.list", "<any>", dirResp([]));
+const shellOut = (output: string, cursor: number, size = cursor, q: unknown = "<any>") =>
+  req("shell.output", q, dirResp({ output, cursor, size, truncated: false }));
+const shellInfo = (id: string, ov: Record<string, unknown> = {}) => ({
+  id,
+  command: "sleep 600",
+  status: "running",
+  cwd: WORK,
+  shell: "/bin/sh",
+  file: "/remote/output",
+  metadata: { sessionID: SESSION },
+  time: { started: 1 },
+  ...ov,
+});
+const opening = [out("event.subscribe"), ...req("model.list", "<any>", modelCatalog)];
+const instructionsPut = (sessionID: string, value = "<any>") =>
+  req("session.instructions.entry.put", { sessionID, key: "t3-code", value });
+const withInstructions = (
+  entries: ReadonlyArray<ProviderReplayEntry>,
+): ReadonlyArray<ProviderReplayEntry> => {
+  const first = entries.findIndex(
+    (e) =>
+      e.type === "expect_outbound" &&
+      typeof e.frame === "object" &&
+      e.frame !== null &&
+      "type" in e.frame &&
+      [
+        "session.prompt",
+        "session.command",
+        "session.compact",
+        "command.list",
+        "skill.list",
+        "rpc.call",
+      ].includes(String(e.frame.type)),
+  );
+  const after = entries.findLastIndex(
+    (e, i) =>
+      i < first &&
+      e.type === "emit_inbound" &&
+      typeof e.frame === "object" &&
+      e.frame !== null &&
+      "operation" in e.frame &&
+      String(e.frame.operation).startsWith("mcp."),
+  );
+  const at = after < 0 ? first : after + 1;
+  return first < 0
+    ? entries
+    : [...entries.slice(0, at), ...instructionsPut(SESSION), ...entries.slice(at)];
+};
+
+const baseProviderThread = (
+  now: DateTime.Utc,
+  ov: Partial<OrchestrationV2ProviderThread> = {},
+): OrchestrationV2ProviderThread => ({
+  id: ProviderThreadId.make("provider-thread:opencode2-adapter"),
+  driver: OPENCODE_PROVIDER,
+  providerInstanceId: instanceId,
+  providerSessionId,
+  appThreadId: threadId,
+  ownerNodeId: null,
+  nativeThreadRef: { driver: OPENCODE_PROVIDER, nativeId: SESSION, strength: "strong" },
+  nativeConversationHeadRef: null,
+  status: "idle",
+  firstRunOrdinal: null,
+  lastRunOrdinal: null,
+  handoffIds: [],
+  forkedFrom: null,
+  createdAt: now,
+  updatedAt: now,
+  ...ov,
+});
+type ReplayOpts = Parameters<typeof openCode2ReplayAdapter>[1];
+type ResumedOpts = ReplayOpts & {
+  readonly version?: "2.2.1" | "2.2.5" | "2.2.6";
+  readonly shellRecovery?: ReadonlyArray<ProviderReplayEntry>;
+  readonly lastRunOrdinal?: number;
+  readonly pendingBackgroundTasks?: OrchestrationV2ProviderThread["pendingBackgroundTasks"];
+  readonly goal?: OrchestrationV2ProviderThread["goal"];
+  readonly supervised?: boolean;
+  readonly appThreadId?: ThreadId;
+};
+
+const openHarness = Effect.fn("openHarness")(function* (
+  entries: ReadonlyArray<ProviderReplayEntry>,
+  opts?: ReplayOpts,
+) {
+  const adapter = yield* openCode2ReplayAdapter(entries, opts);
+  return yield* AdapterHarness.open(adapter, {
+    threadId,
+    providerSessionId,
+    modelSelection: bigPickle,
+    runtimePolicy: policy(),
+  });
+});
+
+const openResumed = Effect.fn("openResumed")(function* (
+  entries: ReadonlyArray<ProviderReplayEntry>,
+  opts?: ResumedOpts,
+) {
+  const harness = yield* openHarness(
+    [
+      ...opening,
+      ...reqData(
+        "session.get",
+        { sessionID: SESSION },
+        sessionInfo({ permissions: opts?.external ? externalT3Rules : t3Rules }),
+      ),
+      ...openRequests(),
+      ...(opts?.external ? [] : activeSeq()),
+      ...(opts?.version === "2.2.5" || opts?.version === "2.2.6"
+        ? req("rpc.call", "<any>", { output: null })
+        : []),
+      ...(opts?.shellRecovery ??
+        (opts?.version === undefined
+          ? []
+          : opts.version === "2.2.6"
+            ? req("job.list", { kind: "shell" }, { data: [] })
+            : emptyShells)),
+      ...withInstructions([
+        ...(opts?.supervised
+          ? [
+              ...req("agent.list", "<any>", agentList),
+              // T3's MCP rule holds a hash of the thread id.
+              ...req(
+                "session.update",
+                opts.appThreadId === undefined
+                  ? { sessionID: SESSION, permissions: supervisedRules }
+                  : "<any>",
+              ),
+            ]
+          : []),
+        ...entries,
+      ]),
+    ],
+    opts,
+  );
+  const existingProviderThread = baseProviderThread(yield* DateTime.now, {
+    ...(opts?.lastRunOrdinal === undefined ? {} : { lastRunOrdinal: opts.lastRunOrdinal }),
+    ...(opts?.goal === undefined ? {} : { goal: opts.goal }),
+    ...(opts?.appThreadId === undefined ? {} : { appThreadId: opts.appThreadId }),
+    ...(opts?.pendingBackgroundTasks === undefined
+      ? {}
+      : { pendingBackgroundTasks: opts.pendingBackgroundTasks }),
+  });
+  const thread = yield* harness.ensureThread({
+    threadId,
+    title: TITLE,
+    modelSelection: bigPickle,
+    runtimePolicy: policy(opts?.supervised ? "approval-required" : "full-access"),
+    existingProviderThread,
+  });
+  return { harness, thread, session: harness.session };
+});
+
+const childCreated = (child: string, ov: Record<string, unknown> = {}) => ({
+  sessionID: child,
+  slug: "proud-canyon",
+  version: "2.0.18",
+  projectID: "global",
+  parentID: SESSION,
+  location: { directory: WORK },
+  subpath: "",
+  title: "Sleep",
+  agent: "general",
+  model: defaultModel,
+  ...ov,
+});
+const toolOf = (sid: string, id: string, msg = "msg_assistant") => ({
+  sessionID: sid,
+  assistantMessageID: msg,
+  id,
+});
+const toolOk = (
+  id: string,
+  name: string,
+  input: Record<string, unknown>,
+  content: ReadonlyArray<Record<string, unknown>>,
+  metadata: Record<string, unknown> = {},
+  executed = false,
+  sid = SESSION,
+) => {
+  const t = toolOf(sid, id);
+  return [
+    ev("session.tool.input.started", { ...t, name }),
+    ev("session.tool.called", { ...t, name, input, executed }),
+    ev("session.tool.success", { ...t, content, metadata, executed }, undefined, 2),
+  ];
+};
+const subagentStart = (sid: string, id: string, child: string, description: string, bg = true) => {
+  const t = toolOf(sid, id);
+  return [
+    ev("session.tool.input.started", { ...t, name: "subagent" }),
+    ev("session.tool.called", {
+      ...t,
+      name: "subagent",
+      input: { description, prompt: "work", ...(bg ? { background: true } : {}) },
+      executed: false,
+    }),
+    ev("session.created", childCreated(child, { parentID: sid, title: description })),
+    ev("session.tool.progress", { ...t, metadata: { sessionID: child, status: "running" } }),
+  ];
+};
+const bgLaunch = (child = CHILD) => [
+  ...promptSeq(),
+  execStart(),
+  ...subagentStart(SESSION, "call-background", child, "Sleep"),
+];
+const returnedRunning = (id = "call-background", child = CHILD, sid = SESSION) =>
+  ev(
+    "session.tool.success",
+    {
+      ...toolOf(sid, id),
+      content: [{ type: "text", text: "Working." }],
+      metadata: { sessionID: child, status: "running" },
+      executed: true,
+    },
+    undefined,
+    2,
+  );
+const subagentReport = (
+  inboxID: string,
+  text: string,
+  o: { child?: string; sid?: string; desc?: string; state?: string } = {},
+) => {
+  const [child, desc, state] = [o.child ?? CHILD, o.desc ?? "Sleep", o.state ?? "completed"];
+  return ev("session.inbox.enqueued", {
+    inboxID,
+    sessionID: o.sid ?? SESSION,
+    item: {
+      type: "synthetic",
+      payload: {
+        text: `<subagent sessionID="${child}" state="${state}" description="${desc}">\n${text}\n</subagent>`,
+        description: desc,
+        metadata: { source: "subagent", childID: child, agent: "General", state },
+      },
+      delivery: "steer",
+    },
+  });
+};
+const bgWake = (inboxID: string, text: string, child = CHILD) => [
+  execOk(child),
+  subagentReport(inboxID, text, { child }),
+  execStart(),
+  delivered(inboxID),
+];
+const stoppedReport = subagentReport("msg_report", "Subagent cancelled", { state: "cancelled" });
+// The turn this report starts is stopped at once.
+const stoppedWake = [stoppedReport, execStart(), ...interruptSeq(), execInt()];
+const reconnected = (
+  active: Record<string, unknown>,
+  ended?: "succeeded" | "failed",
+  asst: Record<string, unknown> = {},
+  steers: ReadonlyArray<string> = [],
+  inventory: ReadonlyArray<ProviderReplayEntry> = [],
+): ReadonlyArray<ProviderReplayEntry> => [
+  { type: "runtime_exit", status: "success" },
+  out("event.subscribe"),
+  ...inventory,
+  ...activeSeq(active),
+  ...msgList(
+    [
+      ...(ended ? [{ ...idleMsg("msg_idle_gap", ended, 3), error: asst.error }] : []),
+      {
+        id: "msg_assistant_gap",
+        time: { created: 2 },
+        type: "assistant",
+        agent: "build",
+        model: defaultModel,
+        content: [
+          { type: "text", text: "Sent while down." },
+          {
+            type: "tool",
+            id: "call_gap",
+            name: "shell",
+            executed: true,
+            state: {
+              status: "completed",
+              input: { command: "echo GAP" },
+              content: [{ type: "text", text: "GAP" }],
+              metadata: {},
+            },
+            time: { created: 2, ran: 2, completed: 2 },
+          },
+        ],
+        finish: "stop",
+        ...asst,
+      },
+      ...steers.toReversed().map((id) => userMsg(id, "steered", 2)),
+      userMsg(PROMPT_ID, "hi"),
+    ],
+    { limit: "50" },
+  ),
+];
+const asstTexts = (h: AdapterHarness.AdapterHarness, tid?: ProviderTurnId) =>
+  h
+    .turnItems()
+    .flatMap((i) =>
+      i.type === "assistant_message" && (!tid || i.providerTurnId === tid) ? [i.text] : [],
+    );
+const offerLayer =
+  (onOffer: (r: ProviderContinuationRequests.ProviderContinuationRequest) => Effect.Effect<void>) =>
+  <A, E, R>(eff: Effect.Effect<A, E, R>) =>
+    Effect.provideService(eff, ProviderContinuationRequests.ProviderContinuationRequests, {
+      offer: onOffer,
+      take: Effect.never,
+    });
+it.layer(AdapterHarness.testLayer())(
+  "OpenCode2 adapter: turns that hang, end early or lose messages",
+  (it) => {
+    it.effect("keeps waiting on a command that a steer moved to the background", () =>
+      Effect.gen(function* () {
+        const shell = toolOk(
+          "call-shell",
+          "shell",
+          { command: "sleep 90" },
+          [{ type: "text", text: "Moved to the background" }],
+          { shellID: "sh_1", status: "running" },
+        );
+        const { thread } = yield* openResumed([
+          ...promptSeq(),
+          execStart(),
+          ...steerSeq(STEER_ID, "follow up"),
+          ...shell.slice(0, 2),
+          ev("session.tool.progress", {
+            ...toolOf(SESSION, "call-shell"),
+            metadata: { shellID: "sh_1" },
+          }),
+          ...req("session.background", { sessionID: SESSION }),
+          ...shell.slice(2),
+          ...shellOut("", 0),
+          delivered(STEER_ID),
+          execOk(),
+        ]);
+        const turn = yield* thread.startTurn("hi");
+        yield* turn.steer("follow up");
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        assert.deepEqual(thread.currentProviderThread().pendingBackgroundTasks, [
+          { taskId: "sh_1", kind: "command", description: "sleep 90", awaited: true },
+        ]);
+      }),
+    );
+  },
+);
