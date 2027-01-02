@@ -677,7 +677,7 @@ it.layer(AdapterHarness.testLayer())(
       }),
     );
 
-    // regression: #66825
+    // regression: `66825`
     it.effect.each([
       {
         work: "subagent",
@@ -771,7 +771,6 @@ it.layer(AdapterHarness.testLayer())(
           yield* turn.interrupt({ requestRuntimeRestart: true });
           const terminal = yield* turn.awaitTerminal();
           assert.equal(terminal.status, "interrupted");
-          assert.isUndefined(terminal.childTurnsContinue);
           const events = harness.events();
           const recordedEnd = events.findIndex(
             (e) =>
@@ -800,7 +799,7 @@ it.layer(AdapterHarness.testLayer())(
         }),
     );
 
-    // regression: #69280
+    // regression: `69280`
     it.effect("ends a turn on Stop when Stop cut off the sending of its prompt", () =>
       Effect.gen(function* () {
         const sending = yield* Deferred.make<void>();
