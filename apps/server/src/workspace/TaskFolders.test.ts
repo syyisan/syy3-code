@@ -2947,6 +2947,48 @@ it.live("keeps a detached layout checkout while its thread's branch is in use el
   ),
 );
 
+it.live("keeps every layout checkout while a sibling's thread branch is in use elsewhere", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, run, repository } = yield* fixture;
+      const ctx = yield* repository("x/ctx");
+      const app = yield* repository("x/app");
+      state.workspaceRoot = ctx;
+      state.trackedFolders = tracked(app);
+      const { taskFolder } = yield* create("feature", [{ path: app }]);
+      const { root, projectPath } = taskFolder;
+      const sibling = taskFolder.repositories[0]!.worktreePath;
+      yield* fileSystem.writeFileString(
+        path.join(ctx, "t3.json"),
+        JSON.stringify({ worktreeLayout: { create: "true" } }),
+      );
+      yield* run(sibling, "switch", "--detach");
+      yield* run(app, "switch", "feature");
+      const cleanup = (yield* TaskFolders.TaskFolders).remove({
+        root,
+        force: false,
+        forget: false,
+        resumeBranch: "feature",
+        projectCommands: "permitted",
+      });
+
+      const { removed, kept } = yield* cleanup;
+      assert.deepEqual(removed, []);
+      assert.deepEqual(
+        kept.map((entry) => entry.path),
+        [sibling],
+      );
+      assert.isTrue(yield* fileSystem.exists(projectPath));
+      assert.isTrue(yield* fileSystem.exists(sibling));
+
+      yield* run(app, "switch", "main");
+      assert.deepEqual((yield* cleanup).kept, []);
+      assert.isFalse(yield* fileSystem.exists(projectPath));
+      assert.isFalse(yield* fileSystem.exists(sibling));
+    }),
+  ),
+);
+
 it.live("runs a project's layout command only once its exact text is approved", () =>
   withState((state) =>
     Effect.gen(function* () {

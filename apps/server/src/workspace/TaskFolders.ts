@@ -1573,6 +1573,16 @@ const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => target),
         Effect.map(checkoutKey),
       );
+    const branchHeld = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
+      if (resumeBranch === null) return null;
+      const holder = yield* gitDriver
+        .readBranchWorktree(checkout.repositoryPath, resumeBranch)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (holder === null) return "could not check the thread's branch";
+      return holder !== "" && (yield* realKey(holder)) !== (yield* realKey(checkout.worktreePath))
+        ? "thread's branch is checked out in another worktree"
+        : null;
+    });
     const inspect = Effect.fnUntraced(function* (
       checkout: TaskFolderCheckout,
       phase: "teardown" | "remove",
@@ -1581,14 +1591,8 @@ const make = Effect.gen(function* () {
         input.inspect?.(checkout, phase) ??
         Effect.succeed({ keep: null, force: input.force, allowUntracked: false })
       );
-      if (inspection.keep !== null || resumeBranch === null) return inspection;
-      const holder = yield* gitDriver
-        .readBranchWorktree(checkout.repositoryPath, resumeBranch)
-        .pipe(Effect.orElseSucceed(() => null));
-      if (holder === null) return { ...inspection, keep: "could not check the thread's branch" };
-      if (holder !== "" && (yield* realKey(holder)) !== (yield* realKey(checkout.worktreePath)))
-        return { ...inspection, keep: "thread's branch is checked out in another worktree" };
-      return inspection;
+      if (inspection.keep !== null) return inspection;
+      return { ...inspection, keep: yield* branchHeld(checkout) };
     });
     // The project's own teardown goes first; what it leaves is removed below as usual. Only when
     // every checkout may go: the command cannot be told which ones to keep.
@@ -1630,6 +1634,12 @@ const make = Effect.gen(function* () {
     }
     // Teardown can take minutes. A thread may have joined before Git gets its turn.
     if (input.checkUnused) yield* input.checkUnused;
+    // One held branch stops the layout command from rebuilding any checkout, so all of them stay.
+    for (const checkout of checkouts) {
+      if (!(yield* exists(checkout.worktreePath)) || (yield* isEmptied(checkout))) continue;
+      const reason = yield* branchHeld(checkout);
+      if (reason !== null) return { removed: [], kept: [{ path: checkout.worktreePath, reason }] };
+    }
     const removeOne = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
       const gone =
         !(yield* exists(checkout.worktreePath)) ||
