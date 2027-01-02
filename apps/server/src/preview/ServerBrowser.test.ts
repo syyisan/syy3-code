@@ -1,4 +1,5 @@
 import * as NodeEvents from "node:events";
+import * as NodeNet from "node:net";
 import * as NodeVM from "node:vm";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Playwright download mocks perform real file operations outside the Effect runtime.
 import * as NodeFSP from "node:fs/promises";
@@ -4909,11 +4910,20 @@ it.live("a desktop tab's first snapshot lists what its page logged and requested
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const profile = yield* fs.makeTempDirectoryScoped();
+      // Chromium can write DevToolsActivePort after Playwright's launch resolves, so the port is chosen here.
+      const port = yield* Effect.promise(async () => {
+        const reserved = NodeNet.createServer().listen(0, "127.0.0.1");
+        await new Promise<void>((resolve) => reserved.once("listening", () => resolve()));
+        const { port } = reserved.address() as NodeNet.AddressInfo;
+        reserved.close();
+        await new Promise<void>((resolve) => reserved.once("close", () => resolve()));
+        return port;
+      });
       const desktop = yield* Effect.acquireRelease(
         Effect.promise(() =>
           chromium.launchPersistentContext(profile, {
             headless: true,
-            args: ["--remote-debugging-port=0"],
+            args: [`--remote-debugging-port=${port}`],
           }),
         ),
         (context) => Effect.promise(() => context.close()),
@@ -4929,7 +4939,6 @@ it.live("a desktop tab's first snapshot lists what its page logged and requested
             : route.fulfill({ status: 404 }),
         ),
       );
-      const [port] = (yield* fs.readFileString(`${profile}/DevToolsActivePort`)).split("\n");
       // The desktop loads the page itself, before the server connects to it.
       realDesktopPage = async () => {
         await desktop.pages()[0]!.goto(url, { waitUntil: "networkidle" });
