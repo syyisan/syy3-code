@@ -159,6 +159,7 @@ import {
   getUserQueuedThreadRuns,
   hasPendingMergeBack,
   threadCanSteer,
+  threadProviderSwitchAwaitsWorktree,
   threadSupportsProviderHandoff,
 } from "@t3tools/client-runtime/state/thread-workflows";
 import { resolvePendingHandoff } from "@t3tools/client-runtime/handoff";
@@ -3612,6 +3613,7 @@ export default function ChatView(props: ChatViewProps) {
     providerStatuses,
     lockedProvider,
     supportsProviderSwitchingViaHandoff,
+    providerSwitchAwaitsWorktree: threadProviderSwitchAwaitsWorktree(serverProjection),
     multipleModelSelections,
     runtimeMode,
     isLocalDraftThread,

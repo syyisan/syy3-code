@@ -14926,5 +14926,6 @@
   "4515a0361e08b643": "Send as written",
   "37abd69141b47560": "Send translation",
   "58f807c88595bd34": "Reconnect it, or choose another place to transcribe in Voice settings.",
-  "86826bddd9a84be6": "Voice settings"
+  "86826bddd9a84be6": "Voice settings",
+  "e3aa4ebfe05afde9": "{provider} is available once the thread's worktree is set up."
 }
