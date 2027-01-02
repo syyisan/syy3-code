@@ -1012,7 +1012,7 @@ Third}`;
     }
   });
 
-  it("decodes DOS PC-8 (437) and PC-850 RTF text like LibreOffice", () => {
+  it("decodes DOS RTF text from document and font code pages", () => {
     const dos = String.raw`R\'82sum\'82: Price 10\'9b`;
     for (const [source, text] of [
       [String.raw`{\rtf1\pc ${dos}}`, "Résumé: Price 10¢"],
@@ -1020,6 +1020,8 @@ Third}`;
       [String.raw`{\rtf1\pca ${dos}}`, "Résumé: Price 10ø"],
       [String.raw`{\rtf1\ansi\ansicpg850 ${dos}}`, "Résumé: Price 10ø"],
       [String.raw`{\rtf1\ansi{\fonttbl{\f0\cpg850 D;}}\f0 ${dos}}`, "Résumé: Price 10ø"],
+      [String.raw`{\rtf1\ansi\ansicpg852 Hello, \'9d\'a2d\'ab!}`, "Hello, Łódź!"],
+      [String.raw`{\rtf1\ansi\ansicpg850{\fonttbl{\f1\cpg852 D;}}{\f1 \'9d}\'9d}`, "ŁØ"],
     ] as const) {
       const result = openRtf(bytes(source));
       if (result.type !== "document") throw new Error("Expected document");
