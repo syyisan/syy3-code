@@ -184,6 +184,7 @@ it.effect.each([
         maxHeight: 800,
         quality: 70,
         canOperate,
+        sessionId: expect.any(String),
       },
     ]);
     expect(auth.requests).toEqual([resource]);
