@@ -70,6 +70,7 @@ import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import {
+  attachedContext,
   makeSideChatContext,
   pastedTextSources,
 } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
@@ -86,6 +87,7 @@ import {
   renderHistory,
   selectHistory,
 } from "@t3tools/provider-core/server/handoffBudget";
+import { subagentResultForRun } from "@t3tools/provider-core/server/subagentProjection";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
 import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environment/tools.ts";
@@ -502,6 +504,12 @@ const ProviderSwitchItem = Schema.Struct({
   output: Schema.optional(Schema.String),
   toolName: Schema.optional(Schema.String),
   urls: Schema.optional(Schema.Array(Schema.String)),
+  /** What the user attached to a message; its text links each record. */
+  context: Schema.optional(Schema.Struct({ records: Schema.Array(ComposerContextRecord) })),
+  /** Who wrote a user message. Anything but the user is an automated prompt. */
+  createdBy: Schema.optional(Schema.Literals(["user", "agent"])),
+  /** Repeats the text this many times, to fill the handoff's budget. */
+  repeat: Schema.optional(Schema.Number),
 });
 export const EVAL_ATTACHMENTS_DIR = "/home/user/.t3/userdata/attachments";
 export const EVAL_THREAD_ID = "thread-provider-switch";
@@ -509,7 +517,22 @@ export const EVAL_THREAD_ID = "thread-provider-switch";
 /** T3's own handoff text for a thread whose earlier turns ran on another provider. */
 const providerSwitchContext = (history: ReadonlyArray<typeof ProviderSwitchItem.Type>): string => {
   const items = history.map(
-    ({ run, type, text, pasted = [], input, output, toolName, urls }, at) => {
+    (
+      {
+        run,
+        type,
+        text,
+        pasted = [],
+        input,
+        output,
+        toolName,
+        urls,
+        context,
+        createdBy = "user",
+        repeat = 1,
+      },
+      at,
+    ) => {
       const item = {
         id: `item-${at + 1}`,
         threadId: EVAL_THREAD_ID,
@@ -518,8 +541,9 @@ const providerSwitchContext = (history: ReadonlyArray<typeof ProviderSwitchItem.
         status: "completed",
         title: null,
         type,
-        text: text ?? "",
-        createdBy: "user",
+        text: Array.from({ length: repeat }, () => text ?? "").join("\n"),
+        createdBy,
+        context,
         attachments: pasted.map((name) => ({
           type: "file",
           id: name.replace(/\.[^.]+$/u, ""),
@@ -539,6 +563,8 @@ const providerSwitchContext = (history: ReadonlyArray<typeof ProviderSwitchItem.
         : item;
     },
   );
+  const budget = handoffByteCap(DEFAULT_HANDOFF_TOKEN_CAP);
+  const byId = new Map(items.map((item) => [item.id, item]));
   const selected = selectHistory({
     messages: items.flatMap((item) => historicalMessage(item) ?? []),
     coverage: `Context handoff (full_thread_summary):\n${handoffCoverage({
@@ -546,7 +572,11 @@ const providerSwitchContext = (history: ReadonlyArray<typeof ProviderSwitchItem.
       coveredRunOrdinals: { from: 1, to: Math.max(...history.map((item) => item.run)) },
       items,
     })}`,
-    budget: handoffByteCap(DEFAULT_HANDOFF_TOKEN_CAP),
+    budget,
+    attached: (_, message) => {
+      const item = byId.get(message.itemId);
+      return item && attachedContext(item, Math.floor(budget / 8));
+    },
   });
   return renderHistory(selected.messages, selected.context);
 };
@@ -1611,14 +1641,41 @@ const validatePreviewAction = (input: unknown) =>
   decodePreviewAction(input).pipe(Effect.flatMap(decodePreviewActInput), Effect.result);
 
 /**
+ * The summary T3 gives a parent for a delegated run that ended after `reply`, on the blocked call
+ * `notice` names.
+ */
+const stoppedDelegateSummary = ({ reply, notice }: { reply: string; notice: string }) => {
+  const turnItems = [
+    { id: "item-reply", type: "assistant_message", text: reply, ordinal: 1, messageId: null },
+    { id: "item-notice", type: "system_notice", level: "warning", message: notice, ordinal: 2 },
+  ].map((item) => ({ ...item, runId: "run-child", status: "completed" }));
+  return subagentResultForRun(
+    { messages: [], turnItems, providerTurns: [] } as unknown as Parameters<
+      typeof subagentResultForRun
+    >[0],
+    { id: "run-child", status: "completed", permissionDenied: true } as unknown as Parameters<
+      typeof subagentResultForRun
+    >[1],
+  ).text;
+};
+const decodeStoppedDelegate = Schema.decodeUnknownSync(
+  Schema.Struct({ reply: Schema.String, notice: Schema.String }),
+);
+
+/**
  * A `{"$sequence": [...]}` mock answers its nth call with the nth result, then repeats the last.
  * A `{"$byArgs": [{"args": {...}, "result": ...}]}` mock answers with the first entry whose `args`
  * match the call partially, as `expect` matches them; with none, the runner's default.
+ * A `$stoppedDelegate` in a mock becomes the `summary` T3 writes for that run.
  */
 const nextMock = (sample: Sample, name: string, mock: unknown, input: unknown) => {
   if (isRecord(mock) && Array.isArray(mock.$byArgs)) {
     const hit = mock.$byArgs.find((entry) => isRecord(entry) && matches(entry.args ?? {}, input));
     return isRecord(hit) ? hit.result : undefined;
+  }
+  if (isRecord(mock) && mock.$stoppedDelegate !== undefined) {
+    const { $stoppedDelegate, ...result } = mock;
+    return { ...result, summary: stoppedDelegateSummary(decodeStoppedDelegate($stoppedDelegate)) };
   }
   if (!isRecord(mock) || !Array.isArray(mock.$sequence) || mock.$sequence.length === 0) return mock;
   const n = sample.mockCalls.get(name) ?? 0;
