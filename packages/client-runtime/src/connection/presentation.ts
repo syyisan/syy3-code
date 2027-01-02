@@ -1,4 +1,8 @@
-import type { ServerConfig } from "@t3tools/contracts";
+import type {
+  DesktopDiscoveredSshHost,
+  DesktopSshEnvironmentTarget,
+  ServerConfig,
+} from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
@@ -305,4 +309,26 @@ export function connectionCatalogDisplayUrl(entry: ConnectionCatalogEntry): stri
         ? `${entry.profile.value.target.username}@${entry.profile.value.target.hostname}`
         : null;
   }
+}
+
+export function unsavedSshHosts(
+  hosts: ReadonlyArray<DesktopDiscoveredSshHost>,
+  saved: ReadonlyArray<DesktopSshEnvironmentTarget>,
+): ReadonlyArray<DesktopDiscoveredSshHost> {
+  const savedPorts = new Map<string, Set<number | null>>();
+  for (const { alias, port } of saved) {
+    const ports = savedPorts.get(alias);
+    if (ports) ports.add(port);
+    else savedPorts.set(alias, new Set([port]));
+  }
+  return hosts.filter((host) => {
+    const ports = savedPorts.get(host.alias);
+    if (ports === undefined) return true;
+    const { configuredPort } = host;
+    const port = host.port ?? configuredPort;
+    // With an unknown port, a save of this alias may be this host.
+    if (port === undefined || ports.has(port)) return false;
+    // A host saved without a port follows the configured one.
+    return !ports.has(null) || (configuredPort !== undefined && port !== configuredPort);
+  });
 }
