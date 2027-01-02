@@ -5,9 +5,11 @@ import {
   isIntermediateCheckpointBaseline,
   latestProviderTurnForAttempt,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2ProviderThread,
   type ProviderSessionId,
   ProviderThreadId,
   repositoryRewindCheckpoint,
+  type RunAttemptId,
   ThreadId,
   TurnItemId,
   VcsProcessExitError,
@@ -44,6 +46,7 @@ import {
   CheckpointServiceV2,
   isOrphanedCheckout,
 } from "./CheckpointService.ts";
+import { isRecoverySummary, ranInLostSession } from "./ContextHandoffService.ts";
 import { EventSinkV2 } from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { guestShareAfterCancelledSend } from "./GuestShareDecider.ts";
@@ -436,6 +439,29 @@ export const layer: Layer.Layer<
       },
     );
 
+    const attemptsInLostSessions = Effect.fn(
+      "orchestrationV2.checkpointRollback.attemptsInLostSessions",
+    )(function* (threadId: ThreadId, providerThread: OrchestrationV2ProviderThread) {
+      const { contextHandoffs } = yield* projections.getThreadRecords(threadId, [
+        "contextHandoffs",
+      ]);
+      const summaries = contextHandoffs.filter(isRecoverySummary);
+      if (summaries.length === 0) return new Set<RunAttemptId>();
+      const { runs, attempts } = yield* projections.getThreadRecords(threadId, [
+        "runs",
+        "attempts",
+      ]);
+      const ordinals = new Map(runs.map((run) => [run.id, run.ordinal]));
+      const nativeId = providerThread.nativeThreadRef?.nativeId;
+      return new Set(
+        attempts
+          .filter((attempt) =>
+            ranInLostSession(attempt, ordinals.get(attempt.runId) ?? 0, nativeId, summaries),
+          )
+          .map((attempt) => attempt.id),
+      );
+    });
+
     const execute = Effect.fn("orchestrationV2.checkpointRollback.execute")(function* (
       input: Parameters<CheckpointRollbackServiceV2Shape["execute"]>[0],
       /** Set-aside folders that hold files of the worktree, kept current for a failure to name. */
@@ -551,6 +577,13 @@ export const layer: Layer.Layer<
         return yield* invalidTarget();
       }
       const targetOrdinal = checkpoint.appRunOrdinal ?? checkpoint.ordinalWithinScope;
+      // Providers that cannot truncate already start a fresh session on every rewind.
+      const lostAttemptIds =
+        context.providerSession?.capabilities.checkpointing.providerCanRollbackConversation ===
+        false
+          ? new Set<RunAttemptId>()
+          : yield* attemptsInLostSessions(input.threadId, providerThread);
+      let targetSessionLost = false;
       const rollbackTarget: ProviderAdapter.ProviderAdapterV2RollbackTarget =
         targetOrdinal === 0 || handoffBoundary
           ? {
@@ -573,6 +606,14 @@ export const layer: Layer.Layer<
                   providerThreadId: input.providerThreadId,
                   checkpointId: input.checkpointId,
                 });
+              }
+              if (lostAttemptIds.has(targetAttempt.id)) {
+                targetSessionLost = true;
+                return {
+                  type: "thread_start" as const,
+                  checkpointId: checkpoint.id,
+                  appRunOrdinal: 0 as const,
+                };
               }
               const { attempt } = yield* projections.getProviderControlContext(input.threadId, {
                 providerThreadId: providerThread.id,
@@ -817,18 +858,22 @@ export const layer: Layer.Layer<
       const providerThreadTurns = context.providerTurns.filter(
         (turn) =>
           turn.providerThreadId === providerThread.id &&
-          (turn.runAttemptId === null || !rolledBackAttemptIds.has(turn.runAttemptId)),
+          (turn.runAttemptId === null ||
+            (!rolledBackAttemptIds.has(turn.runAttemptId) &&
+              // The current session never ran these, so its rewind must not look for them.
+              !lostAttemptIds.has(turn.runAttemptId))),
       );
 
-      // A first prompt stopped before the provider started left no native conversation to rewind.
-      const providerNeverStarted =
+      // A first prompt stopped before the provider started, or an earlier rewind past a lost session,
+      // left no native conversation to rewind.
+      const noNativeConversation =
         providerThread.nativeThreadRef?.nativeId == null && providerThreadTurns.length === 0;
       const nothingToDiscard = runsToRollback.length === 0;
       // Work an earlier rewind to this point left running could overwrite the restored files.
       const endsKeptWork =
         nothingToDiscard && restoreFiles && providerThread.rollbackKeptBackgroundWork === true;
       const snapshot =
-        (nothingToDiscard && !endsKeptWork) || providerNeverStarted
+        (nothingToDiscard && !endsKeptWork) || noNativeConversation
           ? { providerThread }
           : yield* session.rollbackThread({
               providerThread,
@@ -911,7 +956,7 @@ export const layer: Layer.Layer<
                   threadId: input.threadId,
                   providerThreadId: input.providerThreadId,
                   checkpointId: input.checkpointId,
-                  conversationRewound: runsToRollback.length > 0 && !providerNeverStarted,
+                  conversationRewound: runsToRollback.length > 0 && !noNativeConversation,
                   cause,
                 }),
             ),
@@ -1008,6 +1053,15 @@ export const layer: Layer.Layer<
               occurredAt: now,
               payload: {
                 ...snapshot.providerThread,
+                // The next turn opens a fresh session with a summary of the kept turns.
+                ...(targetSessionLost
+                  ? {
+                      nativeThreadRef: null,
+                      nativeConversationHeadRef: null,
+                      firstRunOrdinal: providerThread.firstRunOrdinal,
+                      status: "not_loaded" as const,
+                    }
+                  : {}),
                 // A rewind can replace the native session. Queued and starting runs still point at this row.
                 id: providerThread.id,
                 createdAt: providerThread.createdAt,

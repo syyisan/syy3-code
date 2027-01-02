@@ -3005,6 +3005,95 @@ describe("orchestration v2 provider switching", () => {
     }),
   );
 
+  it.live("keeps earlier turns when rewinding past the loss of the session they ran in", () =>
+    Effect.gen(function* () {
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const failResumeOnce = yield* Ref.make(false);
+      const rollbackTargets: Array<ProviderAdapter.ProviderAdapterV2RollbackTarget> = [];
+      yield* unverifiedReplacementHarness(
+        "rewind-past-lost-session",
+        [
+          makeTestAdapter({
+            instanceId: CODEX_MODEL_SELECTION.instanceId,
+            driver: CODEX_DRIVER,
+            capabilities: CodexProviderCapabilitiesV2,
+            modelSelection: CODEX_MODEL_SELECTION,
+            responseByRunOrdinal: {},
+            capturedTurns,
+            failResumeOnce,
+            nativeThreadGeneration: yield* Ref.make(0),
+            rollback: "truncates",
+            rollbackTargets,
+          }),
+        ],
+        ({ orchestrator, worker, dispatchRequest, awaitSettled }) =>
+          Effect.gen(function* () {
+            const activeThread = Effect.map(orchestrator.getThreadProjection(threadId), (now) =>
+              now.providerThreads.find((thread) => thread.id === now.thread.activeProviderThreadId),
+            );
+            const rewindTo = Effect.fn("rewindTo")(function* (ordinal: number) {
+              const { checkpoints } = yield* orchestrator.getThreadProjection(threadId);
+              const target = checkpoints.find((record) => record.appRunOrdinal === ordinal)!;
+              yield* orchestrator.dispatch({
+                type: "checkpoint.rollback",
+                commandId: CommandId.make(`rewind-past-lost-session:${ordinal}`),
+                threadId,
+                checkpointId: target.id,
+                scopeId: target.scopeId,
+                restoreFiles: false,
+              });
+              yield* worker.drain();
+              return (yield* orchestrator.getThreadProjection(threadId)).runs.map(
+                (run) => run.status,
+              );
+            });
+            yield* dispatchRequest(1, CODEX_MODEL_SELECTION);
+            yield* awaitSettled(1);
+            yield* dispatchRequest(2, CODEX_MODEL_SELECTION);
+            yield* awaitSettled(2);
+            yield* orchestrator.dispatch({
+              type: "provider-session.detach",
+              commandId: CommandId.make("rewind-past-lost-session:detach"),
+              threadId,
+              providerSessionId: (yield* activeThread)!.providerSessionId!,
+            });
+            yield* worker.drain();
+            yield* Ref.set(failResumeOnce, true);
+            yield* dispatchRequest(3, CODEX_MODEL_SELECTION);
+            yield* awaitSettled(3);
+            assert.isFalse(yield* Ref.get(failResumeOnce));
+            const recovered = (yield* activeThread)?.nativeThreadRef?.nativeId;
+
+            // The recovered session only ran turn 3, so it rewinds to its own start.
+            assert.deepEqual(yield* rewindTo(2), ["completed", "completed", "rolled_back"]);
+            assert.deepEqual(
+              rollbackTargets.map((target) => target.type),
+              ["thread_start"],
+            );
+            // No session is left, so rewinding again before the next prompt asks the provider nothing.
+            assert.deepEqual(yield* rewindTo(1), ["completed", "rolled_back", "rolled_back"]);
+            assert.lengthOf(rollbackTargets, 1);
+
+            yield* dispatchRequest(4, CODEX_MODEL_SELECTION);
+            yield* awaitSettled(4);
+            const last = (yield* Ref.get(capturedTurns)).at(-1);
+            assert.include(last?.text, "Request 1");
+            assert.include(last?.text, "Request 4");
+            assert.notInclude(last?.text, "Request 2");
+            assert.notInclude(last?.text, "Request 3");
+            assert.notEqual(last?.nativeThreadId, recovered);
+
+            // The fresh session now holds turn 1, so the next prompt goes out without it.
+            yield* dispatchRequest(5, CODEX_MODEL_SELECTION);
+            yield* awaitSettled(5);
+            const next = (yield* Ref.get(capturedTurns)).at(-1);
+            assert.equal(next?.nativeThreadId, last?.nativeThreadId);
+            assert.equal(next?.text, "Request 5");
+          }),
+      );
+    }),
+  );
+
   it.live("fails without retrying when a failed resume's replacement reuses the session", () =>
     Effect.gen(function* () {
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
