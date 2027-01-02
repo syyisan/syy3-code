@@ -2369,7 +2369,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
-  it.effect("carries unstaged edits to a force-added ignored file", () =>
+  it.effect("moves force-added files but leaves newly untracked ignored files behind", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -2377,7 +2377,12 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         const handoff = yield* HandoffGit.HandoffGit;
         const { laptop, box, outDir, root } = yield* repos;
         yield* sh(laptop, ["checkout", "--quiet", "-b", "fix/force-added"]);
-        yield* fileSystem.writeFileString(path.join(laptop, ".gitignore"), "fixture.txt\n");
+        yield* fileSystem.writeFileString(path.join(laptop, "script.sh"), "#!/bin/sh\n");
+        yield* sh(laptop, ["add", "--chmod=+x", "script.sh"]);
+        yield* sh(laptop, ["commit", "--quiet", "-m", "add script"]);
+        yield* fileSystem.writeFileString(path.join(laptop, ".gitignore"), "fixture.txt\nold.ts\n");
+        yield* sh(laptop, ["rm", "--quiet", "--cached", "old.ts", "script.sh"]);
+        yield* fileSystem.writeFileString(path.join(laptop, "old.ts"), "local build output\n");
         yield* fileSystem.writeFileString(path.join(laptop, "fixture.txt"), "staged content\n");
         yield* sh(laptop, ["add", "-f", "fixture.txt"]);
         yield* fileSystem.writeFileString(path.join(laptop, "fixture.txt"), "unstaged content\n");
@@ -2394,6 +2399,14 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
           snapshot: packed.snapshot,
         });
 
+        assert.isFalse(yield* fileSystem.exists(path.join(worktree, "old.ts")));
+        assert.equal(
+          yield* fileSystem.readFileString(path.join(laptop, "old.ts")),
+          "local build output\n",
+        );
+        assert.include(yield* status(worktree), "D  old.ts");
+        assert.include(yield* status(worktree), "D  script.sh");
+        assert.match(yield* sh(worktree, ["ls-tree", packed.snapshot, "script.sh"]), /^100755 /);
         assert.equal(yield* sh(worktree, ["show", ":fixture.txt"]), "staged content");
         assert.equal(
           yield* fileSystem.readFileString(path.join(worktree, "fixture.txt")),
@@ -2464,6 +2477,50 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         assert.isFalse(yield* fileSystem.exists(path.join(worktree, "target")));
       }),
     ),
+  );
+
+  it.effect.skipIf(!symlinksSupported)(
+    "moves a thread whose force-added file now sits behind a linked folder",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const handoff = yield* HandoffGit.HandoffGit;
+          const { laptop, box, outDir, root } = yield* repos;
+          for (const checkout of [laptop, box]) {
+            yield* sh(checkout, ["config", "core.symlinks", "true"]);
+          }
+          yield* sh(laptop, ["checkout", "--quiet", "-b", "fix/linked-parent"]);
+          yield* fileSystem.writeFileString(path.join(laptop, ".gitignore"), "*.local\n");
+          const parent = path.join(laptop, "parent");
+          yield* fileSystem.makeDirectory(parent);
+          yield* fileSystem.writeFileString(path.join(parent, "nested.local"), "nested\n");
+          yield* sh(laptop, ["add", "-f", "parent/nested.local"]);
+          yield* fileSystem.rename(parent, path.join(laptop, "moved"));
+          yield* fileSystem.symlink("moved", parent);
+          yield* sh(laptop, ["add", "-f", "moved/nested.local"]);
+
+          const packed = yield* handoff.pack({ cwd: laptop, handoffId: "linked-parent", outDir });
+          const worktree = path.join(root, "box-linked-parent");
+          yield* handoff.apply({
+            repoRoot: box,
+            worktreePath: worktree,
+            handoffId: "linked-parent",
+            bundlePath: packed.bundlePath,
+            branch: packed.branch,
+            tip: packed.tip,
+            snapshot: packed.snapshot,
+          });
+
+          assert.equal(yield* fileSystem.readLink(path.join(worktree, "parent")), "moved");
+          assert.equal(
+            yield* fileSystem.readFileString(path.join(worktree, "moved", "nested.local")),
+            "nested\n",
+          );
+          assert.equal(yield* sh(worktree, ["show", ":parent/nested.local"]), "nested");
+        }),
+      ),
   );
 
   it.effect("keeps staged links and scripts from a checkout that shows them as plain files", () =>

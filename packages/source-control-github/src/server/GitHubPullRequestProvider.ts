@@ -29,6 +29,7 @@ import {
 import type { GitHubCredentialSource } from "./GitHubCredentials.ts";
 import { reviewBody, workflowRunIdOf } from "./gitHubPullRequestJson.ts";
 import type {
+  GitHubPullRequestChecksRead,
   GitHubPullRequestCore,
   GitHubUnfinishedWorkflowRun,
   GitHubViewerAccess,
@@ -359,7 +360,7 @@ export const make = Effect.gen(function* () {
 
   const readApprovals = (
     input: NumberedRef,
-    pullRequest: GitHubPullRequestCore,
+    pullRequest: GitHubPullRequestChecksRead,
   ): Effect.Effect<
     { readonly runs: ReadonlyArray<GitHubWorkflowRunApproval>; readonly unavailable: boolean },
     GitHubPullRequestApi.GitHubPullRequestApiError
@@ -406,10 +407,9 @@ export const make = Effect.gen(function* () {
             ),
           );
 
-  const readDetail = Effect.fn("GitHubPullRequestProvider.readDetail")(function* (
-    input: NumberedRef,
-  ) {
-    const pullRequest = yield* cli.getPullRequestDetail(input);
+  const withWorkflowRuns = Effect.fn("GitHubPullRequestProvider.withWorkflowRuns")(function* <
+    A extends GitHubPullRequestChecksRead,
+  >(input: NumberedRef, pullRequest: A) {
     const [approvals, unfinishedRuns] = yield* Effect.zip(
       readApprovals(input, pullRequest),
       readUnfinishedRuns(input, pullRequest),
@@ -417,7 +417,6 @@ export const make = Effect.gen(function* () {
     );
     return {
       ...pullRequest,
-      author: withAvatar(pullRequest.author, new Map(), input.host),
       checks: withWorkflowApprovals(
         withUnfinishedWorkflowRuns(pullRequest.checks, unfinishedRuns),
         approvals.runs,
@@ -427,17 +426,21 @@ export const make = Effect.gen(function* () {
     };
   });
 
+  const readDetail = Effect.fn("GitHubPullRequestProvider.readDetail")(function* (
+    input: NumberedRef,
+  ) {
+    const pullRequest = yield* cli.getPullRequestDetail(input);
+    return {
+      ...(yield* withWorkflowRuns(input, pullRequest)),
+      author: withAvatar(pullRequest.author, new Map(), input.host),
+    };
+  });
+
   const readChecks = Effect.fn("GitHubPullRequestProvider.readChecks")(function* (
     input: NumberedRef,
   ) {
     const read = yield* cli.getPullRequestChecks(input);
-    if (read === null) return yield* readDetail(input);
-    return {
-      state: read.state,
-      headSha: read.headSha,
-      checks: withUnfinishedWorkflowRuns(read.checks, yield* readUnfinishedRuns(input, read)),
-      workflowApprovalsRequired: 0,
-    };
+    return read === null ? yield* readDetail(input) : yield* withWorkflowRuns(input, read);
   });
 
   const asRepository = (input: {

@@ -502,7 +502,7 @@ export function IssueDetailPanel({
   const update = useAtomCommand(issueEnvironment.update, { reportFailure: false });
   const setState = useAtomCommand(issueEnvironment.setState, { reportFailure: false });
   const openLink = useOpenLink(threadRef);
-  const [editing, setEditing] = useState<"title" | "body" | null>(null);
+  const [editing, setEditing] = useState<{ readonly field: "title" | "body" } | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [changingState, setChangingState] = useState(false);
@@ -630,6 +630,7 @@ export function IssueDetailPanel({
   };
 
   const save = async (patch: { title?: string; body?: string }) => {
+    const titleForm = titleFormRef.current;
     setSaving(true);
     const result = await update({ environmentId, input: { ...reference, ...patch } });
     setSaving(false);
@@ -645,11 +646,20 @@ export function IssueDetailPanel({
       return;
     }
     refreshIssueLists(environmentId);
+    // A title editor reopened during the save started from the title it replaced.
+    const savedTitle = patch.title;
+    if (savedTitle !== undefined) {
+      setTitleDraft((current) => (current === detail.title ? savedTitle : current));
+    }
     // The disabled input drops focus to body while saving; don't steal it if the user moved on.
     const active = document.activeElement;
-    const focusHeld = active === document.body || titleFormRef.current?.contains(active) === true;
-    if (patch.title !== undefined && focusHeld) cancelEditing("title");
-    else setEditing(null);
+    const focusHeld = active === document.body || titleForm?.contains(active) === true;
+    if (titleForm !== null && titleFormRef.current === titleForm && focusHeld) {
+      cancelEditing("title");
+    } else {
+      // Every opening is a new object, so an editor opened during the save stays open.
+      setEditing((current) => (current === editing ? null : current));
+    }
   };
 
   const moveTo = async (state: string) => {
@@ -800,7 +810,7 @@ export function IssueDetailPanel({
             </div>
           ) : null}
 
-          {editing === "title" ? (
+          {editing?.field === "title" ? (
             <form
               ref={titleFormRef}
               className="mt-1 flex items-center gap-2"
@@ -856,7 +866,7 @@ export function IssueDetailPanel({
                   aria-label={gt("Edit title")}
                   onClick={() => {
                     setTitleDraft(detail.title);
-                    setEditing("title");
+                    setEditing({ field: "title" });
                   }}
                 />
               ) : null}
@@ -899,17 +909,17 @@ export function IssueDetailPanel({
           title={gt("Description")}
           keepMounted
           actions={
-            canEdit && editing !== "body" ? (
+            canEdit && editing?.field !== "body" ? (
               <PullRequestEditButton
                 ref={editDescriptionButtonRef}
                 aria-label={gt("Edit description")}
-                onClick={() => setEditing("body")}
+                onClick={() => setEditing({ field: "body" })}
               />
             ) : null
           }
         >
           <div className="flex flex-col gap-2">
-            {editing === "body" ? (
+            {editing?.field === "body" ? (
               <PullRequestMarkdownEditor
                 value={detail.body}
                 cwd={cwd}

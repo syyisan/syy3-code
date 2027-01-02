@@ -1300,8 +1300,10 @@ export const make = Effect.gen(function* () {
       if (!detailedSubscribers.has(cwd)) return;
       // Decided before the local read, which clears the remote of a branch that was left.
       // A dropped read left no remote either, and its checkout's HEAD event can arrive after it.
+      // A poller's first read may still be running, and is dropped when the branch moves under it.
       if (
         (yield* getCachedStatus(cwd))?.remote ||
+        (yield* SynchronizedRef.get(pollersRef)).has(cwd) ||
         droppedRemoteReads.has(cwd) ||
         remoteReads.finished !== remoteReads.requested
       ) {

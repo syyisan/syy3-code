@@ -5,6 +5,8 @@ import {
   EnvironmentId,
   type LocalApi,
   ProjectId,
+  ProviderInstanceId,
+  RunId,
   type ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
@@ -31,7 +33,7 @@ import { useThreadSelectionStore } from "../threadSelectionStore";
 import type { Project } from "../types";
 import { THREAD_CONTEXT_DROP_EVENT, threadContextDropTargetProps } from "./chat/threadContextDrag";
 import Sidebar from "./Sidebar";
-import { SidebarProvider } from "./ui/sidebar";
+import { Sidebar as SidebarFrame, SidebarProvider, SidebarTrigger } from "./ui/sidebar";
 
 vi.mock("../state/entities", { spy: true });
 vi.mock("../state/environments", { spy: true });
@@ -68,14 +70,22 @@ const thread = (
   }),
   ...overrides,
 });
+const runningRuntime: EnvironmentThreadShell["runtime"] = {
+  status: "running",
+  activeRunId: RunId.make("run-active"),
+  providerInstanceId: ProviderInstanceId.make("codex"),
+  providerName: null,
+  lastError: null,
+  updatedAt: "2026-01-01T00:05:00.000Z",
+};
 const grouped = { group: { id: "group-1", name: "Batch" } } as Partial<EnvironmentThreadShell>;
 const keyOf = (shell: EnvironmentThreadShell) =>
   scopedThreadKey(scopeThreadRef(shell.environmentId, shell.id));
 
-async function mountSidebar(initial: readonly EnvironmentThreadShell[]) {
+async function mountSidebar(initial: readonly EnvironmentThreadShell[], narrow = false) {
   await using stack = new AsyncDisposableStack();
   const { innerWidth, innerHeight } = window;
-  await page.viewport(1200, 900);
+  await page.viewport(narrow ? 390 : 1200, 900);
   stack.defer(() => page.viewport(innerWidth, innerHeight));
   const settings = getClientSettings();
   stack.defer(() => __setClientSettingsForTests(settings));
@@ -110,22 +120,30 @@ async function mountSidebar(initial: readonly EnvironmentThreadShell[]) {
     localStorage.removeItem("t3code:sidebar:collapsed-groups");
     localStorage.removeItem("t3code:sidebar:settled-shelf-expanded");
   });
-  const tree = () => (
-    <SidebarProvider>
-      <div style={{ width: 300 }}>
-        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
-      </div>
-      <div
-        {...threadContextDropTargetProps()}
-        data-testid="composer"
-        style={{ position: "fixed", right: 0, top: 0, width: 200, height: 200 }}
-      />
-    </SidebarProvider>
-  );
+  const tree = () => {
+    const list = <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />;
+    return (
+      <SidebarProvider>
+        {narrow ? (
+          <>
+            <SidebarFrame>{list}</SidebarFrame>
+            <SidebarTrigger />
+          </>
+        ) : (
+          <div style={{ width: 300 }}>{list}</div>
+        )}
+        <div
+          {...threadContextDropTargetProps()}
+          data-testid="composer"
+          style={{ position: "fixed", right: 0, top: 0, width: 200, height: 200 }}
+        />
+      </SidebarProvider>
+    );
+  };
   const screen = stack.use(await render(tree(), { router: "/" }));
   const cleanup = stack.move();
   const row = (shell: EnvironmentThreadShell) =>
-    screen.container.querySelector<HTMLElement>(`[data-sidebar-row="${keyOf(shell)}"]`);
+    document.querySelector<HTMLElement>(`[data-sidebar-row="${keyOf(shell)}"]`);
   return {
     screen,
     command,
@@ -215,14 +233,38 @@ it("ends a rename when its row leaves the list, and does not reopen it with the 
   const input = sidebar.screen.getByRole("textbox", { name: "Thread title" });
   await userEvent.fill(input, "Draft");
 
-  const settled = { settledOverride: "settled", settledAt: "2026-01-02T00:00:00.000Z" } as const;
-  await sidebar.update([{ ...renamed, ...settled }, shown]);
+  await sidebar.update([{ ...renamed, archivedAt: "2026-01-02T00:00:00.000Z" }, shown]);
   await expect.element(input).not.toBeInTheDocument();
 
   await sidebar.update([{ ...renamed, title: "Newer title" }, shown]);
   await expect.element(sidebar.screen.getByText("Newer title").first()).toBeInTheDocument();
   await expect.element(input).not.toBeInTheDocument();
   expect(sidebar.command).not.toHaveBeenCalled();
+});
+
+it.each([
+  { move: "starts working", change: { runtime: runningRuntime } },
+  {
+    move: "is settled",
+    change: { settledOverride: "settled", settledAt: "2026-01-03T00:00:00.000Z" } as const,
+  },
+])("keeps a rename open when its thread $move into a collapsed shelf", async ({ change }) => {
+  const renamed = thread("Old title");
+  await using sidebar = await mountSidebar([renamed, shown]);
+  await act(() =>
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: true }),
+  );
+  await userEvent.dblClick(sidebar.screen.getByText("Old title").first());
+  const input = sidebar.screen.getByRole("textbox", { name: "Thread title" });
+  await userEvent.fill(input, "Draft");
+
+  await sidebar.update([{ ...renamed, ...change }, shown]);
+  await expect.element(input).toHaveFocus();
+  await userEvent.keyboard("!");
+  await expect.element(input).toHaveValue("Draft!");
+
+  await userEvent.keyboard("{Escape}");
+  await vi.waitFor(() => expect(sidebar.row(renamed)).toBeNull());
 });
 
 it("keeps the typed title when a rename's row moves to another section", async () => {
@@ -243,3 +285,22 @@ it("keeps the typed title when a rename's row moves to another section", async (
   await userEvent.keyboard("!");
   await expect.element(input).toHaveValue("Draft!");
 });
+
+it.each(["{Enter}", "{Escape}"])(
+  "returns focus to the row after %s ends a rename in the narrow sidebar",
+  async (finish) => {
+    const renamed = thread("Old title");
+    await using sidebar = await mountSidebar([shown, renamed], true);
+    await userEvent.click(sidebar.screen.getByRole("button", { name: "Toggle Sidebar" }));
+    await vi.waitFor(() => expect(sidebar.row(renamed)).not.toBeNull());
+    const row = page.elementLocator(sidebar.row(renamed)!);
+    await expect.element(row).toBeVisible();
+    await act(() => sidebar.row(renamed)!.focus());
+    await userEvent.keyboard("{F2}");
+    const input = page.getByRole("textbox", { name: "Thread title" });
+    await expect.element(input).toHaveFocus();
+    await userEvent.keyboard(finish);
+    await expect.element(input).not.toBeInTheDocument();
+    await expect.element(row).toHaveFocus();
+  },
+);

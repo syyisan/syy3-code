@@ -396,6 +396,21 @@ describe("ExpandedImageDialog", () => {
       .not.toBeInTheDocument();
     await expect.element(screen.getByRole("button", { name: "Next media" })).toBeEnabled();
 
+    // Left unhandled, Chromium's close request would take Escape as closing the preview too.
+    const escapes: KeyboardEvent[] = [];
+    const recordEscape = (event: KeyboardEvent) => escapes.push(event);
+    window.addEventListener("keydown", recordEscape, true);
+    try {
+      await userEvent.keyboard("{Escape}");
+    } finally {
+      window.removeEventListener("keydown", recordEscape, true);
+    }
+    await expect.element(screen.getByRole("button", { name: "Done" })).not.toBeInTheDocument();
+    expect(escapes.map((event) => event.defaultPrevented)).toEqual([true]);
+    expect(onClose).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Draw on image" }));
+    await expect.element(screen.getByRole("button", { name: "Done" })).toHaveFocus();
+
     // The close button cancels the drawing and keeps the preview open.
     await userEvent.click(screen.getByRole("button", { name: "Cancel drawing" }));
     await expect.element(screen.getByRole("button", { name: "Done" })).not.toBeInTheDocument();

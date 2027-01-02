@@ -9,11 +9,12 @@ import { dispatchCommandPalette, useCommandPaletteStore } from "../commandPalett
 import { LAST_USED_PROJECT_STORAGE_KEY } from "../hooks/useHandleNewThread";
 import { removeLocalStorageItem } from "../hooks/useLocalStorage";
 import { makeThreadFixture } from "../test-fixtures";
+import { isMacPlatform } from "../lib/utils";
 import type { Project, Thread } from "../types";
 import type { RemoteOpenState } from "../remoteOpen";
 import { RemoteOpenSetupDialogHost } from "./chat/RemoteOpenSetup";
 import { CommandPalette } from "./CommandPalette";
-import { filterCommandPaletteGroups } from "./CommandPalette.logic";
+import { type CommandPaletteActionItem, filterCommandPaletteGroups } from "./CommandPalette.logic";
 
 const entities = vi.hoisted(() => ({
   projects: [] as ReadonlyArray<Project>,
@@ -22,6 +23,7 @@ const entities = vi.hoisted(() => ({
   handleNewThread: vi.fn(async () => undefined),
   remoteOpen: { mode: "local-exec" } as RemoteOpenState,
   remoteEditors: ["vscode"] as readonly EditorId[],
+  threadActions: undefined as CommandPaletteActionItem[] | undefined,
 }));
 vi.mock("./CommandPalette.logic", { spy: true });
 vi.mock("../remoteOpen", async (original) => ({
@@ -35,13 +37,23 @@ vi.mock("../state/server", async (original) => {
   const { compileResolvedKeybindingsConfig } = await import("@t3tools/shared/keybindings");
   const { THREAD_JUMP_KEYBINDING_COMMANDS } = await import("@t3tools/contracts");
   // The default jump bindings are desktop-only; these hold in the browser too.
-  const jumpBindings = compileResolvedKeybindingsConfig(
-    THREAD_JUMP_KEYBINDING_COMMANDS.map((command, index) => ({
+  const jumpBindings = compileResolvedKeybindingsConfig([
+    ...THREAD_JUMP_KEYBINDING_COMMANDS.map((command, index) => ({
       key: `mod+${index + 1}`,
       command,
     })),
-  );
+    { key: "mod+alt+s", command: "thread.settle" },
+  ]);
   return { ...actual, primaryServerKeybindingsAtom: Atom.make(jumpBindings) };
+});
+vi.mock("./CommandPaletteThreadActions", async (original) => {
+  const actual = await original<typeof import("./CommandPaletteThreadActions")>();
+  return {
+    ...actual,
+    useCommandPaletteThreadActions: (
+      input: Parameters<typeof actual.useCommandPaletteThreadActions>[0],
+    ) => entities.threadActions ?? actual.useCommandPaletteThreadActions(input),
+  };
 });
 vi.mock("../hooks/useHandleNewThread", async (original) => {
   const actual = await original<typeof import("../hooks/useHandleNewThread")>();
@@ -73,6 +85,7 @@ function setup(state: Partial<typeof entities> = {}) {
   entities.handleNewThread.mockClear();
   entities.remoteOpen = state.remoteOpen ?? { mode: "local-exec" };
   entities.remoteEditors = ["vscode"];
+  entities.threadActions = state.threadActions;
 }
 
 function makeProject(title: string): Project {
@@ -456,6 +469,32 @@ describe("CommandPalette open intents", () => {
     );
   });
 
+  it("runs a listed thread action from its shortcut", async () => {
+    const run = vi.fn(async () => undefined);
+    setup({
+      activeThread: makeThreadFixture({
+        environmentId: EnvironmentId.make("local"),
+        id: ThreadId.make("open-thread"),
+      }),
+      threadActions: [
+        {
+          kind: "action",
+          value: "thread-action:settle",
+          searchTerms: [],
+          title: "Settle",
+          icon: null,
+          shortcutCommand: "thread.settle",
+          run,
+        },
+      ],
+    });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    openCommandPalette({ query: "> settle" });
+    await expect.element(page.getByRole("option", { name: /^Settle/ })).toBeVisible();
+    await userEvent.keyboard("{ControlOrMeta>}{Alt>}s{/Alt}{/ControlOrMeta}");
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+  });
+
   it("lets Shift+Home and Shift+End select text in the search input", async () => {
     setup({ projects: [makeProject("server"), makeProject("lima")] });
     await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
@@ -593,5 +632,64 @@ describe("CommandPalette open intents", () => {
 
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/local/alpha-17"));
+  });
+
+  it.each([
+    { name: "opens the typed thread", text: "alpha 7", opens: "/local/alpha-7" },
+    {
+      name: "keeps a mouse choice that still matches",
+      settled: "alpha",
+      text: "alpha 1",
+      hover: /alpha 12/,
+      opens: "/local/alpha-12",
+    },
+  ])("Enter before the rows follow the text $name", async (row) => {
+    const { settled = "", text, hover, opens } = row;
+    setup({ projects: [makeProject("server")], threads: makeSearchableThreads(20) });
+    await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+    openCommandPalette({ query: settled });
+    const oldRow = page.getByRole("option", { name: hover ?? /New thread in server/ });
+    await expect.element(oldRow).toBeVisible();
+    const oldRowElement = oldRow.element();
+
+    // One task: the browser gets no chance to render the deferred rows between the events.
+    const input = page.getByRole("combobox").element() as HTMLInputElement;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    setValue.call(input, text);
+    input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    if (hover) oldRowElement.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
+
+    await expect.element(oldRow).not.toBeInTheDocument();
+    expect(entities.handleNewThread).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe(opens));
+  });
+
+  it("a numbered shortcut before the rows follow the text picks from the new rows", async () => {
+    setup({ projects: [makeProject("Acme"), makeProject("Beta")] });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    openCommandPalette({ open: "new-thread-in" });
+    await expect.element(page.getByRole("option", { name: /Beta/ })).toBeVisible();
+
+    const input = page.getByRole("combobox").element() as HTMLInputElement;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    setValue.call(input, "Beta");
+    input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    const mac = isMacPlatform(navigator.platform);
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "1",
+        code: "Digit1",
+        ctrlKey: !mac,
+        metaKey: mac,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+
+    await vi.waitFor(() => expect(entities.handleNewThread).toHaveBeenCalledOnce());
+    expect(JSON.stringify(entities.handleNewThread.mock.calls[0])).toContain("Beta");
   });
 });
