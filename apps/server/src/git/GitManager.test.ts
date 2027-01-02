@@ -7513,6 +7513,37 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
+  it.effect("compares a pull request with its local base branch, not a tag of that name", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const originDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", originDir]);
+      yield* runGit(repoDir, ["tag", "main"]);
+      yield* runGit(repoDir, ["commit", "--allow-empty", "-m", "Base commit"]);
+      yield* runGit(repoDir, ["checkout", "-b", "feature/work"]);
+      yield* runGit(repoDir, ["commit", "--allow-empty", "-m", "Feature commit"]);
+      yield* runGit(repoDir, ["config", "branch.feature/work.gh-merge-base", "main"]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "feature/work"]);
+
+      const generatedInputs: TextGeneration.PrContentGenerationInput[] = [];
+      const { manager } = yield* makeManager({
+        providerScenario: { prListSequence: [[], []] },
+        textGeneration: {
+          generatePrContent: (input) => {
+            generatedInputs.push(input);
+            return Effect.succeed({ title: "Feature PR", body: "Feature body" });
+          },
+        },
+      });
+      yield* runStackedAction(manager, { cwd: repoDir, action: "create_pr" });
+
+      expect(generatedInputs).toHaveLength(1);
+      expect(generatedInputs[0]!.commitSummary).toContain("Feature commit");
+      expect(generatedInputs[0]!.commitSummary).not.toContain("Base commit");
+    }),
+  );
+
   it.effect("generates PR content from the created worktree's selected remote base", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
