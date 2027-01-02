@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import { PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE } from "@t3tools/contracts";
 
-import { createPreviewStreamClient, type PreviewStreamControl } from "./serverBrowserStream.ts";
+import {
+  createPreviewStreamClient,
+  previewStreamShortcutEditsInput,
+  type PreviewStreamControl,
+} from "./serverBrowserStream.ts";
 
 class FakeSocket extends EventTarget {
   static readonly OPEN = 1;
@@ -334,5 +338,16 @@ describe("preview stream agent pointer", () => {
       y: 50,
       sequence: 2,
     });
+  });
+});
+
+describe("previewStreamShortcutEditsInput", () => {
+  it.each([
+    { layout: "Russian", key: "я", code: "KeyZ", edits: true },
+    { layout: "Dvorak", key: "z", code: "Slash", edits: true },
+    { layout: "German", key: "y", code: "KeyZ", edits: false },
+  ])("finds undo by the $layout layout's Z ($key on $code)", ({ key, code, edits }) => {
+    const event = { key, code, ctrlKey: true, metaKey: false, altKey: false, shiftKey: false };
+    expect(previewStreamShortcutEditsInput(event)).toBe(edits);
   });
 });

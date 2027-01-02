@@ -2,7 +2,7 @@ import { m } from "../i18n/messages";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
+import { resolveLiteralFilePath } from "@t3tools/shared/fileLinks";
 import { clientHostEnvironmentAtom } from "../state/clientHostEnvironment";
 import { buildFileLinkParentSuffixByPath, fileLinkLabel } from "@t3tools/shared/fileLinks";
 import {
@@ -1221,7 +1221,7 @@ function useChatMarkdownState(
               : undefined
         }
         resolveDragPath={async () =>
-          resolvePathLinkTarget((await resolveHostPath()).absolutePath, cwd ?? "")
+          resolveLiteralFilePath((await resolveHostPath()).absolutePath, cwd ?? "")
         }
         resolveCopyPaths={async () =>
           markdownFileCopyPaths(fileLinkMeta, await resolveHostPath(), cwd)
@@ -2206,10 +2206,11 @@ const CHAT_MARKDOWN_COMPONENTS = {
         </Suspense>
       </RenderErrorBoundary>
     );
-    if (language === "mermaid") {
+    if (/^mermaid$/i.test(language)) {
       return (
         <MarkdownMermaidCodeBlock
           code={codeBlock.code}
+          language={language}
           fenceTitle={fenceTitle}
           theme={resolvedTheme}
           isStreaming={isStreaming && !isClosedCodeFence(node, text, codeBlock.code)}

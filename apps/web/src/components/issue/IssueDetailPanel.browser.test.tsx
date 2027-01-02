@@ -345,7 +345,7 @@ describe("IssueDetailPanel", () => {
     );
   });
 
-  it("leaves focus alone when it moved elsewhere while the title saved", async () => {
+  it("leaves focus and a newly opened editor alone when the title finishes saving", async () => {
     setComments([]);
     const saved = Promise.withResolvers<AsyncResult.AsyncResult<void, string>>();
     state.update.mockClear().mockImplementationOnce(() => saved.promise);
@@ -366,6 +366,20 @@ describe("IssueDetailPanel", () => {
     await act(async () => saved.resolve(AsyncResult.success(undefined)));
     await expect.element(input).not.toBeInTheDocument();
     await expect.element(editDescriptionButton).toHaveFocus();
+
+    // An editor opened after the save was sent stays open and keeps focus.
+    const savedAgain = Promise.withResolvers<AsyncResult.AsyncResult<void, string>>();
+    state.update.mockImplementationOnce(() => savedAgain.promise);
+    await userEvent.click(page.getByRole("button", { name: "Edit title" }));
+    await userEvent.type(input, " again{Enter}");
+    await userEvent.click(editDescriptionButton);
+    const description = page.getByRole("textbox", { name: "Description" });
+    await userEvent.type(description, "Steps");
+    await expect.element(input).toBeDisabled();
+    await act(async () => savedAgain.resolve(AsyncResult.success(undefined)));
+    await expect.element(input).not.toBeInTheDocument();
+    await expect.element(description).toHaveFocus();
+    await expect.element(description).toHaveValue("Steps");
   });
 
   it("keeps a typed description while the title is edited and saved", async () => {

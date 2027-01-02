@@ -14,7 +14,7 @@ import type { Project, Thread } from "../types";
 import type { RemoteOpenState } from "../remoteOpen";
 import { RemoteOpenSetupDialogHost } from "./chat/RemoteOpenSetup";
 import { CommandPalette } from "./CommandPalette";
-import { filterCommandPaletteGroups } from "./CommandPalette.logic";
+import { type CommandPaletteActionItem, filterCommandPaletteGroups } from "./CommandPalette.logic";
 
 const entities = vi.hoisted(() => ({
   projects: [] as ReadonlyArray<Project>,
@@ -23,6 +23,7 @@ const entities = vi.hoisted(() => ({
   handleNewThread: vi.fn(async () => undefined),
   remoteOpen: { mode: "local-exec" } as RemoteOpenState,
   remoteEditors: ["vscode"] as readonly EditorId[],
+  threadActions: undefined as CommandPaletteActionItem[] | undefined,
 }));
 vi.mock("./CommandPalette.logic", { spy: true });
 vi.mock("../remoteOpen", async (original) => ({
@@ -36,13 +37,23 @@ vi.mock("../state/server", async (original) => {
   const { compileResolvedKeybindingsConfig } = await import("@t3tools/shared/keybindings");
   const { THREAD_JUMP_KEYBINDING_COMMANDS } = await import("@t3tools/contracts");
   // The default jump bindings are desktop-only; these hold in the browser too.
-  const jumpBindings = compileResolvedKeybindingsConfig(
-    THREAD_JUMP_KEYBINDING_COMMANDS.map((command, index) => ({
+  const jumpBindings = compileResolvedKeybindingsConfig([
+    ...THREAD_JUMP_KEYBINDING_COMMANDS.map((command, index) => ({
       key: `mod+${index + 1}`,
       command,
     })),
-  );
+    { key: "mod+alt+s", command: "thread.settle" },
+  ]);
   return { ...actual, primaryServerKeybindingsAtom: Atom.make(jumpBindings) };
+});
+vi.mock("./CommandPaletteThreadActions", async (original) => {
+  const actual = await original<typeof import("./CommandPaletteThreadActions")>();
+  return {
+    ...actual,
+    useCommandPaletteThreadActions: (
+      input: Parameters<typeof actual.useCommandPaletteThreadActions>[0],
+    ) => entities.threadActions ?? actual.useCommandPaletteThreadActions(input),
+  };
 });
 vi.mock("../hooks/useHandleNewThread", async (original) => {
   const actual = await original<typeof import("../hooks/useHandleNewThread")>();
@@ -74,6 +85,7 @@ function setup(state: Partial<typeof entities> = {}) {
   entities.handleNewThread.mockClear();
   entities.remoteOpen = state.remoteOpen ?? { mode: "local-exec" };
   entities.remoteEditors = ["vscode"];
+  entities.threadActions = state.threadActions;
 }
 
 function makeProject(title: string): Project {
@@ -455,6 +467,32 @@ describe("CommandPalette open intents", () => {
         projectId: ProjectId.make("lima"),
       }),
     );
+  });
+
+  it("runs a listed thread action from its shortcut", async () => {
+    const run = vi.fn(async () => undefined);
+    setup({
+      activeThread: makeThreadFixture({
+        environmentId: EnvironmentId.make("local"),
+        id: ThreadId.make("open-thread"),
+      }),
+      threadActions: [
+        {
+          kind: "action",
+          value: "thread-action:settle",
+          searchTerms: [],
+          title: "Settle",
+          icon: null,
+          shortcutCommand: "thread.settle",
+          run,
+        },
+      ],
+    });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    openCommandPalette({ query: "> settle" });
+    await expect.element(page.getByRole("option", { name: /^Settle/ })).toBeVisible();
+    await userEvent.keyboard("{ControlOrMeta>}{Alt>}s{/Alt}{/ControlOrMeta}");
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
   });
 
   it("lets Shift+Home and Shift+End select text in the search input", async () => {

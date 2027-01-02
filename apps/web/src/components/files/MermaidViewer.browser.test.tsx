@@ -26,3 +26,21 @@ it("keeps Space for paging a clicked diagram instead of typing it into the compo
     window.removeEventListener("keydown", onKeyDown);
   }
 });
+
+it("selects only the diagram with Select All", async () => {
+  await using screen = await render(
+    <>
+      <p>Outside the preview</p>
+      <MermaidViewer text={"flowchart TD\nA[Inside] --> B"} />
+    </>,
+    { router: false },
+  );
+  await vi.waitFor(() =>
+    expect(screen.container.querySelector("svg[aria-roledescription]")).not.toBeNull(),
+  );
+  (screen.container.querySelector("[aria-keyshortcuts]") as HTMLElement).focus();
+  await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}");
+  const selected = window.getSelection()!.toString();
+  expect(selected).toContain("Inside");
+  expect(selected).not.toContain("Outside the preview");
+});

@@ -296,6 +296,37 @@ describe("bounded binary previews", () => {
     }
   });
 
+  it("keeps an archive entry focused with the keyboard below the column headings", async () => {
+    const zip = new JSZip();
+    for (let index = 0; index < 60; index++) {
+      zip.file(`entry-${String(index).padStart(2, "0")}.txt`, "text");
+    }
+    const src = URL.createObjectURL(await zip.generateAsync({ type: "blob" }));
+    try {
+      await using screen = await render(
+        <div style={{ display: "flex", flexDirection: "column", height: 300, width: 500 }}>
+          <BinaryViewer src={src} name="many.zip" kind="archive" />
+        </div>,
+      );
+      const entries = () => [
+        ...screen.container.querySelectorAll<HTMLButtonElement>("tbody button"),
+      ];
+      await vi.waitFor(() => expect(entries()).toHaveLength(60), 10_000);
+      const list = screen.container.querySelector("table")!.parentElement!;
+      const headings = screen.container.querySelector("thead th")!.getBoundingClientRect();
+      const top = () => entries()[20]!.getBoundingClientRect().top;
+      // Scrolled so that the sticky headings cover the entry Shift+Tab goes to next.
+      list.scrollTop += top() - headings.top;
+      expect(top()).toBeLessThan(headings.bottom);
+      entries()[21]!.focus({ preventScroll: true });
+      await userEvent.tab({ shift: true });
+      expect(document.activeElement).toBe(entries()[20]);
+      expect(top()).toBeGreaterThanOrEqual(headings.bottom);
+    } finally {
+      URL.revokeObjectURL(src);
+    }
+  });
+
   it("names archive folders whose paths have leading slashes, repeated slashes or ./", async () => {
     const bytes = new Uint8Array(4608);
     const write = (offset: number, value: string) =>
@@ -2959,7 +2990,9 @@ it("toggles a Mermaid attachment between diagram and source through the lazy pre
 
 it("finds text in a rendered Markdown attachment while focus is on the panel header", async () => {
   const file = new Blob(
-    ["# Notes\n\nThe **quarter**master signs.\n\nA second quartermaster waits.\n"],
+    [
+      "# Notes\n\nThe **quarter**master signs.\n\nA second quartermaster waits.\n\nQuartermaster.\n",
+    ],
     { type: "text/markdown" },
   );
   await using screen = await render(
@@ -2978,14 +3011,32 @@ it("finds text in a rendered Markdown attachment while focus is on the panel hea
   await userEvent.keyboard("{ControlOrMeta>}f{/ControlOrMeta}");
   const find = screen.getByRole("searchbox", { name: "Find in file" });
   await expect.element(find).toHaveFocus();
-  // The first match starts in bold text and ends outside it.
-  await userEvent.keyboard("quartermaster");
-  await expect.element(screen.getByRole("search")).toHaveTextContent("1/2");
-  await userEvent.keyboard("{Enter}");
-  await expect.element(screen.getByRole("search")).toHaveTextContent("2/2");
-  // The match styles in index.css apply only under this marker.
   const marked = () => document.querySelector("[data-file-find-highlights]");
+  // Whitespace-only queries do not start a search, paint space highlights, or show a count.
+  await userEvent.keyboard("   ");
+  await vi.waitFor(() => expect(screen.getByRole("search").element().textContent).toBe(""));
+  expect(marked()).toBeNull();
+  expect(CSS.highlights.get("t3-file-find")?.size ?? 0).toBe(0);
+  await expect.element(screen.getByRole("button", { name: "Next match" })).toBeDisabled();
+  // The first match starts in bold text and ends outside it.
+  await find.fill("quartermaster");
+  await expect.element(screen.getByRole("search")).toHaveTextContent("1/3");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(screen.getByRole("search")).toHaveTextContent("2/3");
+  // The match styles in index.css apply only under this marker.
   expect(marked()?.textContent).toContain("A second quartermaster waits.");
+  // Literal leading/trailing spaces on meaningful queries exclude the standalone "Quartermaster." match.
+  await find.fill(" quartermaster");
+  await expect.element(screen.getByRole("search")).toHaveTextContent("1/2");
+  await find.fill("quartermaster ");
+  await expect.element(screen.getByRole("search")).toHaveTextContent("1/2");
+  await find.fill(" ");
+  await vi.waitFor(() => expect(screen.getByRole("search").element().textContent).toBe(""));
+  expect(marked()).toBeNull();
+  expect(CSS.highlights.get("t3-file-find")?.size ?? 0).toBe(0);
+  await expect.element(screen.getByRole("button", { name: "Next match" })).toBeDisabled();
+  await find.fill("quartermaster");
+  await expect.element(screen.getByRole("search")).toHaveTextContent("1/3");
   // Finding again from a step button must not make that soon-unmounted button the return target.
   await userEvent.click(screen.getByRole("button", { name: "Next match" }));
   await userEvent.keyboard("{ControlOrMeta>}f{/ControlOrMeta}");
@@ -3001,7 +3052,7 @@ it("keeps a workspace PDF open across URL renewals and reloads it when the file 
   using _native = vi.spyOn(navigator, "pdfViewerEnabled", "get").mockReturnValue(true);
   const original = URL.createObjectURL(new Blob(["%PDF-1.4"], { type: "application/pdf" }));
   const edited = URL.createObjectURL(new Blob(["%PDF-1.4 edited"], { type: "application/pdf" }));
-  const preview = (mutation: string) => (
+  const preview = (mutation: string, refreshRevision = 0) => (
     <WorkspaceBrowserPreview
       environmentId={EnvironmentId.make("test")}
       threadRef={{ environmentId: EnvironmentId.make("test"), threadId: ThreadId.make("test") }}
@@ -3010,6 +3061,7 @@ it("keeps a workspace PDF open across URL renewals and reloads it when the file 
       absolutePath="/repo/planning.pdf"
       title="Planning PDF"
       workspaceMutationId={mutation}
+      refreshRevision={refreshRevision}
     />
   );
   assetUrlState.mockReturnValue({
@@ -3034,16 +3086,29 @@ it("keeps a workspace PDF open across URL renewals and reloads it when the file 
     expect(assetUrlState).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), "second");
     expect(screen.container.querySelector("iframe")).toBe(opened);
 
-    assetUrlState.mockReturnValue({
-      _tag: "Success",
-      url: edited,
-      expiresAt: 0,
-      fileRevision: "two",
-    });
+    const current = { _tag: "Success" as const, url: edited, expiresAt: 0, fileRevision: "two" };
+    assetUrlState.mockReturnValue(current);
     await screen.rerender(preview("third"));
     const reloaded = screen.container.querySelector("iframe");
     expect(reloaded).not.toBe(opened);
     expect(reloaded?.src.startsWith(edited)).toBe(true);
+
+    assetUrlState.mockReturnValue({ _tag: "Loading" });
+    await screen.rerender(preview("third"));
+    assetUrlState.mockReturnValue(current);
+    await screen.rerender(preview("third"));
+    expect(screen.container.querySelector("iframe")).toBe(reloaded);
+
+    // A refresh requested offline must wait for its URL, even if the file revision stays the same.
+    assetUrlState.mockReturnValue({ _tag: "Loading" });
+    await screen.rerender(preview("third", 1));
+    expect(screen.container.querySelector("iframe")).toBe(reloaded);
+    assetUrlState.mockReturnValue({ ...current, waiting: true });
+    await screen.rerender(preview("third", 1));
+    expect(screen.container.querySelector("iframe")).toBe(reloaded);
+    assetUrlState.mockReturnValue({ ...current, url: original });
+    await screen.rerender(preview("third", 1));
+    expect(screen.container.querySelector("iframe")?.src.startsWith(original)).toBe(true);
 
     // Servers without revisions hold the preview back until a fresh grant arrives.
     assetUrlState.mockReturnValue({
@@ -4077,4 +4142,22 @@ it("reports a denied clipboard write when copying an attached file's contents", 
     .toBeVisible();
   expect(write).toHaveBeenCalledWith("attached notes\n");
   expect(screen.getByRole("button", { name: "Copied" }).query()).toBeNull();
+});
+
+it("keeps blank lines when copying selected lines of a text preview", async () => {
+  const text = "first\n\nthird\n\n\n\tsixth\n";
+  await using screen = await render(
+    <div className="flex h-96 w-[700px]">
+      <LargeTextViewer name="notes.log" text={text} delimiter={null} />
+    </div>,
+  );
+  const line = (index: number) => {
+    const node = screen.container.querySelector(`[data-preview-row="${index}"]`)?.lastElementChild;
+    if (!node?.firstChild) throw new Error(`Line ${index + 1} is not on the page`);
+    return node.firstChild;
+  };
+  await vi.waitFor(() => line(5));
+  const selection = document.getSelection()!;
+  selection.setBaseAndExtent(line(0), 0, line(5), 6);
+  expect(selection.toString()).toBe("first\n\nthird\n\n\n\tsixth");
 });

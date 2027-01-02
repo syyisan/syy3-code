@@ -181,8 +181,26 @@ const {
   writeClipboard: vi.fn(async () => undefined),
 }));
 
+const waylandCapture = vi.hoisted(() => ({
+  platform: "",
+  attach: vi.fn(),
+  sendCommand: vi.fn(async () => ({})),
+  close: vi.fn(),
+}));
+
 vi.mock("electron", () => ({
-  app: { getPath: vi.fn() },
+  app: {
+    getPath: vi.fn(),
+    commandLine: { getSwitchValue: () => waylandCapture.platform },
+  },
+  WebContentsView: class {
+    readonly webContents = {
+      debugger: { attach: waylandCapture.attach, sendCommand: waylandCapture.sendCommand },
+      isDestroyed: () => false,
+      close: waylandCapture.close,
+    };
+    setVisible() {}
+  },
   BrowserWindow: browserWindowConstructor,
   // oxlint-disable-next-line typescript/no-extraneous-class -- This constructor-only mock implements the browser ClipboardItem API.
   ClipboardItem: class {
@@ -725,6 +743,7 @@ describe("PreviewManager", () => {
                 loadFailed: () => {},
                 humanStartedDownload: () => true,
                 agentLedPage: () => false,
+                pressedLocally: () => true,
                 personTookPage: () => {},
                 placeDownload: (_source, item, copy) => {
                   if (copy) copies.push(copy(item.getSavePath(), item.getFilename()));
@@ -2314,6 +2333,40 @@ describe("PreviewManager", () => {
       ),
   );
 
+  effectIt.effect.each([
+    { ozone: "wayland", views: 1 },
+    { ozone: "x11", views: 0 },
+  ])("keeps the window drawing during a capture only on Wayland ($ozone)", ({ ozone, views }) =>
+    withManager(
+      (manager) =>
+        Effect.gen(function* () {
+          waylandCapture.platform = ozone;
+          yield* Effect.addFinalizer(() => Effect.sync(() => (waylandCapture.platform = "")));
+          waylandCapture.close.mockClear();
+          const { capturePage, image, capture } = yield* setupStill(manager);
+          const shot = Promise.withResolvers<typeof image>();
+          capturePage.mockResolvedValueOnce(image).mockReturnValueOnce(shot.promise);
+          const addChildView = vi.fn();
+          yield* manager.setMainWindow({
+            isDestroyed: () => false,
+            once: vi.fn(),
+            off: vi.fn(),
+            contentView: { addChildView },
+            webContents: { setBackgroundThrottling: vi.fn() },
+          } as never);
+          const running = yield* capture.pipe(Effect.forkChild({ startImmediately: true }));
+          yield* TestClock.adjust(0);
+          expect(addChildView).toHaveBeenCalledTimes(views);
+          expect(waylandCapture.close).not.toHaveBeenCalled();
+          shot.resolve(image);
+          yield* Fiber.join(running);
+          expect(addChildView).toHaveBeenCalledTimes(views);
+          expect(waylandCapture.close).toHaveBeenCalledTimes(views);
+        }),
+      "linux",
+    ),
+  );
+
   effectIt.effect("keeps picture-in-picture rendering after a still image completes", () =>
     withManager((manager) =>
       Effect.gen(function* () {
@@ -3256,6 +3309,41 @@ describe("PreviewManager", () => {
       ),
   );
 
+  effectIt.effect.each([
+    { focused: false, button: 0, asks: true },
+    { focused: true, button: 0, asks: false },
+    { focused: false, button: 3, asks: false },
+  ])(
+    "asks a clicked page without a focused frame to report its focus (focused: $focused, button: $button)",
+    ({ focused, button, asks }) =>
+      withManager((manager) =>
+        Effect.gen(function* () {
+          let humanInput: ((input: unknown) => void) | undefined;
+          const contents = Object.assign(
+            makeTestPreviewWebContents(async () => ({
+              toJPEG: () => Buffer.from("frame"),
+              getSize: () => ({ width: 800, height: 600 }),
+            })),
+            { focusedFrame: focused ? {} : null },
+          );
+          contents.ipc.on = (channel, callback) => {
+            if (channel === "preview:human-input")
+              humanInput = (input) => callback({} as Electron.IpcMainEvent, input);
+            return contents.ipc;
+          };
+          fromId.mockReturnValue(contents);
+          yield* manager.createTab("tab_focus");
+          yield* manager.registerWebview("tab_focus", 42);
+
+          humanInput?.({ kind: "pointer", x: 10, y: 20, button });
+
+          expect(
+            webviewSend.mock.calls.some(([channel]) => channel === "preview:report-focus"),
+          ).toBe(asks);
+        }),
+      ),
+  );
+
   effectIt.effect("keeps human ownership until the last input's idle deadline", () =>
     withManager((manager) =>
       Effect.gen(function* () {
@@ -4021,7 +4109,7 @@ describe("PreviewManager", () => {
           );
 
           const result = yield* Fiber.join(pick);
-          expect(capturePage).toHaveBeenCalledExactlyOnceWith();
+          expect(capturePage).toHaveBeenLastCalledWith();
           expect(result?.annotation.comment).toBe("Tighten this spacing");
           expect(result?.submission).toBe("attach");
           return { result, crop };
@@ -4121,6 +4209,77 @@ describe("PreviewManager", () => {
           height: expectedCrop.height,
         });
       }),
+    );
+
+    effectIt.effect("attaches the crop when a throttled guest draws no frames", () =>
+      withManager((manager) =>
+        Effect.gen(function* () {
+          let onPicked: ((event: unknown, ...args: unknown[]) => void) | undefined;
+          let throttled = true;
+          const image = {
+            isEmpty: () => false,
+            getSize: () => ({ width: 2000, height: 1200 }),
+            toBitmap: () => Buffer.alloc(0),
+            toPNG: () => Buffer.from("unused"),
+            toJPEG: () => Buffer.from("unused"),
+            toDataURL: () => "data:image/png;base64,full",
+            crop: (rect: Electron.Rectangle) => ({
+              isEmpty: () => false,
+              getSize: () => ({ width: rect.width, height: rect.height }),
+              toDataURL: () => "data:image/png;base64,cropped",
+            }),
+          };
+          const capturePage = vi.fn(() =>
+            throttled ? new Promise<typeof image>(() => {}) : Promise.resolve(image),
+          );
+          const wc = Object.assign(makeTestStillImageWebContents(capturePage), {
+            isFocused: () => true,
+            once: vi.fn(),
+            ipc: {
+              on: vi.fn((channel: string, listener: typeof onPicked) => {
+                if (channel === "preview:element-picked") onPicked = listener;
+              }),
+              off: vi.fn(),
+              removeListener: vi.fn(),
+            },
+          });
+          wc.setBackgroundThrottling.mockImplementation((enabled) => {
+            throttled = enabled;
+          });
+          fromId.mockReturnValue(wc);
+
+          yield* manager.createTab("tab_1");
+          yield* manager.registerWebview("tab_1", 42);
+          const pick = yield* manager
+            .pickElement("tab_1")
+            .pipe(Effect.forkChild({ startImmediately: true }));
+          yield* Effect.yieldNow;
+          onPicked?.(
+            {},
+            {
+              id: "annotation_1",
+              pageUrl: "https://example.com",
+              pageTitle: "Example",
+              comment: "Name this button",
+              elements: [],
+              regions: [{ id: "region_1", rect: { x: 20, y: 20, width: 100, height: 40 } }],
+              strokes: [],
+              styleChanges: [],
+              screenshot: null,
+              createdAt: "2026-06-11T00:00:00.000Z",
+            },
+            { x: 10, y: 10, width: 120, height: 60 },
+            "attach",
+            2,
+          );
+          yield* TestClock.adjust(10_000);
+
+          const result = yield* Fiber.join(pick);
+          expect(result?.screenshotFailed).toBeUndefined();
+          expect(result?.annotation.screenshot?.dataUrl).toBe("data:image/png;base64,cropped");
+          expect(throttled).toBe(true);
+        }),
+      ),
     );
   });
 

@@ -1802,6 +1802,31 @@ describe("sidebar thread group collapse", () => {
 });
 
 describe("sidebar snooze button", () => {
+  it("keeps focus and opens from the keyboard on a row that was never hovered", async () => {
+    const proj = project("t3code");
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([proj.environmentId]));
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      makeThreadFixture({
+        environmentId: proj.environmentId,
+        id: ThreadId.make("thread"),
+        projectId: proj.id,
+      }),
+    ]);
+    await using _screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    const snoozeButton = page.getByRole("button", { name: "Snooze thread", includeHidden: true });
+    await expect.element(snoozeButton).toBeInTheDocument();
+    await act(() => (snoozeButton.element() as HTMLElement).focus());
+    await expect.element(snoozeButton).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("menuitem", { name: "Custom…" })).toBeVisible();
+  });
+
   it("hides for every newly sent message, not only the first", async () => {
     const proj = project("t3code");
     vi.mocked(useProjects).mockReturnValue([proj]);

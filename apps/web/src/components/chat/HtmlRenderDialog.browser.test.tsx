@@ -72,3 +72,18 @@ it("zooms by reflowing the page to the card's width instead of overflowing it", 
   expect(frame.getBoundingClientRect().width).toBeCloseTo(contentWidth, 0);
   expect(frame.getBoundingClientRect().height).toBe(150);
 });
+
+it("holds focus in the dialog until the page reports its height, then gives it to the page", async () => {
+  await using _screen = await render(dialog);
+  const { frame } = frameAndCard();
+  const popup = document.querySelector('[role="dialog"]')!;
+  await vi.waitFor(() => expect(document.activeElement).toBe(popup));
+  await reportHeight(frame, 300);
+  expect(document.activeElement).toBe(frame);
+
+  // A later height must not take focus back from the dialog's own buttons.
+  const zoomIn = page.getByRole("button", { name: "Zoom in" }).element() as HTMLElement;
+  zoomIn.focus();
+  await reportHeight(frame, 400);
+  expect(document.activeElement).toBe(zoomIn);
+});

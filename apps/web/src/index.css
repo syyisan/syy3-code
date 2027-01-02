@@ -146,9 +146,11 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --floating-content-inset: 0.75rem;
   /* App layer order: the bottom terminal drawer (45, above the timeline minimap),
      docked sheets, then the floating preview player (47–49, see
-     previewMiniPlayerLayout.ts) with the thread details popover painted after it at 49,
-     then dialogs, popovers and the composer suggestion menu (50 and up). */
+     previewMiniPlayerLayout.ts) with the thread details popover and the mobile sidebar
+     sheet painted after it at 49, then dialogs, popovers and the composer suggestion
+     menu (50 and up). */
   --z-sheet: 46;
+  --z-navigation-sheet: 49;
   --glass-blur: 12px;
   --glass-opacity: 80%;
   --glass-saturation: 1.14;

@@ -612,6 +612,36 @@ describe("add surface launcher", () => {
     }
   });
 
+  it("ignores surface shortcuts while the mobile sidebar covers the panel", async () => {
+    const onAddFiles = vi.fn();
+    const tree = (sidebarOpen: boolean) => (
+      <>
+        <RightPanelTabs
+          {...(panel(DIFF_SURFACE).props as RightPanelTabsProps)}
+          open
+          surfaces={[]}
+          activeSurfaceId={null}
+          keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+          onAddFiles={onAddFiles}
+        >
+          {null}
+        </RightPanelTabs>
+        <div
+          data-slot="sidebar"
+          data-mobile="true"
+          {...(sidebarOpen ? { "data-open": "" } : { "data-closed": "" })}
+        />
+      </>
+    );
+    await using screen = await render(tree(true));
+    await userEvent.keyboard("f");
+    expect(onAddFiles).not.toHaveBeenCalled();
+
+    await screen.rerender(tree(false));
+    await userEvent.keyboard("f");
+    expect(onAddFiles).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps menu focus and surface shortcuts working when Mod+T is pressed again while the Add menu is open", async () => {
     using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
     const onAddFiles = vi.fn();
