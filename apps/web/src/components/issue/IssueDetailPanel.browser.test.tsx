@@ -1,9 +1,12 @@
-import type { IssueDetail } from "@t3tools/contracts";
+import { RegistryContext } from "@effect/atom-react";
+import { EnvironmentId, type IssueDetail } from "@t3tools/contracts";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 
+import "~/index.css";
 import { act, fakeTimers, render } from "../../../test/render";
 
 const detail = vi.hoisted(() => ({
@@ -109,6 +112,7 @@ vi.mock(import("~/state/issues"), async (original) => {
 });
 
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { issueEnvironment } from "~/state/issues";
 import { RightPanelSheet } from "../RightPanelSheet";
 import { IssueDetailPanel } from "./IssueDetailPanel";
 import { IssueCommentComposer } from "./IssueCommentComposer";
@@ -273,6 +277,49 @@ describe("IssueDetailPanel", () => {
     await vi.waitFor(() => expect(onCloseSheet).toHaveBeenCalledTimes(1));
   });
 
+  it("keeps the title draft when Escape dismisses IME candidates", async () => {
+    setComments([]);
+    const onCloseSheet = vi.fn();
+    await using _screen = await render(
+      <RightPanelSheet open animationDurationMs={0} onClose={onCloseSheet}>
+        <IssueDetailPanel environmentId={"env-1" as never} reference={reference} />
+      </RightPanelSheet>,
+    );
+    const editTitleButton = page.getByRole("button", { name: "Edit title" });
+    await act(() => (editTitleButton.element() as HTMLElement).click());
+    const input = page.getByRole("textbox", { name: "Issue title" });
+    await input.fill("Draft title");
+
+    for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+      const escape = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+        ...composing,
+      });
+      await act(() => input.element().dispatchEvent(escape));
+      expect(onCloseSheet).not.toHaveBeenCalled();
+      await expect.element(input).toHaveValue("Draft title");
+      expect(escape.defaultPrevented).toBe(false);
+    }
+    await userEvent.keyboard("{Escape}");
+    await expect.element(input).not.toBeInTheDocument();
+    expect(onCloseSheet).not.toHaveBeenCalled();
+  });
+
+  it("expands a collapsed description when editing starts", async () => {
+    setComments([]);
+    await using _screen = await render(
+      <IssueDetailPanel environmentId={"env-1" as never} reference={reference} />,
+    );
+    const section = page.getByRole("button", { name: "Description", exact: true });
+    await userEvent.click(section);
+    await expect.element(section).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(page.getByRole("button", { name: "Edit description" }));
+    await expect.element(section).toHaveAttribute("aria-expanded", "true");
+    await expect.element(page.getByRole("textbox", { name: "Description" })).toBeVisible();
+  });
+
   it("returns focus to Edit title after submitting the title", async () => {
     setComments([]);
     state.update.mockClear();
@@ -319,6 +366,44 @@ describe("IssueDetailPanel", () => {
     await act(async () => saved.resolve(AsyncResult.success(undefined)));
     await expect.element(input).not.toBeInTheDocument();
     await expect.element(editDescriptionButton).toHaveFocus();
+  });
+
+  it("keeps a typed description while the title is edited and saved", async () => {
+    setComments([]);
+    const registry = AtomRegistry.make();
+    // Linear puts the title in the issue's URL, so the refresh after a save changes both.
+    state.update.mockClear().mockImplementationOnce(async () => {
+      const refreshed = {
+        ...detail,
+        title: "Something is broken again",
+        url: `${detail.url}/again`,
+      };
+      const detailAtom = issueEnvironment.detail({
+        environmentId: EnvironmentId.make("env-1"),
+        input: reference,
+      });
+      registry.set(detailAtom as never, AsyncResult.success(refreshed) as never);
+      return AsyncResult.success(undefined);
+    });
+    await using _screen = await render(
+      <RegistryContext value={registry}>
+        <IssueDetailPanel environmentId={"env-1" as never} reference={reference} />
+      </RegistryContext>,
+    );
+    const title = page.getByRole("textbox", { name: "Issue title" });
+    const description = page.getByRole("textbox", { name: "Description" });
+    await userEvent.click(page.getByRole("button", { name: "Edit description" }));
+    await userEvent.type(description, "Steps to reproduce");
+
+    await userEvent.click(page.getByRole("button", { name: "Edit title" }));
+    await expect.element(description).toHaveValue("Steps to reproduce");
+
+    await userEvent.type(title, " again{Enter}");
+    await expect.element(title).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("heading", { name: "Something is broken again" }))
+      .toBeVisible();
+    await expect.element(description).toHaveValue("Steps to reproduce");
   });
 
   it("returns focus to Edit description when cancelling the description edit", async () => {

@@ -502,9 +502,9 @@ export function IssueDetailPanel({
   const update = useAtomCommand(issueEnvironment.update, { reportFailure: false });
   const setState = useAtomCommand(issueEnvironment.setState, { reportFailure: false });
   const openLink = useOpenLink(threadRef);
-  const [editing, setEditing] = useState<"title" | "body" | null>(null);
+  const [editing, setEditing] = useState({ title: false, body: false });
   const [titleDraft, setTitleDraft] = useState("");
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState({ title: false, body: false });
   const [changingState, setChangingState] = useState(false);
   const editTitleButtonRef = useRef<HTMLButtonElement>(null);
   const titleFormRef = useRef<HTMLFormElement>(null);
@@ -621,7 +621,7 @@ export function IssueDetailPanel({
   };
 
   const cancelEditing = (target: "title" | "body") => {
-    flushSync(() => setEditing(null));
+    flushSync(() => setEditing((current) => ({ ...current, [target]: false })));
     if (target === "title") {
       editTitleButtonRef.current?.focus({ preventScroll: true });
       return;
@@ -629,10 +629,10 @@ export function IssueDetailPanel({
     editDescriptionButtonRef.current?.focus({ preventScroll: true });
   };
 
-  const save = async (patch: { title?: string; body?: string }) => {
-    setSaving(true);
-    const result = await update({ environmentId, input: { ...reference, ...patch } });
-    setSaving(false);
+  const save = async (field: "title" | "body", value: string) => {
+    setSaving((current) => ({ ...current, [field]: true }));
+    const result = await update({ environmentId, input: { ...reference, [field]: value } });
+    setSaving((current) => ({ ...current, [field]: false }));
     if (result._tag === "Failure") {
       toastManager.add({
         type: "error",
@@ -648,8 +648,8 @@ export function IssueDetailPanel({
     // The disabled input drops focus to body while saving; don't steal it if the user moved on.
     const active = document.activeElement;
     const focusHeld = active === document.body || titleFormRef.current?.contains(active) === true;
-    if (patch.title !== undefined && focusHeld) cancelEditing("title");
-    else setEditing(null);
+    if (field === "title" && focusHeld) cancelEditing("title");
+    else setEditing((current) => ({ ...current, [field]: false }));
   };
 
   const moveTo = async (state: string) => {
@@ -800,14 +800,14 @@ export function IssueDetailPanel({
             </div>
           ) : null}
 
-          {editing === "title" ? (
+          {editing.title ? (
             <form
               ref={titleFormRef}
               className="mt-1 flex items-center gap-2"
               onSubmit={(event) => {
                 event.preventDefault();
                 const next = titleDraft.trim();
-                if (next.length > 0 && next !== detail.title) void save({ title: next });
+                if (next.length > 0 && next !== detail.title) void save("title", next);
                 else cancelEditing("title");
               }}
             >
@@ -816,23 +816,24 @@ export function IssueDetailPanel({
                 aria-label={gt("Issue title")}
                 dir={textDirection(titleDraft) ?? "auto"}
                 value={titleDraft}
-                disabled={saving}
+                disabled={saving.title}
                 onChange={(event) => setTitleDraft(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key !== "Escape") return;
-                  event.preventDefault();
                   event.stopPropagation();
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                  event.preventDefault();
                   cancelEditing("title");
                 }}
               />
-              <Button type="submit" size="sm" disabled={saving}>
+              <Button type="submit" size="sm" disabled={saving.title}>
                 <T>Save</T>
               </Button>
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={saving}
+                disabled={saving.title}
                 onClick={() => cancelEditing("title")}
               >
                 <T>Cancel</T>
@@ -856,7 +857,7 @@ export function IssueDetailPanel({
                   aria-label={gt("Edit title")}
                   onClick={() => {
                     setTitleDraft(detail.title);
-                    setEditing("title");
+                    setEditing((current) => ({ ...current, title: true }));
                   }}
                 />
               ) : null}
@@ -893,23 +894,25 @@ export function IssueDetailPanel({
         </div>
 
         <PullRequestSection
-          key={`description:${viewKey}`}
+          // Linear puts the title in the issue's URL, so a saved title must not remount the draft.
+          key={`description:${environmentId}:${reference.scope}:${reference.key}`}
           viewKey={viewKey}
           sectionId="description"
+          revealCount={editing.body ? 1 : 0}
           title={gt("Description")}
           keepMounted
           actions={
-            canEdit && editing !== "body" ? (
+            canEdit && !editing.body ? (
               <PullRequestEditButton
                 ref={editDescriptionButtonRef}
                 aria-label={gt("Edit description")}
-                onClick={() => setEditing("body")}
+                onClick={() => setEditing((current) => ({ ...current, body: true }))}
               />
             ) : null
           }
         >
           <div className="flex flex-col gap-2">
-            {editing === "body" ? (
+            {editing.body ? (
               <PullRequestMarkdownEditor
                 value={detail.body}
                 cwd={cwd}
@@ -917,9 +920,9 @@ export function IssueDetailPanel({
                 threadRef={threadRef}
                 label={gt("Description")}
                 completionScope={null}
-                saving={saving}
+                saving={saving.body}
                 allowEmpty
-                onSave={(next) => void save({ body: next })}
+                onSave={(next) => void save("body", next)}
                 onCancel={() => cancelEditing("body")}
               />
             ) : (
