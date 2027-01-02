@@ -4637,7 +4637,10 @@ it.effect(
             ChildProcessSpawner.make((command) =>
               failShowRef &&
               ChildProcess.isStandardCommand(command) &&
-              ["show-ref", "--include-root-refs"].some((arg) => command.args.includes(arg))
+              // The last one is the read on Windows, which skips private checkpoints.
+              ["show-ref", "--include-root-refs", "--format=%(HEAD)%(objectname) %(refname)"].some(
+                (arg) => command.args.includes(arg),
+              )
                 ? Effect.succeed(makeNonRepositoryHandle())
                 : delegate.spawn(command),
             ),
