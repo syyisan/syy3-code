@@ -4078,3 +4078,21 @@ it("reports a denied clipboard write when copying an attached file's contents", 
   expect(write).toHaveBeenCalledWith("attached notes\n");
   expect(screen.getByRole("button", { name: "Copied" }).query()).toBeNull();
 });
+
+it("keeps blank lines when copying selected lines of a text preview", async () => {
+  const text = "first\n\nthird\n\n\n\tsixth\n";
+  await using screen = await render(
+    <div className="flex h-96 w-[700px]">
+      <LargeTextViewer name="notes.log" text={text} delimiter={null} />
+    </div>,
+  );
+  const line = (index: number) => {
+    const node = screen.container.querySelector(`[data-preview-row="${index}"]`)?.lastElementChild;
+    if (!node?.firstChild) throw new Error(`Line ${index + 1} is not on the page`);
+    return node.firstChild;
+  };
+  await vi.waitFor(() => line(5));
+  const selection = document.getSelection()!;
+  selection.setBaseAndExtent(line(0), 0, line(5), 6);
+  expect(selection.toString()).toBe("first\n\nthird\n\n\n\tsixth");
+});
