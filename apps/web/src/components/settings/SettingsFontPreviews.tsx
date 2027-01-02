@@ -13,7 +13,11 @@ import { EMPTY_COMPOSER_CONTEXT_RECORDS } from "../composerContextPresentation";
 import { terminalThemeFromApp } from "../ThreadTerminalDrawer";
 import { useRenderedAppearance } from "../../hooks/useTheme";
 import { DEFAULT_COMPOSER_PLACEHOLDER } from "../../composerPlaceholder";
-import { useDiffThemeName, type DiffThemeName } from "../../lib/diffRendering";
+import {
+  DIFF_EMPHASIS_UNSAFE_CSS,
+  useDiffThemeName,
+  type DiffThemeName,
+} from "../../lib/diffRendering";
 import { PREFERRED_HIGHLIGHTER } from "../../lib/syntaxHighlighting";
 import { GhosttyTerminalSurface } from "@t3tools/terminal-ghostty/surface";
 import { webGhosttyHost } from "~/terminal/ghostty/host";
@@ -81,7 +85,7 @@ function loadDiffPreviewHtml(theme: DiffThemeName): Promise<readonly string[]> {
 }
 
 // Unlayered shadow-root rules override Pierre surfaces with app code tokens to match the diff panel.
-const DIFF_PREVIEW_THEME_BRIDGE = `
+const DIFF_PREVIEW_THEME_BRIDGE = `${DIFF_EMPHASIS_UNSAFE_CSS}
   :host {
     color: var(--code-foreground);
     background-color: var(--code-background);
