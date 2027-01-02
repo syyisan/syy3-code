@@ -657,6 +657,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly backgroundTasksEndWithProcess?: boolean;
     readonly hangSessionScopeClose?: boolean;
     readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
+    readonly beforeResume?: Effect.Effect<void>;
     readonly prepareCompaction?: ProviderAdapter.ProviderAdapterV2SessionRuntime["prepareCompaction"];
     readonly interruptTurn?: Effect.Effect<void>;
     readonly beforeUnload?: Effect.Effect<void>;
@@ -810,6 +811,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
               ...current,
               resumeCount: current.resumeCount + 1,
             })).pipe(
+              Effect.andThen(options.beforeResume ?? Effect.void),
               Effect.andThen(
                 Effect.gen(function* () {
                   if (options.mcpConfigs === undefined || threadInput.threadId === undefined)
@@ -956,6 +958,8 @@ function layerTest(input: {
   readonly backgroundTasksEndWithProcess?: boolean;
   readonly hangSessionScopeClose?: boolean;
   readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
+  /** Runs inside each native resume, after it was counted. */
+  readonly beforeResume?: Effect.Effect<void>;
   readonly driver?: ProviderDriverKind;
   readonly threadTools?: ProviderAdapter.ProviderAdapterV2["Service"]["threadTools"];
   readonly prepareCompaction?: ProviderAdapter.ProviderAdapterV2SessionRuntime["prepareCompaction"];
@@ -1040,6 +1044,7 @@ function layerTest(input: {
         ? {}
         : { hangSessionScopeClose: input.hangSessionScopeClose }),
       ...(input.startTurn === undefined ? {} : { startTurn: input.startTurn }),
+      ...(input.beforeResume === undefined ? {} : { beforeResume: input.beforeResume }),
       ...(input.prepareCompaction === undefined
         ? {}
         : { prepareCompaction: input.prepareCompaction }),
@@ -1806,6 +1811,45 @@ const openIdleAndBusySessions = Effect.gen(function* () {
   });
   return { manager, idleThreadId, idleProviderSessionId, busyProviderSessionId };
 });
+
+it.effect("a late resume from a released runtime does not mark its replacement loaded", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const resumeStarted = yield* Deferred.make<void>();
+    const resumeRelease = yield* Deferred.make<void>();
+    const beforeResume = Effect.gen(function* () {
+      if ((yield* Ref.get(state)).resumeCount > 1) return;
+      yield* Deferred.succeed(resumeStarted, undefined);
+      yield* Deferred.await(resumeRelease);
+    });
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-stale-load");
+      const providerSessionId = idAllocator.derive.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const input = { threadId, providerSessionId, modelSelection, runtimePolicy };
+      const providerThread = makeProviderThread({ idAllocator, threadId, providerSessionId, now });
+      const runtime = yield* manager.open(input);
+      const oldResume = yield* runtime
+        .resumeThread({ providerThread })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(resumeStarted);
+      yield* manager.close(providerSessionId);
+      const replacement = yield* manager.open(input);
+      yield* Deferred.succeed(resumeRelease, undefined);
+      yield* Fiber.join(oldResume);
+      yield* replacement.resumeThread({ providerThread });
+      assert.equal((yield* Ref.get(state)).resumeCount, 2);
+    }).pipe(Effect.provide(layerTest({ state, beforeResume })));
+  }),
+);
 
 it.effect(
   "ProviderSessionManagerV2 releases an instance's idle sessions and leaves running turns alone",

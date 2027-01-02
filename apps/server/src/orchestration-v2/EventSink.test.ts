@@ -690,70 +690,72 @@ it.effect("stores only the older run's roster, and only until the newer turn exi
   }).pipe(Effect.provide(layer)),
 );
 
-it.effect("applies what the provider load found and dropped to the stored roster", () =>
-  Effect.gen(function* () {
-    const eventSink = yield* EventSink.EventSinkV2;
-    const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
-    const now = yield* DateTime.now;
-    const threadId = ThreadId.make("thread:roster-load");
-    const providerThreadId = ProviderThreadId.make("provider-thread:roster-load");
-    const attemptId = RunAttemptId.make("attempt:roster-load");
-    const run = makeRun(threadId, RunId.make("run:roster-load"), now, {
-      providerThreadId,
-      activeAttemptId: attemptId,
-      status: "starting",
-    });
-    const task = (taskId: string) => ({ taskId, kind: "command" as const, runId: run.id });
-    const stored = makeProviderThread(threadId, providerThreadId, now, {
-      pendingBackgroundTasks: [task("kept"), task("dropped"), task("reported-since")],
-    });
-    yield* eventSink.write({
-      events: [
-        threadCreatedEvent("event:roster-load:thread", makeThread(threadId, now)),
-        runEvent("event:roster-load:run", run),
-        providerThreadUpdatedEvent("event:roster-load:stored", stored),
-      ],
-    });
+it.effect.each(["starting", "running"] as const)(
+  "applies what a %s run found and dropped to the stored roster",
+  (status) =>
+    Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:roster-load");
+      const providerThreadId = ProviderThreadId.make("provider-thread:roster-load");
+      const attemptId = RunAttemptId.make("attempt:roster-load");
+      const run = makeRun(threadId, RunId.make("run:roster-load"), now, {
+        providerThreadId,
+        activeAttemptId: attemptId,
+        status,
+      });
+      const task = (taskId: string) => ({ taskId, kind: "command" as const, runId: run.id });
+      const stored = makeProviderThread(threadId, providerThreadId, now, {
+        pendingBackgroundTasks: [task("kept"), task("dropped"), task("reported-since")],
+      });
+      yield* eventSink.write({
+        events: [
+          threadCreatedEvent("event:roster-load:thread", makeThread(threadId, now)),
+          runEvent("event:roster-load:run", run),
+          providerThreadUpdatedEvent("event:roster-load:stored", stored),
+        ],
+      });
 
-    const written = yield* eventSink.writeIfRunCurrent({
-      threadId,
-      runId: run.id,
-      activeAttemptId: attemptId,
-      expectedStatus: "starting",
-      loadedFromBackgroundTasks: [task("kept"), task("dropped"), task("ended-since")],
-      events: [
-        providerThreadUpdatedEvent("event:roster-load:running", {
-          ...stored,
-          pendingBackgroundTasks: [task("kept"), task("ended-since"), task("found")],
-        }),
-      ],
-    });
-    assert.isTrue(written.committed);
-    const { providerThreads } = yield* projectionStore.getThreadProjection(threadId);
-    assert.deepEqual(
-      providerThreads[0]?.pendingBackgroundTasks?.map((entry) => entry.taskId),
-      ["kept", "reported-since", "found"],
-    );
+      const written = yield* eventSink.writeIfRunCurrent({
+        threadId,
+        runId: run.id,
+        activeAttemptId: attemptId,
+        expectedStatus: status,
+        loadedFromBackgroundTasks: [task("kept"), task("dropped"), task("ended-since")],
+        events: [
+          providerThreadUpdatedEvent("event:roster-load:running", {
+            ...stored,
+            pendingBackgroundTasks: [task("kept"), task("ended-since"), task("found")],
+          }),
+        ],
+      });
+      assert.isTrue(written.committed);
+      const { providerThreads } = yield* projectionStore.getThreadProjection(threadId);
+      assert.deepEqual(
+        providerThreads[0]?.pendingBackgroundTasks?.map((entry) => entry.taskId),
+        ["kept", "reported-since", "found"],
+      );
 
-    yield* eventSink.writeIfRunCurrent({
-      threadId,
-      runId: run.id,
-      activeAttemptId: attemptId,
-      expectedStatus: "starting",
-      loadedFromBackgroundTasks: [],
-      events: [
-        providerThreadUpdatedEvent("event:roster-load:empty", {
-          ...stored,
-          pendingBackgroundTasks: [],
-        }),
-      ],
-    });
-    assert.lengthOf(
-      (yield* projectionStore.getThreadProjection(threadId)).providerThreads[0]
-        ?.pendingBackgroundTasks ?? [],
-      3,
-    );
-  }).pipe(Effect.provide(layer)),
+      yield* eventSink.writeIfRunCurrent({
+        threadId,
+        runId: run.id,
+        activeAttemptId: attemptId,
+        expectedStatus: status,
+        loadedFromBackgroundTasks: [],
+        events: [
+          providerThreadUpdatedEvent("event:roster-load:empty", {
+            ...stored,
+            pendingBackgroundTasks: [],
+          }),
+        ],
+      });
+      assert.lengthOf(
+        (yield* projectionStore.getThreadProjection(threadId)).providerThreads[0]
+          ?.pendingBackgroundTasks ?? [],
+        3,
+      );
+    }).pipe(Effect.provide(layer)),
 );
 
 it.effect.each([

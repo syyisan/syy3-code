@@ -8438,6 +8438,137 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
     }),
   );
 
+  it.effect("stopping a parent ends a task whose stopped child holds a queued message", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const parentThreadId = ThreadId.make("thread:stop-held-parent");
+      const projectId = ProjectId.make("project:stop-held-parent");
+      const parentRunId = RunId.make("run:stop-held-parent");
+      const rootNodeId = NodeId.make("node:stop-held-parent-root");
+      yield* seedParentWithTerminalTask({
+        threadId: parentThreadId,
+        projectId,
+        runId: parentRunId,
+        rootNodeId,
+        taskId: NodeId.make("node:stop-held-parent-settled"),
+        deliveryState: "delivered",
+        now,
+      });
+      const child = yield* seedRestartCancelledChild({
+        parentThreadId,
+        projectId,
+        parentRunId,
+        rootNodeId,
+        name: "stop-held-child",
+        completionWake: "always",
+        continuationPending: false,
+        runStatus: "interrupted",
+        now,
+      });
+      const messageId = MessageId.make("message:stop-held-child:2");
+      const held = runEvent({
+        threadId: child.childThreadId,
+        runId: RunId.make("run:stop-held-child:2"),
+        ordinal: 2,
+        status: "queued",
+        now,
+      });
+      yield* eventSink.write({
+        commandId: CommandId.make("command:stop-held-child:held"),
+        events: [
+          {
+            id: EventId.make("event:stop-held-child:message"),
+            type: "message.updated",
+            threadId: child.childThreadId,
+            runId: held.payload.id,
+            occurredAt: now,
+            payload: {
+              id: messageId,
+              threadId: child.childThreadId,
+              runId: held.payload.id,
+              nodeId: null,
+              role: "user",
+              text: "Actually, do it this way",
+              attachments: [],
+              streaming: false,
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+          {
+            ...held,
+            payload: {
+              ...held.payload,
+              userMessageId: messageId,
+              startedAt: null,
+              completedAt: null,
+              queueHeld: true,
+            },
+          },
+        ],
+      });
+      const readTask = orchestrator
+        .getThreadProjection(parentThreadId)
+        .pipe(Effect.map(({ subagents }) => subagents.find((task) => task.id === child.taskId)));
+      const stopChild = (attempt: string) =>
+        orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make(`command:stop-held-child:${attempt}`),
+          threadId: child.childThreadId,
+          stopDelegatedTasks: false,
+        });
+      // While the parent still waits, the held message is the task's next work.
+      yield* stopChild("child");
+      assert.equal((yield* readTask)?.status, "running");
+
+      // The parent's Stop disposes the delivery, then reaches the child through this command.
+      const open = (yield* readTask)!;
+      yield* eventSink.write({
+        commandId: CommandId.make("command:stop-held-parent"),
+        events: [
+          {
+            id: EventId.make("event:stop-held-parent"),
+            type: "subagent.updated",
+            threadId: parentThreadId,
+            runId: parentRunId,
+            nodeId: open.id,
+            occurredAt: now,
+            payload: {
+              ...open,
+              completionDelivery: { state: "disposed", observedByRunId: null },
+            },
+          },
+        ],
+      });
+      const afterSequence = yield* eventSink.latestSequence();
+      yield* stopChild("parent");
+      // The child's Stop answers before the parent's task is updated.
+      yield* eventSink.stream({ afterSequence, eventType: "subagent.updated" }).pipe(
+        Stream.filter(
+          ({ event }) =>
+            event.type === "subagent.updated" &&
+            event.payload.id === child.taskId &&
+            event.payload.status !== "running",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+      assert.equal((yield* readTask)?.status, "interrupted");
+      const { runs } = yield* orchestrator.getThreadProjection(child.childThreadId);
+      assert.deepEqual(
+        runs.map((run) => [run.status, run.queueHeld ?? false]),
+        [
+          ["interrupted", false],
+          ["queued", true],
+        ],
+      );
+    }),
+  );
+
   it.effect("cancelling a task whose child already finished keeps its completed result", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

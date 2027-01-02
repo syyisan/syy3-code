@@ -116,23 +116,29 @@ const exclusiveSession = {
     capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
   },
 } as Pick<ProviderAdapter.ProviderAdapterV2SessionRuntime, "providerSession">;
-const subscribeFiltered =
-  (
-    subscribe: Effect.Effect<ProviderAdapter.ProviderAdapterV2EventSubscription>,
-    onSnapshotFilter?: (
-      accept: ((event: ProviderAdapter.ProviderAdapterV2Event) => boolean) | undefined,
-    ) => void,
-  ): NonNullable<ProviderAdapter.ProviderAdapterV2SessionRuntime["subscribeEvents"]> =>
-  (accept) => {
+const subscribeFiltered = (
+  subscribe: Effect.Effect<ProviderAdapter.ProviderAdapterV2EventSubscription>,
+  onSnapshotFilter?: (
+    accept: ((event: ProviderAdapter.ProviderAdapterV2Event) => boolean) | undefined,
+  ) => void,
+): NonNullable<ProviderAdapter.ProviderAdapterV2SessionRuntime["subscribeEvents"]> => {
+  // The run ingests through its first subscription; a later one only listens for command ends.
+  let ingestion: ProviderAdapter.ProviderAdapterV2EventSubscription | undefined;
+  return (accept) => {
+    const filtered = ({ events, close }: ProviderAdapter.ProviderAdapterV2EventSubscription) => ({
+      events: accept === undefined ? events : Stream.filter(events, (event) => accept(event)),
+      close,
+    });
+    if (ingestion !== undefined) {
+      return Effect.succeed(filtered({ ...ingestion, close: Effect.void }));
+    }
     onSnapshotFilter?.(accept);
-    return Effect.map(subscribe, (subscription) => ({
-      ...subscription,
-      events:
-        accept === undefined
-          ? subscription.events
-          : Stream.filter(subscription.events, (event) => accept(event)),
-    }));
+    return Effect.map(subscribe, (subscription) => {
+      ingestion = subscription;
+      return filtered(subscription);
+    });
   };
+};
 
 it.effect("routes shared-runtime events only to their owning root run", () =>
   Effect.gen(function* () {
@@ -3534,6 +3540,146 @@ it.effect("tells the user why /compact failed on a provider without compaction",
     });
     const error = written.find((item) => item.type === "error");
     assert.include(error?.failure.message ?? "", "does not support /compact");
+  }),
+);
+
+it.effect("ends a command that finishes after its turn failed to start", () =>
+  Effect.gen(function* () {
+    const key = "start-failure:running-command";
+    const ids = backgroundScenarioIds(key);
+    const running = yield* Deferred.make<void>();
+    const failed = yield* Deferred.make<void>();
+    const ended = yield* Deferred.make<void>();
+    const { observed } = yield* captureRootRunTermination({
+      key,
+      shouldFinalizeRun: () => Effect.succeed(true),
+      events: () =>
+        Stream.make(backgroundTurnItemEvent(ids, "command_execution", "running", 1)).pipe(
+          Stream.concat(
+            Stream.fromEffect(
+              Deferred.await(failed).pipe(
+                Effect.as(backgroundTurnItemEvent(ids, "command_execution", "completed", 1)),
+              ),
+            ),
+          ),
+          Stream.concat(Stream.never),
+        ),
+      ingestNormalized: ({ event }) =>
+        event.type !== "turn_item.updated"
+          ? Effect.succeed([])
+          : Deferred.succeed(event.turnItem.status === "running" ? running : ended, undefined).pipe(
+              Effect.as([]),
+            ),
+      startTurn: (turnInput) =>
+        Deferred.await(running).pipe(
+          Effect.andThen(
+            Effect.fail(
+              new ProviderAdapter.ProviderAdapterTurnStartError({
+                driver,
+                threadId: turnInput.threadId,
+                providerThreadId: turnInput.providerThread.id,
+                runId: turnInput.runId,
+                cause: "refused",
+              }),
+            ),
+          ),
+        ),
+      // The command outlives the failed run.
+      afterStart: () =>
+        Deferred.succeed(failed, undefined).pipe(Effect.andThen(Deferred.await(ended))),
+    });
+    assert.deepEqual(observed, ["run:failed", "pull-requests-refreshed"]);
+  }),
+);
+
+it.effect("stores a command's node and item that end in one batch after its turn failed", () =>
+  Effect.gen(function* () {
+    const key = "start-failure:command-batch";
+    const ids = backgroundScenarioIds(key);
+    const running = yield* Deferred.make<void>();
+    const failed = yield* Deferred.make<void>();
+    const nodeId = NodeId.make(`${key}:node`);
+    const item = (status: "running" | "completed") => {
+      const event = backgroundTurnItemEvent(ids, "command_execution", status, 1);
+      return event.type === "turn_item.updated"
+        ? { ...event, turnItem: { ...event.turnItem, nodeId } }
+        : event;
+    };
+    const completedNode = {
+      type: "node.updated",
+      driver,
+      node: {
+        id: nodeId,
+        threadId: ids.threadId,
+        runId: ids.runId,
+        parentNodeId: null,
+        rootNodeId: nodeId,
+        kind: "tool_call",
+        status: "completed",
+        countsForRun: false,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        runtimeRequestId: null,
+        checkpointScopeId: null,
+        startedAt: null,
+        completedAt: null,
+      },
+    } satisfies ProviderAdapter.ProviderAdapterV2Event;
+    const stored: Array<string> = [];
+    yield* captureRootRunTermination({
+      key,
+      shouldFinalizeRun: () => Effect.succeed(true),
+      events: () =>
+        Stream.make(item("running")).pipe(
+          Stream.concat(
+            Stream.fromArrayEffect(
+              Deferred.await(failed).pipe(Effect.as([completedNode, item("completed")])),
+            ),
+          ),
+        ),
+      ingestNormalized: ({ event }) => {
+        if (event.type === "node.updated") stored.push("node");
+        if (event.type !== "turn_item.updated") return Effect.succeed([]);
+        stored.push(event.turnItem.status);
+        return Deferred.succeed(running, undefined).pipe(Effect.as([]));
+      },
+      startTurn: (turnInput) =>
+        Deferred.await(running).pipe(
+          Effect.andThen(
+            Effect.fail(
+              new ProviderAdapter.ProviderAdapterTurnStartError({
+                driver,
+                threadId: turnInput.threadId,
+                providerThreadId: turnInput.providerThread.id,
+                runId: turnInput.runId,
+                cause: "refused",
+              }),
+            ),
+          ),
+        ),
+      afterStart: () =>
+        Deferred.succeed(failed, undefined).pipe(
+          Effect.andThen(Effect.yieldNow.pipe(Effect.repeat({ times: 20 }))),
+        ),
+    });
+    assert.deepEqual(stored, ["running", "node", "completed"]);
+  }),
+);
+
+it.effect("tells a final write which background tasks the run started from", () =>
+  Effect.gen(function* () {
+    let loadedFrom: ReadonlyArray<unknown> | undefined;
+    yield* captureRootRunTermination({
+      key: "final-write:roster",
+      shouldFinalizeRun: () => Effect.succeed(true),
+      beforeTerminalWrite: (request) =>
+        Effect.sync(() => {
+          loadedFrom = request.loadedFromBackgroundTasks;
+          return true;
+        }),
+    });
+    assert.deepEqual(loadedFrom, []);
   }),
 );
 
