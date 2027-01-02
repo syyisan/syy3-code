@@ -98,22 +98,29 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
     }
     const quote = input.runsQuotedSlashCommands ? quoteSlashCommands : (text: string) => text;
     const seen = new Set(input.alreadyDeliveredItemIds);
-    const messages = pending
+    const stored = pending
       .flatMap((handoff) => handoff.history?.messages ?? [])
       .filter((message) => {
         if (seen.has(message.itemId)) return false;
         seen.add(message.itemId);
         return true;
-      })
-      // Quoting breaks the command match, so classify first. A record stored without the flag may
-      // have lost its attachments, so it keeps its place as an instruction.
-      .map((message) => ({
-        ...message,
-        ...(isCompactionCommandMessage(message)
-          ? { compactionCommand: message.compactionCommand === true }
-          : {}),
-        text: quote(message.text),
-      }));
+      });
+    // Quoting breaks the command match, so classify first. A record stored without the flag may
+    // have lost its attachments, so it keeps its place as an instruction.
+    const messages = stored.map(({ attachedComments: _, attachedExcerpts: __, ...message }) => ({
+      ...message,
+      ...(isCompactionCommandMessage(message)
+        ? { compactionCommand: message.compactionCommand === true }
+        : {}),
+      text: quote(message.text),
+    }));
+    const attached = (index: number) => {
+      const { attachedComments, attachedExcerpts } = stored[index]!;
+      return {
+        ...(attachedComments === undefined ? {} : { attachedComments: quote(attachedComments) }),
+        ...(attachedExcerpts === undefined ? {} : { attachedExcerpts: quote(attachedExcerpts) }),
+      };
+    };
     const oldContext = quote(
       pending
         .filter((handoff) => handoff.history === undefined)
@@ -126,6 +133,11 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
         : coverage;
     const selected = selectHistory({
       messages,
+      ...(stored.some(
+        (message) => (message.attachedComments ?? message.attachedExcerpts) !== undefined,
+      )
+        ? { attached }
+        : {}),
       coverage: fullCoverage,
       omittedItems: pending.reduce((sum, handoff) => sum + (handoff.history?.omittedItems ?? 0), 0),
       omittedItemIds: pending.flatMap((handoff) => handoff.history?.omittedItemIds ?? []),
