@@ -5715,6 +5715,108 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  // regression: a prompt to an agent that stayed busy kept the turn running until Stop
+  it.effect.each([
+    { agent: "stays silent", reports: false },
+    { agent: "keeps reporting output", reports: true },
+  ])("bounds the wait for a busy agent that $agent", ({ reports }) =>
+    Effect.gen(function* () {
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const mockAgentPath = yield* bundledMockAgentPath;
+      type Runtime = AcpSessionRuntime.AcpSessionRuntime["Service"];
+      let handler: Parameters<Runtime["handleSessionUpdate"]>[0] | undefined;
+      let busy = true;
+      const rejected = yield* Deferred.make<void>();
+      const instanceId = ProviderInstanceId.make("busy-agent");
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          makeRuntime: makeMockRuntime({
+            childProcessSpawner,
+            mockAgentPath,
+            wrapRuntime: (runtime) => ({
+              ...runtime,
+              handleSessionUpdate: (next) =>
+                Effect.sync(() => {
+                  handler = next;
+                }).pipe(Effect.andThen(runtime.handleSessionUpdate(next))),
+              prompt: () =>
+                busy
+                  ? Deferred.succeed(rejected, undefined).pipe(
+                      Effect.andThen(
+                        Effect.fail(
+                          new EffectAcpErrors.AcpRequestError({
+                            code: -32603,
+                            errorMessage: "Agent is already processing.",
+                          }),
+                        ),
+                      ),
+                    )
+                  : Effect.succeed({ stopReason: "end_turn" as const }),
+            }),
+          }),
+        },
+      });
+      const threadId = ThreadId.make("busy-agent-thread");
+      const modelSelection = { instanceId, model: "default" };
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("busy-agent-session"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const ended = yield* runtime.events.pipe(
+        Stream.filter((event) => event.type === "turn.terminal"),
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* runtime.startTurn(
+        makeTurnInput({
+          threadId,
+          providerThread,
+          instanceId,
+          runtimePolicy,
+          now: yield* DateTime.now,
+        }),
+      );
+      yield* Deferred.await(rejected);
+      if (reports) {
+        yield* TestClock.adjust("10 minutes");
+        yield* handler!({
+          sessionId: "mock-session-1",
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Still working." },
+          },
+        });
+        yield* TestClock.adjust("10 minutes");
+        busy = false;
+        yield* TestClock.adjust("1 second");
+      } else {
+        yield* TestClock.adjust("1 hour");
+        assert.isDefined(ended.pollUnsafe(), "the turn still runs after an hour of rejections");
+      }
+      const terminal = Option.getOrUndefined(yield* Fiber.join(ended));
+      assert.equal(
+        terminal?.type === "turn.terminal" && terminal.status,
+        reports ? "completed" : "failed",
+      );
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
   it.effect("emits coalesced subagent text before a failed turn's terminal", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
