@@ -19,6 +19,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
@@ -2645,6 +2646,30 @@ it.effect("runs in the middle of a step wait for a person after two starts that 
         workflows.waitFor(runId, status("completed")),
       ),
     );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("starts that were asked to stop are not counted, even when the stop is cut short", () =>
+  Effect.gen(function* () {
+    const { database } = yield* harness();
+    yield* Effect.gen(function* () {
+      const store = yield* WorkflowStore.make;
+      for (let start = 0; start < 3; start++) {
+        yield* WorkflowRuntime.startCounted(store);
+        const before = process.listeners("SIGTERM");
+        const scope = yield* Scope.make();
+        yield* WorkflowRuntime.clearStarts(store).pipe(Scope.provide(scope));
+        const added = process.listeners("SIGTERM").filter((listener) => !before.includes(listener));
+        assert.lengthOf(added, 1);
+        added[0]!("SIGTERM");
+        yield* Effect.repeat(Effect.yieldNow, { times: 100 });
+        // Read before the scope closes, which a killed server never does.
+        const count = yield* store.mark("", "engine/starts");
+        yield* Scope.close(scope, Exit.void);
+        assert.equal(count, 1);
+        assert.deepEqual(process.listeners("SIGTERM"), before);
+      }
+    }).pipe(Effect.provide(database));
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 

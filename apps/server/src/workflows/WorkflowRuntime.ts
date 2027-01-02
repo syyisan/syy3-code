@@ -1161,6 +1161,33 @@ export const startCounted = Effect.fn("WorkflowRuntime.startCounted")(function* 
   yield* store.mark("", STARTS);
 });
 
+/** Clears that count once the server has stayed up, or as soon as it is asked to stop. */
+export const clearStarts = Effect.fn("WorkflowRuntime.clearStarts")(function* (
+  store: WorkflowStore.WorkflowStore["Service"],
+) {
+  const clear = store.unmark("", STARTS);
+  yield* Effect.addFinalizer(() => clear);
+  // This layer closes late in a shutdown, which the launcher may cut short. A crash sends no signal.
+  const askedToStop = yield* Deferred.make<void>();
+  const stop = () => Deferred.doneUnsafe(askedToStop, Effect.void);
+  yield* Effect.acquireRelease(
+    Effect.sync(() => {
+      process.on("SIGINT", stop);
+      process.on("SIGTERM", stop);
+    }),
+    () =>
+      Effect.sync(() => {
+        process.off("SIGINT", stop);
+        process.off("SIGTERM", stop);
+      }),
+  );
+  yield* Deferred.await(askedToStop).pipe(
+    Effect.timeoutOption(STAYED_UP),
+    Effect.andThen(clear),
+    Effect.forkScoped({ startImmediately: true }),
+  );
+});
+
 /**
  * The workflow service for this server, and its definition files: those in the `workflows`
  * folder of the T3 home, or wherever `T3CODE_WORKFLOWS` points instead. A file that does not
@@ -1176,7 +1203,6 @@ export const layer = Layer.effectContext(
     const where = Option.getOrElse(override, () => config.workflowsDir);
     const changes = yield* settings.subscribeChanges;
     const store = yield* WorkflowStore.make;
-    const stayedUp = store.unmark("", STARTS);
     const gated = yield* gate(
       make(
         Effect.map(
@@ -1194,8 +1220,7 @@ export const layer = Layer.effectContext(
           // update or a desktop quit lets the server live.
           const engines = yield* Scope.fork(yield* Scope.Scope);
           yield* startCounted(store);
-          yield* Effect.addFinalizer(() => stayedUp);
-          yield* Effect.forkScoped(Effect.delay(stayedUp, STAYED_UP));
+          yield* clearStarts(store);
           return yield* Effect.provideService(runtime, Scope.Scope, engines);
         }),
       ),
