@@ -163,6 +163,12 @@ HTTPS** in **Settings → Sharing & access**. Turn it off there to remove that r
 In WSL-only mode, sign in to Tailscale on Windows and keep WSL localhost
 forwarding enabled.
 
+Tailscale HTTPS stays with the tailnet you turned it on for. On another tailnet it
+pauses, and it comes back when you switch back. If you turned it on before syy3code
+remembered the tailnet, the one in use when you first start the updated app counts.
+To use it on the other tailnet instead, turn it off and on there. The route on the
+first tailnet stays until you switch back and remove it with the `off` command below.
+
 Your tailnet needs MagicDNS and HTTPS certificates enabled; see
 [Tailscale's HTTPS setup](https://tailscale.com/docs/how-to/set-up-https-certificates).
 On Linux, syy3code also needs permission to manage Tailscale; see

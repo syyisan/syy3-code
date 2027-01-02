@@ -28,6 +28,7 @@ import {
   APPROVAL_TEXT_LIMIT,
   approvalTextParts,
   declinePendingApprovals,
+  hasNewApproval,
   sendApprovalFeedback,
   pushHooksApprovalRows,
   makeThreadRequestsResolvedAnnouncer,
@@ -967,4 +968,11 @@ describe("splits a megabyte of approval text the same way as a short one", () =>
     });
     expect([parts.length, parts.filter((part) => part.named).length]).toEqual(expected);
   });
+});
+
+it("finds an approval that arrived after the send, not one that was shown or answered", () => {
+  const request = (id: string) => ({ requestId: RuntimeRequestId.make(id) });
+  const atSend = [request("shown"), request("answered")];
+  expect(hasNewApproval(atSend, [request("shown")])).toBe(false);
+  expect(hasNewApproval(atSend, [request("shown"), request("late")])).toBe(true);
 });

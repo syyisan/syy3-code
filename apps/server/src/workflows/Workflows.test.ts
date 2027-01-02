@@ -2,7 +2,12 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { IssueTrackerKind, ProjectId } from "@t3tools/contracts";
+import {
+  DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
+  IssueTrackerKind,
+  ProjectId,
+  ServerSettingsError,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -19,6 +24,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
@@ -66,6 +72,7 @@ import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/172_Wo
 import WorkflowStepMessageMigration from "../persistence/Migrations/191_WorkflowStepMessage.ts";
 import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/196_WorkflowOpenedRunReceipts.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
+import * as WorkflowRuntime from "./WorkflowRuntime.ts";
 import {
   Issue,
   PullRequest,
@@ -2594,6 +2601,83 @@ it.effect.each(["stopped", "killed"] as const)(
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("runs in the middle of a step wait for a person after two starts that ended early", () =>
+  Effect.gen(function* () {
+    const started = yield* Queue.unbounded<void>();
+    const release = yield* Deferred.make<void>();
+    const long = workflow("long", { version: 1, payload: Schema.Struct({}) }, () =>
+      Effect.asVoid(
+        step(
+          "hold",
+          { returns: Schema.Void },
+          Effect.andThen(Queue.offer(started, undefined), Deferred.await(release)),
+        ),
+      ),
+    );
+    const { boot, database } = yield* harness();
+    // `boot` alone ends without saying that the stop was planned, as a server that crashed does.
+    const boots = <A, E>(use: Effect.Effect<A, E, Workflows.Workflows>) =>
+      Effect.flatMap(WorkflowStore.make, WorkflowRuntime.startCounted).pipe(
+        Effect.provide(database),
+        Effect.andThen(boot(use, [long])),
+      );
+    const midStep = Effect.gen(function* () {
+      const workflows = yield* Workflows.Workflows;
+      const { runId } = yield* workflows.start("long", {}, { idempotencyKey: "long" });
+      yield* Queue.take(started);
+      return runId;
+    });
+    const runId = yield* boots(midStep);
+    const heldThenResumed = Effect.gen(function* () {
+      const workflows = yield* Workflows.Workflows;
+      const { run, steps } = yield* workflows.get(runId);
+      assert.equal(run.status, "paused");
+      assert.include(run.detail ?? "", "stopped unexpectedly more than once");
+      // Resuming by itself would end the server again: a person decides that.
+      assert.isNull(run.resumesAt);
+      assert.equal(steps[0]?.status, "failed");
+      assert.equal(yield* Queue.size(started), 0);
+      yield* workflows.resume(runId);
+      yield* Queue.take(started);
+    });
+    // Resumed, it may end the server twice again and no more.
+    for (let round = 0; round < 2; round++) {
+      yield* boots(midStep);
+      yield* boots(heldThenResumed);
+    }
+    yield* Deferred.succeed(release, undefined);
+    yield* boots(
+      Effect.flatMap(Workflows.Workflows, (workflows) =>
+        workflows.waitFor(runId, status("completed")),
+      ),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("starts that were asked to stop are not counted, even when the stop is cut short", () =>
+  Effect.gen(function* () {
+    const { database } = yield* harness();
+    yield* Effect.gen(function* () {
+      const store = yield* WorkflowStore.make;
+      for (let start = 0; start < 3; start++) {
+        yield* WorkflowRuntime.startCounted(store);
+        const before = process.listeners("SIGTERM");
+        const scope = yield* Scope.make();
+        yield* WorkflowRuntime.clearStarts(store).pipe(Scope.provide(scope));
+        const added = process.listeners("SIGTERM").filter((listener) => !before.includes(listener));
+        assert.lengthOf(added, 1);
+        added[0]!("SIGTERM");
+        yield* Effect.repeat(Effect.yieldNow, { times: 100 });
+        // Read before the scope closes, which a killed server never does.
+        const count = yield* store.mark("", "engine/starts");
+        yield* Scope.close(scope, Exit.void);
+        assert.equal(count, 1);
+        assert.deepEqual(process.listeners("SIGTERM"), before);
+      }
+    }).pipe(Effect.provide(database));
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("a stalled cancellation cleanup retry does not stop another run's timeout", () =>
   Effect.gen(function* () {
     const retried = yield* Deferred.make<void>();
@@ -4047,6 +4131,55 @@ it.effect("the sweep deletes skipped runs past the number the settings keep", ()
     ).pipe(
       Effect.provide(
         ServerSettings.ServerSettingsService.layerTest({ workflowSkippedRunsKept: 0 }),
+      ),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("keeps every skipped run while the settings cannot be read", () =>
+  Effect.gen(function* () {
+    const exposed = exposedStore();
+    const { boot } = yield* harness(exposed.layer);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const store = yield* exposed.store;
+        const count = DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT + 1;
+        for (let index = 0; index < count; index++) {
+          const runId = `skipped-${index}`;
+          yield* store.runStarted({
+            runId,
+            workflow: "quiet",
+            version: 1,
+            engineTag: "quiet@1",
+            idempotencyKey: runId,
+            input: null,
+          });
+          yield* store.runEnded(runId, "skipped", "nothing to do", null);
+          yield* store.enginePruned(runId);
+        }
+        yield* workflows.sweep;
+        assert.isDefined(yield* store.run("skipped-0"));
+        assert.isDefined(yield* store.run(`skipped-${count - 1}`));
+      }),
+      [workflow("quiet", { version: 1, payload: Schema.Null }, () => Effect.void)],
+    ).pipe(
+      Effect.provide(
+        Layer.effect(
+          ServerSettings.ServerSettingsService,
+          ServerSettings.ServerSettingsService.pipe(
+            Effect.map((service) => ({
+              ...service,
+              getSettings: Effect.fail(
+                new ServerSettingsError({
+                  settingsPath: "settings.json",
+                  operation: "read-file",
+                  cause: "unreadable",
+                }),
+              ),
+            })),
+          ),
+        ).pipe(Layer.provide(ServerSettings.ServerSettingsService.layerTest())),
       ),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),

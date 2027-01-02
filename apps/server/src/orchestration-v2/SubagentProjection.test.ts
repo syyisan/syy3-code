@@ -629,6 +629,38 @@ it("reports a provider's stop reason with and without assistant progress", () =>
   );
 });
 
+it("reports the blocked call a run ended on, and no block the run got past", () => {
+  const { projection, run } = taskFixture();
+  const notice = (level: "info" | "warning") =>
+    ({
+      id: TurnItemId.make("permission-denied"),
+      threadId: parentThreadId,
+      runId: run.id,
+      nodeId: NodeId.make("root"),
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 98,
+      status: "completed",
+      title: "Permission denied",
+      startedAt: childCreatedAt,
+      completedAt: childCreatedAt,
+      updatedAt: childCreatedAt,
+      type: "system_notice",
+      level,
+      message: "Claude Code blocked Bash: Deploys to production",
+    }) satisfies OrchestrationV2TurnItem;
+  const resultText = (level: "info" | "warning", stopped: boolean) =>
+    subagentResultForRun(
+      { ...projection, turnItems: [notice(level)] },
+      stopped ? { ...run, permissionDenied: true } : run,
+    ).text;
+  assert.include(resultText("warning", true), "Claude Code blocked Bash: Deploys to production");
+  assert.notInclude(resultText("info", true), "Claude Code blocked");
+  assert.notInclude(resultText("warning", false), "Claude Code blocked");
+});
+
 it("keeps the final report of a run that failed after its turn ended", () => {
   const { projection, run } = taskFixture();
   const failedRun = { ...run, status: "failed" as const };
