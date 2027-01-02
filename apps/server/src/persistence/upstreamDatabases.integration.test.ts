@@ -752,6 +752,18 @@ const UPSTREAM_TAIL: ReadonlyArray<readonly [id: number, name: string, sql: stri
      );
      END;`,
   ],
+  [
+    194,
+    "ProgressWrites",
+    `ALTER TABLE orchestration_v2_projection_threads ADD COLUMN last_sequence INTEGER NOT NULL DEFAULT 0;
+     UPDATE orchestration_v2_projection_threads SET last_sequence = COALESCE((
+       SELECT MAX(sequence) FROM orchestration_events
+       INDEXED BY idx_orchestration_events_agent_stream_sequence
+       WHERE application_event_version = 2 AND aggregate_kind = 'thread'
+         AND stream_id = orchestration_v2_projection_threads.thread_id
+     ), 0);
+     DROP TABLE orchestration_v2_turn_item_positions;`,
+  ],
 ];
 
 const applyUpstreamTail = (db: NodeSqlite.DatabaseSync, through: number) => {
@@ -1117,7 +1129,7 @@ describe("databases upstream releases created", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect.each([184, 185, 186, 187, 188, 189, 190, 191, 192, 193])(
+  it.effect.each([184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194])(
     "a database upstream migrated through %i runs each migration once, and the next start none",
     (through) =>
       Effect.gen(function* () {
@@ -1197,6 +1209,9 @@ describe("databases upstream releases created", () => {
         assert.isNotEmpty(runs);
         return {
           runs,
+          threads: yield* sql`
+            SELECT * FROM orchestration_v2_projection_threads ORDER BY thread_id
+          `,
           subagents: yield* sql`
             SELECT * FROM orchestration_v2_projection_subagents ORDER BY subagent_id
           `,

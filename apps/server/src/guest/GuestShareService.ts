@@ -1,3 +1,4 @@
+import { isReplayGap } from "../orchestration-v2/RecentEvents.ts";
 import {
   type ChatAttachment,
   ChatAttachmentId,
@@ -544,7 +545,7 @@ const make = Effect.gen(function* () {
    * The thread as the owner's thread subscription sends it: a bounded snapshot, then the same
    * wire events, batched the same way. Only the share's own state is added.
    */
-  const stream = Effect.fn("GuestShareService.stream")(function* (
+  const openStream = Effect.fn("GuestShareService.stream")(function* (
     session: string,
     options?: {
       readonly compactTurnItems?: boolean;
@@ -601,9 +602,6 @@ const make = Effect.gen(function* () {
           ];
         }),
         Stream.flattenIterable,
-        // A failed read closes the response without `ended`: the browser reconnects, and
-        // `authorize` decides whether the link still works.
-        Stream.catchCause(() => Stream.empty),
       );
     const untilExpiry = Effect.sleep(
       Math.max(0, Date.parse(share.expiresAt) - DateTime.toEpochMillis(yield* DateTime.now)),
@@ -675,6 +673,18 @@ const make = Effect.gen(function* () {
       ).pipe(Effect.as(events)),
     );
   });
+
+  const stream: GuestShareService["Service"]["stream"] = (session, options) =>
+    openStream(session, options).pipe(
+      Effect.map((events) =>
+        events.pipe(
+          // Release the previous subscription and authorize again on a replay gap.
+          Stream.catchIf(isReplayGap, () => Stream.unwrap(openStream(session, options))),
+          // Closing without ended prompts a reconnect and a fresh authorization.
+          Stream.catchCause(() => Stream.empty),
+        ),
+      ),
+    );
 
   const unavailable = new GuestShareAccessError({ reason: "unavailable" });
 

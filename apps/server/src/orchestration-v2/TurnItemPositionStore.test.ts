@@ -17,9 +17,8 @@ const layerTest = TurnItemPositionStore.layer.pipe(
   Layer.provideMerge(SqlitePersistence.layerMemory),
 );
 
-it.effect("reuses an item's position without attempting another allocation insert", () =>
+it.effect("reuses an item's position across reservations before it is saved", () =>
   Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
     const positions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const input = {
       threadId: ThreadId.make("thread:position-reuse"),
@@ -28,19 +27,6 @@ it.effect("reuses an item's position without attempting another allocation inser
     };
     const first = yield* positions.allocate(input);
     assert.equal(first, 1);
-
-    // BEFORE INSERT runs even when ON CONFLICT would discard the allocation.
-    yield* sql`
-      CREATE TEMP TRIGGER reject_redundant_position_insert
-      BEFORE INSERT ON orchestration_v2_turn_item_positions
-      WHEN EXISTS (
-        SELECT 1 FROM orchestration_v2_turn_item_positions
-        WHERE thread_id = NEW.thread_id AND turn_item_id = NEW.turn_item_id
-      )
-      BEGIN
-        SELECT RAISE(ABORT, 'Existing item positions must be reused');
-      END
-    `;
 
     const next = yield* positions.allocate({
       ...input,
@@ -157,11 +143,22 @@ it.effect("treats the ordinals of stored items without a position as taken", () 
     assert.equal(yield* allocate("item:first", 1), 1_000_002);
     assert.equal(yield* allocate("item:run-start", 3, { placement: "run_start" }), 3_000_001);
 
+    // Rows saved after the range was first read are reported by the writer.
     yield* store("stored:1:later", 1_000_005);
+    positions.persisted({
+      id: "stored:1:later",
+      threadId,
+      ordinal: 1_000_005,
+    } as OrchestrationV2TurnItem);
     assert.equal(yield* allocate("item:first", 1), 1_000_002);
     assert.equal(yield* allocate("item:first", 1, { moveToEnd: true }), 1_000_006);
     // The item's own stored row does not push it further.
     yield* store("item:first", 1_000_006);
+    positions.persisted({
+      id: "item:first",
+      threadId,
+      ordinal: 1_000_006,
+    } as OrchestrationV2TurnItem);
     assert.equal(yield* allocate("item:first", 1, { moveToEnd: true }), 1_000_006);
   }).pipe(Effect.provide(layerTest)),
 );
@@ -212,6 +209,11 @@ it.effect("fills an earlier gap when nothing is free above the run's latest item
     yield* store("stored:high", 1_999_997);
     assert.equal(yield* allocate("item:high"), 1_999_998);
     yield* store("stored:last", 1_999_999);
+    positions.persisted({
+      id: "stored:last",
+      threadId,
+      ordinal: 1_999_999,
+    } as OrchestrationV2TurnItem);
     assert.equal(yield* allocate("item:after-high"), 1_000_001);
   }).pipe(Effect.provide(layerTest)),
 );
@@ -243,26 +245,28 @@ it.effect("does not move an item back when nothing is free after the range's las
         runOrdinal: 1,
         ...options,
       });
-    yield* sql`INSERT INTO orchestration_v2_turn_item_positions (thread_id, turn_item_id, ordinal)
-      VALUES (${threadId}, 'item:earlier', 1000003), (${threadId}, 'item:moving', 1000005)`;
-    yield* sql`INSERT INTO orchestration_v2_projection_turn_items
-        (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
-      VALUES ('stored:last', ${threadId}, 1999999, 'feedback_request', 'completed',
-        '2026-01-01T00:00:00.000Z', '{}')`;
-    assert.equal(yield* allocate("item:moving", { moveToEnd: true }), 1_000_005);
-    yield* sql`DELETE FROM orchestration_v2_turn_item_positions
-      WHERE thread_id = ${threadId} AND turn_item_id = 'item:earlier'`;
+    const store = (id: string, ordinal: number, type = "reasoning") =>
+      sql`INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+        VALUES (${id}, ${threadId}, ${ordinal}, ${type}, 'completed',
+          '2026-01-01T00:00:00.000Z', '{}')`;
+    yield* store("item:earlier", 1_000_003);
+    yield* store("item:moving", 1_000_005);
+    yield* store("stored:last", 1_999_999, "feedback_request");
     assert.equal(yield* allocate("item:moving", { moveToEnd: true }), 1_000_005);
     // A later item we know still moves it past that item.
-    yield* sql`INSERT INTO orchestration_v2_turn_item_positions (thread_id, turn_item_id, ordinal)
-      VALUES (${threadId}, 'item:later', 1000008)`;
+    yield* store("item:later", 1_000_008);
+    positions.persisted({
+      id: "item:later",
+      threadId,
+      ordinal: 1_000_008,
+    } as OrchestrationV2TurnItem);
     assert.equal(yield* allocate("item:moving", { moveToEnd: true }), 1_000_009);
   }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("fails instead of reusing an ordinal when the run's range is full", () =>
   Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
     const positions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const threadId = ThreadId.make("thread:no-room");
     const allocate = (id: string) =>
@@ -279,11 +283,33 @@ it.effect("fails instead of reusing an ordinal when the run's range is full", ()
     const error = yield* Effect.flip(allocate("item:4"));
     assert.equal(error._tag, "TurnItemPositionStoreError");
     assert.equal(error.turnItemId, "item:4");
-    const rows = yield* sql<{ readonly count: number }>`
-      SELECT COUNT(*) AS count FROM orchestration_v2_turn_item_positions
-      WHERE thread_id = ${threadId}`;
-    assert.equal(rows[0]?.count, 3);
   }).pipe(
     Effect.provide(layerTest.pipe(Layer.provide(Layer.succeed(TurnItemPositionStore.RunWidth, 4)))),
   ),
+);
+
+it.effect("does not reuse a rolled-back first slot claimed by another item", () =>
+  Effect.gen(function* () {
+    const positions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const input = {
+      threadId: ThreadId.make("thread:rollback"),
+      turnItemId: TurnItemId.make("item:retry"),
+      runId: null,
+      placement: "run_start" as const,
+    };
+    const undo: Array<() => void> = [];
+    assert.equal(
+      yield* positions
+        .allocate(input)
+        .pipe(Effect.provideService(TurnItemPositionStore.Undo, undo)),
+      0,
+    );
+    const claim = yield* positions.prepare(input);
+    for (const revert of undo.reverse()) revert();
+    assert.equal(
+      yield* positions.allocate({ ...input, turnItemId: TurnItemId.make("item:other") }),
+      0,
+    );
+    assert.equal(claim(), 1);
+  }).pipe(Effect.provide(Layer.fresh(layerTest))),
 );

@@ -203,8 +203,11 @@ const commit = Effect.fn("ThreadFindTest.commit")(function* (
 ) {
   const store = yield* EventStore.EventStoreV2;
   const projection = yield* ProjectionStore.ProjectionStoreV2;
-  yield* store.append({ events });
-  yield* Effect.forEach(events, projection.apply, { discard: true });
+  yield* Effect.forEach(
+    yield* store.append({ events }),
+    (stored) => projection.apply(stored.event, stored.sequence),
+    { discard: true },
+  );
 });
 const putItems = (items: readonly OrchestrationV2TurnItem[], version = "initial") =>
   commit(

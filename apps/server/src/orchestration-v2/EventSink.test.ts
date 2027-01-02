@@ -942,7 +942,6 @@ it.effect.each([
               Effect.asVoid,
             ),
           Effect.succeed(true),
-          Effect.succeed(true),
         )
         .pipe(Effect.forkChild({ startImmediately: true }));
       yield* Deferred.await(received);

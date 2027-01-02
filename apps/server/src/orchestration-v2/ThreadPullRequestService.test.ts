@@ -1311,7 +1311,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
           expect(commands[0]).toMatchObject({
             type: "thread.pull-request.sync",
             threadId: thread.id,
-            snapshotSequence: 7,
+            snapshotSequence: 1,
             expected: {
               workspaceRoot: project.workspaceRoot,
               branch: thread.branch,

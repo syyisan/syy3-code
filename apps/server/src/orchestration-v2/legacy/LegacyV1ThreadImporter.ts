@@ -614,27 +614,9 @@ const make = Effect.gen(function* () {
           payload: thread,
         },
       ];
-      yield* sql.withTransaction(
+      yield* eventSink.withProviderBatch(
         Effect.gen(function* () {
-          yield* Effect.forEach(
-            previews,
-            (message) =>
-              sql`
-                INSERT INTO orchestration_v2_turn_item_positions (
-                  thread_id,
-                  turn_item_id,
-                  ordinal
-                )
-                VALUES (
-                  ${thread.id},
-                  ${TurnItemId.make(`${IMPORT_EVENT_PREFIX}:turn-item:${message.message_id}`)},
-                  ${message.ordinal}
-                )
-                ON CONFLICT(thread_id, turn_item_id) DO NOTHING
-              `,
-            { discard: true },
-          );
-          yield* eventSink.write({ events });
+          yield* eventSink.write({ events, importedOrdinals: true });
           yield* sql`
             INSERT INTO orchestration_v2_legacy_imports (
               thread_id,
@@ -726,7 +708,7 @@ const make = Effect.gen(function* () {
           (message) => !existing.has(`${IMPORT_EVENT_PREFIX}:message:${message.message_id}`),
         );
         for (const batch of chunks(missing, TRANSCRIPT_EVENT_BATCH_SIZE / 2)) {
-          const written = yield* sql.withTransaction(
+          const written = yield* eventSink.withProviderBatch(
             Effect.gen(function* () {
               // A delete can land after the read above; writing then would undo its purge.
               const deleted = yield* sql`
@@ -734,25 +716,8 @@ const make = Effect.gen(function* () {
                 WHERE thread_id = ${threadId} AND deleted_at IS NOT NULL
               `;
               if (deleted.length > 0) return false;
-              yield* Effect.forEach(
-                batch,
-                (message) =>
-                  sql`
-                    INSERT INTO orchestration_v2_turn_item_positions (
-                      thread_id,
-                      turn_item_id,
-                      ordinal
-                    )
-                    VALUES (
-                      ${threadId},
-                      ${TurnItemId.make(`${IMPORT_EVENT_PREFIX}:turn-item:${message.message_id}`)},
-                      ${message.ordinal}
-                    )
-                    ON CONFLICT(thread_id, turn_item_id) DO NOTHING
-                  `,
-                { discard: true },
-              );
               yield* eventSink.write({
+                importedOrdinals: true,
                 events: batch.flatMap((message) => messageEvents(message, importedAt)),
               });
               return true;

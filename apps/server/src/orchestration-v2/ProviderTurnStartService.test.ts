@@ -208,7 +208,7 @@ function startWithMissingWorktree(
         Layer.mock(EventSink.EventSinkV2)({ writeIfRunCurrent }),
         IdAllocator.layer,
         BackgroundCompactionService.layer,
-        Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
+        Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({ persisted: () => {} }),
         FileSystem.layerNoop({
           makeDirectory: () => Effect.void,
           exists: () => Effect.succeed(worktreeExists),
@@ -1936,6 +1936,7 @@ function makeLocalCommandHarness(input: {
         layerCompactions,
         Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({
           allocate: () => Effect.sync(() => allocatedPositionCount++),
+          persisted: () => {},
         }),
         Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
           runForThread: input.runSetup ?? (() => Effect.succeed({ status: "no-script" })),
@@ -2401,7 +2402,7 @@ effectIt.effect("preserves a replacement committed before exhausted start settle
           PreviewAgentActivity.layer,
           Layer.mock(CheckpointService.CheckpointServiceV2)({ captureBaseline: () => Effect.void }),
           BackgroundCompactionService.layer,
-          Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
+          Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({ persisted: () => {} }),
           Layer.mock(EventSink.EventSinkV2)({
             consumeProviderEvents: (source, process, after) =>
               source.pipe(

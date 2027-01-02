@@ -1,3 +1,4 @@
+import { RecentEvents, ReplayGap } from "../orchestration-v2/RecentEvents.ts";
 import {
   ApplicationEventMetadata,
   ApplicationProjectEvent,
@@ -54,11 +55,14 @@ export class OrchestrationEventStore extends Context.Service<
   {
     readonly appendProjectEvent: (
       event: UnsequencedProjectEvent,
+      sequence?: number,
     ) => Effect.Effect<ApplicationProjectEvent, OrchestrationEventStoreError>;
 
+    readonly recent: RecentEvents;
     readonly appendAgentEvents: (input: {
       readonly commandId?: CommandId;
       readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
+      readonly firstSequence?: number;
     }) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, OrchestrationEventStoreError>;
 
     /**
@@ -144,6 +148,7 @@ export class OrchestrationEventStore extends Context.Service<
       readonly afterSequence?: number;
     }) => Stream.Stream<ApplicationStoredEvent, OrchestrationEventStoreError>;
     readonly streamProjectedApplicationEvents: <A extends { readonly sequence: number }>(input: {
+      readonly requireCoverage?: boolean;
       readonly afterSequence?: number;
       readonly project: (event: ApplicationStoredEvent) => A;
       readonly filter?: (event: ApplicationStoredEvent) => boolean;
@@ -163,6 +168,7 @@ const ProjectEventType = Schema.Literals([
 const ActorKind = Schema.Literals(["client", "server", "provider"]);
 
 const AppendProjectEventRequestSchema = Schema.Struct({
+  sequence: Schema.NullOr(NonNegativeInt),
   eventId: EventId,
   streamId: ProjectId,
   type: ProjectEventType,
@@ -353,7 +359,10 @@ const makeEventStore = Effect.gen(function* () {
         projection_name, schema_version, last_sequence, updated_at
       )
       SELECT ${EVENT_LOG_RUN_PREFIX} || lower(hex(randomblob(8))), 1,
-        COALESCE((SELECT MAX(sequence) FROM orchestration_events), 0),
+        MAX(COALESCE((SELECT MAX(sequence) FROM orchestration_events), 0),
+            COALESCE((SELECT MAX(last_sequence) FROM orchestration_v2_projection_threads), 0),
+            COALESCE((SELECT MAX(last_sequence) FROM orchestration_v2_projection_metadata
+              WHERE projection_name LIKE ${`${EVENT_LOG_RUN_PREFIX}%`}), 0)),
         ${DateTime.formatIso(yield* DateTime.now)}
     `;
     return yield* sql<{ readonly id: string; readonly startedAfter: number }>`
@@ -364,6 +373,7 @@ const makeEventStore = Effect.gen(function* () {
       ORDER BY rowid
     `;
   }).pipe(sql.withTransaction, Effect.orDie);
+  const recent = new RecentEvents(runs.at(-1)!.startedAfter);
   const eventLogId = runs.at(-1)!.id;
   const runEnds = new Map(
     runs.map((run, index) => [run.id, runs[index + 1]?.startedAfter ?? Infinity] as const),
@@ -432,6 +442,7 @@ const makeEventStore = Effect.gen(function* () {
     execute: (request) =>
       sql`
         INSERT INTO orchestration_events (
+          sequence,
           event_id,
           aggregate_kind,
           stream_id,
@@ -447,6 +458,7 @@ const makeEventStore = Effect.gen(function* () {
           application_event_version
         )
         VALUES (
+          ${request.sequence},
           ${request.eventId},
           'project',
           ${request.streamId},
@@ -486,8 +498,12 @@ const makeEventStore = Effect.gen(function* () {
       `,
   });
 
-  const appendProjectEvent: OrchestrationEventStore["Service"]["appendProjectEvent"] = (event) =>
+  const appendProjectEvent: OrchestrationEventStore["Service"]["appendProjectEvent"] = (
+    event,
+    sequence,
+  ) =>
     appendProjectEventRow({
+      sequence: sequence ?? null,
       eventId: event.eventId,
       streamId: event.aggregateId,
       type: event.type,
@@ -567,7 +583,7 @@ const makeEventStore = Effect.gen(function* () {
   const appendAgentEvents: OrchestrationEventStore["Service"]["appendAgentEvents"] = (input) =>
     Effect.forEach(
       input.events,
-      (event) =>
+      (event, index) =>
         Effect.gen(function* () {
           const encoded = yield* encodeV2EventJson(event);
           const subagent =
@@ -598,6 +614,7 @@ const makeEventStore = Effect.gen(function* () {
             readonly stores_full_prompt?: number;
           }>`
             INSERT INTO orchestration_events (
+              sequence,
               event_id,
               aggregate_kind,
               stream_id,
@@ -613,6 +630,7 @@ const makeEventStore = Effect.gen(function* () {
               application_event_version
             )
             VALUES (
+              ${input.firstSequence === undefined ? null : input.firstSequence + index},
               ${event.id},
               'thread',
               ${event.threadId},
@@ -769,9 +787,7 @@ const makeEventStore = Effect.gen(function* () {
       })),
     );
 
-  const latestAgentSequence: OrchestrationEventStore["Service"]["latestAgentSequence"] = (
-    threadId,
-  ) =>
+  const diskAgentSequence: OrchestrationEventStore["Service"]["latestAgentSequence"] = (threadId) =>
     sql<{ readonly sequence: number | null }>`
       SELECT MAX(sequence) AS sequence
       FROM orchestration_events
@@ -791,7 +807,7 @@ const makeEventStore = Effect.gen(function* () {
     );
 
   // The OR planner otherwise scans every V2 event instead of seeking the final sequence.
-  const latestApplicationSequence = sql<{ readonly sequence: number | null }>`
+  const diskApplicationSequence = sql<{ readonly sequence: number | null }>`
     SELECT MAX(sequence) AS sequence
     FROM orchestration_events INDEXED BY idx_orchestration_events_application_high_water
     WHERE aggregate_kind = 'project'
@@ -803,6 +819,27 @@ const makeEventStore = Effect.gen(function* () {
       toPersistenceSqlError("OrchestrationEventStore.latestApplicationSequence:query"),
     ),
   );
+
+  // Standalone import and maintenance stores can be used without a live EventSink.
+  const latestApplicationSequence = Effect.suspend(() =>
+    recent.live ? Effect.succeed(recent.head) : diskApplicationSequence,
+  );
+  const latestAgentSequence: OrchestrationEventStore["Service"]["latestAgentSequence"] = (
+    threadId,
+  ) =>
+    Effect.suspend(() => {
+      if (!recent.live) return diskAgentSequence(threadId);
+      if (threadId === undefined) return Effect.succeed(recent.head);
+      const head = recent.heads.get(threadId);
+      if (head !== undefined) return Effect.succeed(head);
+      return sql<{
+        last_sequence: number;
+      }>`SELECT last_sequence FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}`.pipe(
+        NodeSqliteClient.readOnly,
+        Effect.map((rows) => recent.heads.get(threadId) ?? rows[0]?.last_sequence ?? 0),
+        Effect.mapError(toPersistenceSqlError("OrchestrationEventStore.latestAgentSequence:query")),
+      );
+    });
 
   const prunedThroughSequence = sql<{ readonly last_sequence: number }>`
     SELECT last_sequence FROM orchestration_v2_projection_metadata
@@ -864,11 +901,20 @@ const makeEventStore = Effect.gen(function* () {
         afterSequence: input.afterSequence ?? 0,
         project: input.project,
         ...(input.filter === undefined ? {} : { filter: input.filter }),
-        replay: (throughSequence) =>
-          catchUpApplicationEvents({
+        replay: (throughSequence) => {
+          if (recent.live) {
+            const found = recent.all(input.afterSequence ?? 0, throughSequence);
+            if (found) return Stream.fromIterable(found);
+            if (input.requireCoverage)
+              return Stream.fail(
+                toPersistenceSqlError("OrchestrationEventStore.replay")(new ReplayGap()),
+              );
+          }
+          return catchUpApplicationEvents({
             afterSequence: input?.afterSequence ?? 0,
             throughSequence,
-          }),
+          });
+        },
       }).pipe(
         Stream.catchTag("LiveStreamBufferError", (cause) =>
           Stream.fail(
@@ -883,6 +929,7 @@ const makeEventStore = Effect.gen(function* () {
 
   return {
     appendProjectEvent,
+    recent,
     appendAgentEvents,
     readAgentEvents,
     getAgentReplayStats,
@@ -898,10 +945,10 @@ const makeEventStore = Effect.gen(function* () {
       Effect.sync(() => shellChanges.changesAfter(afterSequence)),
     // Record first, so no cursor a live subscriber reaches is past the log's head.
     publishCommitted: (events) =>
-      Effect.sync(() => shellChanges.record(events)).pipe(
-        Effect.andThen(PubSub.publishAll(committedEvents, events)),
-        Effect.asVoid,
-      ),
+      Effect.sync(() => {
+        recent.publish(events);
+        shellChanges.record(events);
+      }).pipe(Effect.andThen(PubSub.publishAll(committedEvents, events)), Effect.asVoid),
     streamApplicationEvents,
     streamProjectedApplicationEvents,
   } satisfies OrchestrationEventStore["Service"];

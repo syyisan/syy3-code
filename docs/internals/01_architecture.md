@@ -36,6 +36,15 @@ commands and decides events without doing I/O.
 projections, command receipts, and outbox effects in one database transaction, then notifies
 subscribers.
 
+Progress of a running provider turn is the exception.
+[The buffer](../../apps/server/src/orchestration-v2/ProgressBuffer.ts) publishes it first and saves
+only the newest version of each message, step, and usage count, at most 10 seconds later and always
+before the next durable commit of the same thread. A crash can lose the progress since the last
+save; storage failures can extend that window. Read progress through
+[ProjectionStore](../../apps/server/src/orchestration-v2/ProjectionStore.ts): direct SQL can miss
+pending updates, and the event table omits them even after a save. A subscriber whose cursor the
+in-memory replay no longer covers loads a snapshot.
+
 The [effect worker](../../apps/server/src/orchestration-v2/EffectWorker.ts) runs side effects after
 commit and feeds results back as commands. A command acknowledgement therefore means intent
 committed, not that provider, checkpoint, or follow-up work finished. Never put external I/O in

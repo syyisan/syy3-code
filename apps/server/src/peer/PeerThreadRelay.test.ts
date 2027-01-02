@@ -37,6 +37,7 @@ import * as ServerHttp from "../http.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { RecentEvents } from "../orchestration-v2/RecentEvents.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { linkedSnapshotHash } from "./linkedSnapshotHash.ts";
@@ -97,6 +98,7 @@ const serveBox = Effect.gen(function* () {
           isViewed: () => false,
         }),
         Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+          recent: new RecentEvents(0),
           eventLogId: "test-log",
           holdsCursor: () => true,
         }),
@@ -521,6 +523,7 @@ it.effect(
               threads,
               ThreadViewers.layer,
               Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+                recent: new RecentEvents(0),
                 eventLogId: "test-log",
                 holdsCursor: () => true,
               }),

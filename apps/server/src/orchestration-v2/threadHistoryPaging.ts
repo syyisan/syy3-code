@@ -244,6 +244,11 @@ export const DEFERRED_WORK_ITEM_TYPES = [
 /** Items whose node, once finished, repeats what the item says. */
 export const STEP_NODE_ITEM_TYPES = [...DEFERRED_WORK_ITEM_TYPES, "assistant_message"] as const;
 
+const STEP_NODE_ITEM_TYPE_SET: ReadonlySet<string> = new Set(STEP_NODE_ITEM_TYPES);
+
+export const isStepNodeItem = (item: { readonly type: string }): boolean =>
+  STEP_NODE_ITEM_TYPE_SET.has(item.type);
+
 function isDeferrableWorkItem(item: HistoryRow["item"]): boolean {
   return (
     item.status === "completed" &&

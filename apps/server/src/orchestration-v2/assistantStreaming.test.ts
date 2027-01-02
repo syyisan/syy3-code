@@ -312,44 +312,6 @@ it.each(paragraphCases)(
   },
 );
 
-// `holds` only predicts: asking first must leave every delivery and deadline as it was.
-it.each(paragraphCases)(
-  "predicts what the filter holds for $name",
-  ({ mode, reasoning: isReasoning, steps }) => {
-    const filter = makeAssistantStreamingFilter(mode ?? "paragraph", 800);
-    const item = isReasoning ? reasoning : snapshot;
-    for (const step of steps) {
-      if ("dueAt" in step) assert.equal(filter.nextIdleFlushAt(), step.dueAt);
-      else if ("idle" in step)
-        assert.deepEqual(filter.takeIdleFlushes(step.idle).map(shown), [...step.shows]);
-      else {
-        const event =
-          "final" in step
-            ? item("m", step.final, false)
-            : item("id" in step ? step.id : "m", step.text, true);
-        // Asking about this snapshot, or one that is never filtered, moves no deadline.
-        const dueAt = filter.nextIdleFlushAt();
-        const held = filter.holds(event, step.at);
-        filter.holds(item("never-filtered", `${step.at}\n\ntail`, true), step.at);
-        assert.equal(filter.nextIdleFlushAt(), dueAt);
-        const delivered = filter.filter(event, step.at);
-        assert.equal(held, delivered === null);
-        const expected = "final" in step ? (step.hidden ? null : step.final) : step.shows;
-        assert.equal(shown(delivered), expected);
-      }
-    }
-    assert.isFalse(
-      filter
-        .takeIdleFlushes(Number.MAX_SAFE_INTEGER)
-        .some(
-          (event) =>
-            (event.type === "message.updated" && event.message.id === "never-filtered") ||
-            (event.type === "turn_item.updated" && event.turnItem.id === "never-filtered"),
-        ),
-    );
-  },
-);
-
 it("scans each streamed line once while a long code fence is still open", () => {
   const filter = makeAssistantStreamingFilter("paragraph", 800);
   const lineCount = 400;

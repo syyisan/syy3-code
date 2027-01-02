@@ -682,10 +682,13 @@ export const layer: Layer.Layer<
       return events;
     });
 
-    const normalize: ProviderEventIngestorV2Shape["normalize"] =
+    const normalize: (
+      input: ProviderEventIngestInput,
+      compareAtCommit?: boolean,
+    ) => ReturnType<ProviderEventIngestorV2Shape["normalize"]> =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(
-        function* (input) {
+        function* (input, compareAtCommit = false) {
           switch (input.event.type) {
             case "app_thread.created": {
               const offered = input.event.appThread;
@@ -795,7 +798,8 @@ export const layer: Layer.Layer<
             case "node.updated":
               // Adapters send an unchanged node again with each text delta. Compare with the
               // stored node, not the last one sent, because the server also writes nodes.
-              if (yield* projections.isNodeStored(input.event.node)) return [];
+              if (!compareAtCommit && (yield* projections.isNodeStored(input.event.node)))
+                return [];
               return [
                 yield* makeDomainEvent(input, {
                   type: "node.updated",
@@ -1042,7 +1046,15 @@ export const layer: Layer.Layer<
         /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
         Effect.fnUntraced(
           function* (input) {
-            const events = yield* normalize(input);
+            const compareAtCommit =
+              input.event.type === "node.updated" &&
+              (input.event.node.kind === "tool_call" ||
+                input.event.node.kind === "reasoning" ||
+                input.event.node.kind === "assistant_message") &&
+              input.commandId === undefined &&
+              input.writeIfRunCurrent === undefined &&
+              input.writeIfProviderThreadOwner === undefined;
+            const events = yield* normalize(input, compareAtCommit);
             if (events.length === 0) {
               return [];
             }
@@ -1072,6 +1084,7 @@ export const layer: Layer.Layer<
               const update = events[0];
               return yield* eventSink
                 .write({
+                  ...(compareAtCommit && { skipUnchangedNode: true }),
                   ...(input.keepLaterEnd === true && {
                     onlyIf: endedAfterSnapshot(input).pipe(
                       Effect.map((ended) => !ended),

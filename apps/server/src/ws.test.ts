@@ -1,5 +1,6 @@
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import { RecentEvents } from "./orchestration-v2/RecentEvents.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { WebSocket } from "@effect/platform-node/NodeWS";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Bind an isolated WebSocket negotiation fixture.
@@ -90,7 +91,6 @@ import { RpcGroup, RpcMessage, RpcServer } from "effect/rpc";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
-import * as Statement from "effect/sql/Statement";
 import { vi } from "vite-plus/test";
 
 import * as AssetSigner from "./assets/AssetSigner.ts";
@@ -452,6 +452,20 @@ const ReplayTestLayer = OrchestrationEventStore.layer.pipe(
   Layer.provideMerge(SqlitePersistence.layerMemory),
 );
 
+// These fixtures insert directly, bypassing the sink that normally publishes committed rows.
+const seedReplay = (
+  store: OrchestrationEventStore.OrchestrationEventStore["Service"],
+  afterSequence: number,
+  throughSequence: number,
+) =>
+  store.readApplicationEvents({ afterSequence, throughSequence, skipUnknownEventTypes: true }).pipe(
+    Stream.runCollect,
+    Effect.map((events) => {
+      store.recent.publish(events);
+      store.recent.head = throughSequence;
+    }),
+  );
+
 const resumeSkipsUnknownTypes = (scope: "thread" | "shell") =>
   Effect.gen(function* () {
     const store = yield* OrchestrationEventStore.OrchestrationEventStore;
@@ -487,6 +501,8 @@ const resumeSkipsUnknownTypes = (scope: "thread" | "shell") =>
     yield* insert(1, true);
     const [after] = yield* insert(2);
     const [highWater] = yield* insert(3, true);
+    yield* seedReplay(store, 0, highWater!.sequence);
+    if (scope === "thread") store.recent.heads.set(threadId, highWater!.sequence);
     const updates = yield* PubSub.unbounded();
     let liveSequence = 0;
     const consume = <A extends { readonly kind: string; readonly sequence?: number }, E, R>(
@@ -612,6 +628,7 @@ it.effect("coalesces streaming replay before synchronization and the live tail",
     yield* insert(1, "He", true);
     const [latest] = yield* insert(2, "Hello", true);
     const [completed] = yield* insert(3, "Hello!", false);
+    yield* seedReplay(store, 0, completed!.sequence);
     const items = yield* subscribeOrchestrationV2Thread({
       threadId,
       afterSequence: 0,
@@ -648,6 +665,7 @@ it.effect("coalesces streaming replay before synchronization and the live tail",
 
 it.effect("shell groups read distinct threads once and keep each event's own sequence", () =>
   Effect.gen(function* () {
+    const store = yield* OrchestrationEventStore.OrchestrationEventStore;
     const sql = yield* SqlClient.SqlClient;
     const now = "2026-10-27T00:00:00.000Z";
     const insert = (aggregateKind: "thread" | "project", streamId: string, version: number) =>
@@ -677,6 +695,7 @@ it.effect("shell groups read distinct threads once and keep each event's own seq
     const projectUpdated = yield* insert("project", project.id, 0);
     const active = yield* insert("thread", "thread:active", 1);
     const missing = yield* insert("thread", "thread:missing", 0);
+    yield* seedReplay(store, 0, missing);
 
     const shellReads: Array<ReadonlyArray<string> | undefined> = [];
     let batchFails = false;
@@ -770,7 +789,6 @@ it.effect("shell groups read distinct threads once and keep each event's own seq
     for (let version = 2; version < 1_200; version++) {
       longGapHead = yield* insert("thread", "thread:active", version);
     }
-    const store = yield* OrchestrationEventStore.OrchestrationEventStore;
     yield* store.publishCommitted(
       yield* store
         .readApplicationEvents({ afterSequence: 0, throughSequence: longGapHead })
@@ -830,6 +848,8 @@ it.effect("shell resume keeps a repeated unpin receipt from a later replay batch
         ) RETURNING sequence
       `.pipe(Effect.map(([row]) => row!.sequence)),
     );
+    const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+    yield* seedReplay(store, 0, sequences.at(-1)!);
     const shell = { id: threadId, archivedAt: null } as unknown as OrchestrationV2ThreadShell;
     const items = yield* subscribeOrchestrationV2Shell({
       afterSequence: sequences[0]!,
@@ -947,6 +967,7 @@ it.effect(
       assert.equal(baseline, 10_000);
       const afterFiltered = yield* insertFilteredSubagentMessages(900);
       assert.equal(afterFiltered, 10_900);
+      yield* seedReplay(store, baseline, afterFiltered);
 
       const runShell = (
         input: Parameters<typeof subscribeOrchestrationV2Shell>[0],
@@ -1037,6 +1058,7 @@ it.effect(
       const visible = yield* insertProject();
       const afterSecondGap = yield* insertFilteredSubagentMessages(100);
       assert.equal(afterSecondGap, 11_001);
+      yield* seedReplay(store, afterFiltered, afterSecondGap);
 
       // Resuming from the certified 10,900 delivers the visible delta strictly before synchronized(11,001).
       const secondResume = Array.from(
@@ -1161,16 +1183,29 @@ it.effect(
         { kind: "synchronized", throughSequence: afterLongFiltered, eventLogId: store.eventLogId },
       ]);
 
-      // Oversize event replay falls back to verified changed-key replay when covered, or refuses when not.
+      // The same 900-message gap fits in the ring but exceeds the 8 MiB replay budget.
+      const oversizeAfter = afterLongFiltered - 900;
+      const recent = new RecentEvents(oversizeAfter);
+      const text = "x".repeat(10 * 1024);
+      recent.publish(
+        store.recent
+          .all(oversizeAfter, afterLongFiltered)!
+          .map((entry) =>
+            "event" in entry && entry.event.type === "message.updated"
+              ? { ...entry, event: { ...entry.event, payload: { ...entry.event.payload, text } } }
+              : entry,
+          ),
+      );
+      assert.lengthOf(recent.all(oversizeAfter, afterLongFiltered)!, 900);
       const oversizeStore: OrchestrationEventStore.OrchestrationEventStore["Service"] = {
         ...store,
         streamProjectedApplicationEvents: () => Stream.empty,
-        getReplayStats: () => Effect.succeed({ eventCount: 1, rawPayloadBytes: 9 * 1024 * 1024 }),
+        recent,
       };
       const oversizeCovered = Array.from(
         yield* runShell(
           {
-            afterSequence: afterSecondGap,
+            afterSequence: oversizeAfter,
             httpSnapshotFallback: true,
             requestCompletionMarker: true,
           },
@@ -1180,6 +1215,11 @@ it.effect(
       assert.deepEqual(oversizeCovered, [
         { kind: "synchronized", throughSequence: afterLongFiltered, eventLogId: store.eventLogId },
       ]);
+      const oversizeRefused = yield* runShell(
+        { afterSequence: oversizeAfter, httpSnapshotFallback: true, requestCompletionMarker: true },
+        { ...oversizeStore, shellChangesAfter: () => Effect.undefined },
+      );
+      assert.deepEqual(Array.from(oversizeRefused), [{ kind: "snapshot-required" }]);
 
       // Evicting the cursor from ShellChangeLog (> 50 distinct keys) forces snapshot-required or an
       // authoritative snapshot without throughSequence.
@@ -1223,17 +1263,30 @@ it.effect(
         evictedSnapshot.map((item) => (item.kind === "synchronized" ? item : { kind: item.kind })),
         [{ kind: "snapshot" }, { kind: "synchronized", eventLogId: store.eventLogId }],
       );
-      const oversizeEvicted = Array.from(
-        yield* runShell(
-          {
-            afterSequence: afterLongFiltered,
+      // The client has already seen the last event, but its save was refused.
+      const cursor = yield* store.latestApplicationSequence;
+      const live = yield* runShell(
+        { afterSequence: cursor, httpSnapshotFallback: true, requestCompletionMarker: true },
+        {
+          ...store,
+          streamProjectedApplicationEvents: () =>
+            Stream.suspend(() => {
+              store.recent.invalidate(subagentId);
+              return Stream.never;
+            }),
+        },
+      );
+      assert.equal(live.at(-1)?.kind, "snapshot-required");
+      assert.deepEqual(
+        Array.from(
+          yield* runShell({
+            afterSequence: cursor,
             httpSnapshotFallback: true,
             requestCompletionMarker: true,
-          },
-          oversizeStore,
+          }),
         ),
+        [{ kind: "snapshot-required" }],
       );
-      assert.deepEqual(oversizeEvicted, [{ kind: "snapshot-required" }]);
     }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
@@ -1632,6 +1685,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(AgentMcpServers.AgentMcpServers)({}),
   Layer.mock(ModelManifest.ModelManifest)({}),
   Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+    recent: new RecentEvents(0),
     eventLogId: "test-log",
     holdsCursor: () => true,
   }),
@@ -3772,7 +3826,8 @@ it.effect.each([
       `;
       const [first] = yield* insert(0);
       const [second] = yield* insert(1);
-      yield* insert(2);
+      const [third] = yield* insert(2);
+      const store = yield* OrchestrationEventStore.OrchestrationEventStore;
       yield* sql`
         INSERT INTO orchestration_v2_projection_metadata (
           projection_name, schema_version, last_sequence, updated_at
@@ -3810,6 +3865,11 @@ it.effect.each([
         Effect.provideService(ProjectEnrichment.ProjectEnrichmentService, {
           subscribeChanges: PubSub.subscribe(yield* PubSub.unbounded()),
         } as ProjectEnrichment.ProjectEnrichmentService["Service"]),
+        // This run began after all three rows, so its memory covers none of them.
+        Effect.provideService(OrchestrationEventStore.OrchestrationEventStore, {
+          ...store,
+          recent: new RecentEvents(third!.sequence),
+        }),
         Effect.exit,
       );
       assert.deepEqual(
@@ -3860,6 +3920,7 @@ it.effect("thread resume replays a deleted thread's deletion and nothing recorde
       lastVisitedAt: null,
     });
 
+    yield* seedReplay(yield* OrchestrationEventStore.OrchestrationEventStore, 0, 3);
     const items = yield* subscribeOrchestrationV2Thread({ threadId, afterSequence: 0 }).pipe(
       Effect.flatMap(Stream.runCollect),
       Effect.provideService(ThreadManagement.ThreadManagementService, {
@@ -3874,54 +3935,30 @@ it.effect("thread resume replays a deleted thread's deletion and nothing recorde
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
-// A prune pass can delete replayed rows after the boundary check; the read must not be trusted.
 it.effect.each(["thread", "shell"] as const)(
-  "%s resume loads a snapshot when pruning advances during the replay read",
+  "%s resume takes a snapshot when a restart left no in-memory coverage",
   (scope) =>
     Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      const now = "2026-10-13T00:00:00.000Z";
-      const threadId = ThreadId.make("thread:prune-race");
-      const insert = (version: number) => sql<{ sequence: number }>`
-        INSERT INTO orchestration_events (
-          event_id, aggregate_kind, stream_id, stream_version, event_type,
-          occurred_at, actor_kind, payload_json, metadata_json, application_event_version
-        ) VALUES (
-          ${`prune-race:${version}`}, 'thread', ${threadId}, ${version}, 'provider-session.detached',
-          ${now}, 'server', ${JSON.stringify({ providerSessionId: "session:race", detachedAt: now })},
-          '{}', 2
-        ) RETURNING sequence
-      `;
-      const [first] = yield* insert(0);
-      const [second] = yield* insert(1);
-      yield* insert(2);
-
-      const readStarted = yield* Deferred.make<void>();
-      const releaseRead = yield* Deferred.make<void>();
-      let gated = false;
-      const gateReplayRead: Statement.Transformer = (statement) => {
-        const [query] = statement.compile();
-        // The paged replay read (readApplicationRows), not the stats or high-water queries.
-        if (!gated && /^\s*SELECT\s+sequence,\s+event_id,/.test(query)) {
-          gated = true;
-          return Deferred.succeed(readStarted, undefined).pipe(
-            Effect.andThen(Deferred.await(releaseRead)),
-            Effect.as(statement),
-          );
-        }
-        return Effect.succeed(statement);
+      const threadId = ThreadId.make("thread:restart");
+      const old = yield* OrchestrationEventStore.OrchestrationEventStore;
+      const recent = new RecentEvents(3);
+      const store = {
+        ...old,
+        recent,
+        latestApplicationSequence: Effect.succeed(3),
+        latestAgentSequence: () => Effect.succeed(3),
       };
       const subscription = Effect.gen(function* () {
         const stream =
           scope === "thread"
-            ? yield* subscribeOrchestrationV2Thread({ threadId, afterSequence: first!.sequence })
+            ? yield* subscribeOrchestrationV2Thread({ threadId, afterSequence: 1 })
             : yield* subscribeOrchestrationV2Shell({
-                afterSequence: first!.sequence,
+                afterSequence: 1,
                 requestCompletionMarker: true,
               });
         return stream;
       }).pipe(
-        Effect.provideService(Statement.CurrentTransformer, gateReplayRead),
+        Effect.provideService(OrchestrationEventStore.OrchestrationEventStore, store),
         Effect.provideService(ThreadManagement.ThreadManagementService, {
           ensureLegacyTranscript: () => Effect.void,
           getThreadSnapshot: () => Effect.die("snapshot"),
@@ -3940,19 +3977,8 @@ it.effect.each(["thread", "shell"] as const)(
           subscribeChanges: PubSub.subscribe(yield* PubSub.unbounded()),
         } as ProjectEnrichment.ProjectEnrichmentService["Service"]),
         Effect.exit,
-        Effect.forkChild,
       );
-      const fiber = yield* subscription;
-      yield* Deferred.await(readStarted);
-      // A pass publishes its boundary, then deletes the rows it covers.
-      yield* sql`
-        INSERT INTO orchestration_v2_projection_metadata (
-          projection_name, schema_version, last_sequence, updated_at
-        ) VALUES (${OrchestrationEventStore.EVENT_LOG_PRUNED_THROUGH}, 2, ${second!.sequence}, ${now})
-      `;
-      yield* sql`DELETE FROM orchestration_events WHERE sequence = ${second!.sequence}`;
-      yield* Deferred.succeed(releaseRead, undefined);
-      const exit = yield* Fiber.join(fiber);
+      const exit = yield* subscription;
       assert.deepEqual(Exit.isFailure(exit) ? Cause.squash(exit.cause) : exit, "snapshot");
     }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
@@ -3998,6 +4024,7 @@ it.effect.each([
           projection_name, schema_version, last_sequence, updated_at
         ) VALUES (${OrchestrationEventStore.EVENT_LOG_PRUNED_THROUGH}, 2, ${last!.sequence + 10}, ${now})
       `;
+      yield* seedReplay(yield* OrchestrationEventStore.OrchestrationEventStore, 0, last!.sequence);
       const identity = isRepository
         ? ({
             canonicalKey: "github.com/t3/idle",
@@ -4396,6 +4423,9 @@ it.live.each(["runs", "messages", "threads", "provider_threads"] as const)(
           '{"providerSessionId":"session:gone","detachedAt":"2026-10-27T00:00:00.000Z"}', '{}', 2
         )
       `;
+      yield* applicationEvents
+        .readApplicationEvents({ afterSequence: beforeDetach, throughSequence: beforeDetach + 1 })
+        .pipe(Stream.runCollect, Effect.flatMap(applicationEvents.publishCommitted));
       assert.deepEqual(yield* updated(beforeDetach), [damaged]);
       assert.deepEqual(yield* readDamaged, damagedRows);
     }).pipe(
@@ -5205,6 +5235,7 @@ it.effect("a worktree's thread ids include an archived thread that still uses it
       Layer.mock(ServerEnvironment.ServerEnvironment)({}),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
       Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+        recent: new RecentEvents(0),
         eventLogId: "test-log",
         holdsCursor: () => true,
         latestApplicationSequence: Effect.succeed(0),

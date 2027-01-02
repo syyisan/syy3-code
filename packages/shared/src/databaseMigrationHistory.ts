@@ -181,6 +181,7 @@ export const migrationManifest = [
   [205, "RunInstanceExecutionOrder"],
   [206, "LaunchNotices"],
   [207, "FewerTurnItemIndexes"],
+  [208, "ProgressWrites"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };

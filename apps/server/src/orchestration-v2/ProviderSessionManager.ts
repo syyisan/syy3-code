@@ -1830,7 +1830,11 @@ export const layerWithOptions = (
         providerThreadId,
         taskIds,
         endedGoal,
-      }: ReleasedProviderThread) {
+      }: Pick<
+        ReleasedProviderThread,
+        "threadId" | "providerSessionId" | "providerThreadId" | "taskIds"
+      > &
+        Partial<Pick<ReleasedProviderThread, "endedGoal">>) {
         if (taskIds.size === 0 && endedGoal == null) return;
         for (let attempt = 0; attempt < 3; attempt++) {
           const projection = yield* projectionStore.getThreadRecords(
@@ -4486,23 +4490,35 @@ export const layerWithOptions = (
             }
             // A query process can exit under a live session, after the run's last event.
             if (nativeEvent.type === "background_work.lost") {
-              return writeReleasedWorkNote({
+              // The old run may still be processing the empty roster. Clear the lost
+              // tasks before a continuation takes ownership and inherits stale work.
+              const released = {
                 threadId: nativeEvent.threadId,
                 providerSessionId: entry.runtime.providerSessionId,
                 providerThreadId: nativeEvent.providerThreadId,
+                taskIds: new Set(nativeEvent.tasks.map((task) => task.taskId)),
                 lostTasks: nativeEvent.tasks,
                 lostItems: [],
-              }).pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterEventStreamError({
-                      driver: entry.runtime.driver,
-                      providerSessionId: entry.runtime.providerSessionId,
-                      raisedByT3: true,
-                      cause,
-                    }),
-                ),
-              );
+              };
+              // Publish the cancellation and the roster together. Otherwise clearing
+              // the last awaited task can deliver its interim result to the parent.
+              return eventSink
+                .withProviderBatch(
+                  writeReleasedWorkNote(released).pipe(
+                    Effect.andThen(writeReleasedRosterEvents(released)),
+                  ),
+                )
+                .pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProviderAdapter.ProviderAdapterEventStreamError({
+                        driver: entry.runtime.driver,
+                        providerSessionId: entry.runtime.providerSessionId,
+                        raisedByT3: true,
+                        cause,
+                      }),
+                  ),
+                );
             }
             if (nativeEvent.type === "prompt_suggestion.updated") {
               return SubscriptionRef.update(promptSuggestionStore, (current) => {

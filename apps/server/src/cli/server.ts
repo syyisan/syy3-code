@@ -65,6 +65,22 @@ const runServerCommand = Effect.fn("server.runServerCommand")(function* (
     awaitServiceLauncherStop().pipe(Effect.andThen(Effect.interrupt)),
   );
   if (config.mode !== "desktop" || config.desktopBootstrapToken === undefined) return yield* run;
+  if ((yield* HostProcess.Platform) === "win32") {
+    // Only the desktop parent owns the write end of this otherwise unused pipe.
+    const shutdown = () => {
+      process.emit("SIGTERM");
+    };
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        process.stdin.once("data", shutdown);
+      }),
+      () =>
+        Effect.sync(() => {
+          process.stdin.off("data", shutdown);
+          process.stdin.pause();
+        }),
+    );
+  }
   return yield* stopOnLauncherLoss(run).pipe(
     Effect.catchTags({
       MigrationError: (cause) =>

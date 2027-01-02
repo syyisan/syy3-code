@@ -2,7 +2,6 @@ import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
-  isDelegatedAppThread,
   isOrchestrationV2WorkActive,
   CommandId,
   type EventId,
@@ -51,6 +50,7 @@ import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as EventSink from "./EventSink.ts";
+import { ProgressRejected } from "./ProgressBuffer.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { PROVIDER_STOP_REASON_SIGNAL } from "@t3tools/provider-core/server/subagentProjection";
@@ -732,6 +732,9 @@ export class RunExecutionIngestError extends Schema.TaggedError<RunExecutionInge
   }
 }
 const isRunExecutionIngestError = Schema.is(RunExecutionIngestError);
+const isProgressRejectedError = Schema.is(ProgressRejected);
+const isProgressRejected = (error: unknown): boolean =>
+  isProgressRejectedError(error) || (error instanceof Error && isProgressRejected(error.cause));
 
 function hasUniqueViolation(cause: Cause.Cause<unknown>): boolean {
   const seen = new Set<unknown>();
@@ -1499,6 +1502,9 @@ export const layer: Layer.Layer<
         const openRunOwnedSubagents = yield* Ref.make(emptyOpenRunOwnedSubagentProjection());
         // Open tool calls on the root thread, to end from their stored rows if the runtime is lost.
         const openRootToolCalls = new Set<TurnItemId>();
+        // Every call this run tracked as open. A live completion can leave memory before SQLite
+        // rejects it, so a failed run also closes the calls whose stored row still shows as open.
+        const startedRootToolCalls = new Set<TurnItemId>();
         // The last stored root snapshot still reports background work, by flag or task roster.
         let rootSnapshotPendingWork = false;
         // Owned child threads whose last snapshot reported pending work, such as a queued native
@@ -1653,7 +1659,7 @@ export const layer: Layer.Layer<
           const turnItems = new Map<TurnItemId, OrchestrationV2TurnItem>();
           if (input.loadUnsettledWork === undefined) return { subagents, nodes, turnItems };
           const trackedItemIds = new Set<TurnItemId>([
-            ...openRootToolCalls.keys(),
+            ...startedRootToolCalls,
             ...open.childTurnItems.keys(),
             ...[...open.turnItems.values()].map((item) => item.id),
           ]);
@@ -1684,7 +1690,7 @@ export const layer: Layer.Layer<
         });
         const loadLostRootToolCalls = loadTrackedWork([input.run.threadId]).pipe(
           Effect.map(({ turnItems }) =>
-            [...turnItems.values()].filter((item) => openRootToolCalls.has(item.id)),
+            [...turnItems.values()].filter((item) => startedRootToolCalls.has(item.id)),
           ),
         );
         // Subagents and tool calls that outlived the root run die with the provider runtime. Stop
@@ -1736,7 +1742,7 @@ export const layer: Layer.Layer<
               yield* eventSink.writeIfSubagentUnchanged({ expected: subagent, events });
             }
             for (const toolCall of stored.turnItems.values()) {
-              if (!openRootToolCalls.has(toolCall.id)) continue;
+              if (!startedRootToolCalls.has(toolCall.id)) continue;
               yield* eventSink.writeIfTurnItemUnchanged({
                 expected: toolCall,
                 events: yield* interruptLostToolCalls({
@@ -1749,6 +1755,7 @@ export const layer: Layer.Layer<
             }
             yield* Ref.set(openRunOwnedSubagents, emptyOpenRunOwnedSubagentProjection());
             openRootToolCalls.clear();
+            startedRootToolCalls.clear();
           },
           (effect) =>
             effect.pipe(
@@ -1877,6 +1884,7 @@ export const layer: Layer.Layer<
                   openRootToolCalls.delete(event.turnItem.id);
                 } else {
                   openRootToolCalls.add(event.turnItem.id);
+                  startedRootToolCalls.add(event.turnItem.id);
                 }
               }
             }
@@ -2135,9 +2143,8 @@ export const layer: Layer.Layer<
         });
         const ingestDelivered = (...events: Parameters<typeof storeDelivered>) =>
           outliveFailedWrite(storeDelivered(...events));
-        // The timer only wakes ingestion. The flush runs as an ingestion step outside any provider
-        // batch, so it stays ordered with routing and snapshots, and a write has committed when
-        // it returns.
+        // The timer only wakes ingestion. The flush runs as an ingestion step, so it stays ordered
+        // with routing and snapshots.
         const idleFlushTicks = yield* Queue.dropping<{
           readonly type: "idle_flush";
           readonly at: number;
@@ -2371,29 +2378,7 @@ export const layer: Layer.Layer<
               if (yield* agentTurnsSettled) yield* endPreviewActivity;
               return yield* shouldStopProviderEventIngestion;
             }),
-            // A streamed snapshot the filter will hold back writes nothing, so it stays out of
-            // the shared commit. Only a hint: ingestion decides again when the snapshot runs.
-            // Untraced: it runs for every snapshot.
-            Effect.fnUntraced(function* (
-              event: ProviderAdapter.ProviderAdapterV2Event | { readonly type: "idle_flush" },
-            ) {
-              if (event.type === "idle_flush") return false;
-              // A write that may be held must not hold the shared commit with it.
-              if (yield* rootTurnReportedEnded) return false;
-              if (event.type === "turn_item.updated") {
-                // Completing an inherited item revokes its route. A later replay must not
-                // coalesce away that transition when unrelated snapshots no longer intervene.
-                if (
-                  inheritedBackgroundTurnItemsById.has(event.turnItem.id) &&
-                  isSettledTurnItemStatus(event.turnItem.status)
-                )
-                  return false;
-                // The first held snapshot of a turn item still reserves its position.
-                if (!reservedHeldTurnItemIds.has(event.turnItem.id)) return true;
-              }
-              return !assistantStreaming.holds(event, DateTime.toEpochMillis(yield* DateTime.now));
-            }),
-            { threadId: input.run.threadId, delegated: isDelegatedAppThread(input.appThread) },
+            input.run.id,
           )
           .pipe(
             Effect.ensuring(closeIdleFlush),
@@ -2433,6 +2418,7 @@ export const layer: Layer.Layer<
                   const routing = yield* Ref.get(eventRouting);
                   const rootProviderTurn = yield* Ref.get(latestRootProviderTurn);
                   const squashed = Cause.squash(cause);
+                  const rejectedProgress = isProgressRejected(squashed);
                   // An exclusive session closes when its thread detaches, and no terminal
                   // follows. The process is gone, so a handoff settles here with no interrupt.
                   if (
@@ -2491,7 +2477,8 @@ export const layer: Layer.Layer<
                       : undefined;
                   const runtimeLost = streamError !== undefined && streamError.raisedByT3 !== true;
                   if (yield* Ref.get(rootRunFinalized)) {
-                    if (runtimeLost) yield* endWorkLostAfterRootRun(failureObservedAt);
+                    if (runtimeLost || rejectedProgress)
+                      yield* endWorkLostAfterRootRun(failureObservedAt);
                     return;
                   }
                   const providerThread = yield* Ref.get(latestProviderThread);
@@ -2564,11 +2551,24 @@ export const layer: Layer.Layer<
                   // After a failed write, the interrupt above ends the open turn's tool calls unrecorded.
                   // A turn that had already ended keeps its background work for the next run to track.
                   const toolCallsLost =
-                    runtimeLost || (streamError === undefined && openRootTurnId !== null);
+                    rejectedProgress ||
+                    runtimeLost ||
+                    (streamError === undefined && openRootTurnId !== null);
+                  // If the native turn ended, its still-open background calls can survive.
+                  // Only close calls whose completion was observed but failed to save.
+                  const survivingCalls =
+                    rejectedProgress && openRootTurnId === null && !runtimeLost
+                      ? new Set(openRootToolCalls)
+                      : undefined;
                   let toolCallsReadFailureLogged = false;
                   // Read again on each write retry: the database that failed the run may fail this too.
                   const loadLostToolCalls = toolCallsLost
                     ? loadLostRootToolCalls.pipe(
+                        Effect.map((toolCalls) =>
+                          survivingCalls === undefined
+                            ? toolCalls
+                            : toolCalls.filter((item) => !survivingCalls.has(item.id)),
+                        ),
                         Effect.catchCauseIf(
                           (loadCause) => !Cause.hasInterruptsOnly(loadCause),
                           (loadCause) => {
@@ -2595,7 +2595,10 @@ export const layer: Layer.Layer<
                     latestItemOrdinal + 1,
                   );
                   const settledTerminal = {
-                    ...(terminal ?? failedTerminal),
+                    // A successful provider terminal cannot recover a rejected tool result or message.
+                    ...(terminal && !(rejectedProgress && terminal.status === "completed")
+                      ? terminal
+                      : failedTerminal),
                     ...(droppedPrompt ? { promptDropped: true as const } : {}),
                   };
                   let stepsReadFailureLogged = false;

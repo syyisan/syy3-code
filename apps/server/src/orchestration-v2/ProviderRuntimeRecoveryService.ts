@@ -1,3 +1,4 @@
+import * as ProgressBuffer from "./ProgressBuffer.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
@@ -1429,6 +1430,12 @@ export const make = Effect.gen(function* () {
     trigger: "startup" | "shutdown",
     options?: { readonly plannedRestart?: boolean },
   ) {
+    if (trigger === "shutdown")
+      yield* ProgressBuffer.flush(sql).pipe(
+        Effect.mapError(
+          (cause) => new ProviderRuntimeRecoveryError({ operation: "read-projections", cause }),
+        ),
+      );
     const continueAfterRestart = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
     const threadIds = yield* projections
       .getRecoveryThreadIds("runtime")
@@ -1538,6 +1545,11 @@ export const make = Effect.gen(function* () {
   });
 
   const prepareForShutdown = Effect.gen(function* () {
+    yield* ProgressBuffer.flush(sql).pipe(
+      Effect.catch((cause) =>
+        Effect.logError("Could not save progress before shutdown recovery", cause),
+      ),
+    );
     const enabled = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
     if (!enabled) return;
     const enabledProjects = Object.entries(enabled.projectSettingsOverrides)

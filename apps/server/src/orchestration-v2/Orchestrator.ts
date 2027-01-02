@@ -873,6 +873,9 @@ export interface OrchestratorV2Shape {
   readonly streamStoredEvents: Stream.Stream<OrchestrationV2StoredEvent, OrchestratorV2Error>;
   /** Events arrive projected for the wire and shared by every subscriber; never mutate them. */
   readonly streamStoredEventsFrom: (input?: {
+    /** Internal waits that only use durable events can replay from disk after eviction. */
+    readonly lifecycleOnly?: true;
+    readonly liveOnly?: Effect.Effect<void>;
     readonly threadId?: ThreadId;
     readonly afterSequence?: number;
     readonly throughSequence?: number;
@@ -21676,6 +21679,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     cascadeIds: ReadonlyArray<ThreadId> = [],
     cancelledTask?: OrchestrationV2Subagent,
   ): Effect.fn.Return<OrchestratorV2DispatchResult, OrchestratorV2Error> {
+    // Work may have arrived while this command waited for its thread locks.
+    yield* eventSink
+      .flushProviderEvents([...commandReadThreadIds(command), ...cascadeIds])
+      .pipe(mapDispatchError(command));
     yield* Effect.annotateCurrentSpan({
       "orchestration_v2.command_id": command.commandId,
       "orchestration_v2.command_type": command.type,
@@ -22188,8 +22195,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
+  const commandReadThreadIds = (command: DispatchCommand) =>
+    command.type === "thread.fork" || command.type === "thread.merge_back"
+      ? [commandThreadId(command), command.sourceThreadId]
+      : [commandThreadId(command)];
+
   // dispatchCommandWithReceipt owns the dispatch span; this wrapper selects the thread locks.
   const dispatchWithReceipt = Effect.fnUntraced(function* (command: DispatchCommand) {
+    yield* eventSink
+      .flushProviderEvents(commandReadThreadIds(command))
+      .pipe(mapDispatchError(command));
     // The latest stable run is the one with a checkpoint. Wait for a just-completed run's capture,
     // outside the locks its commit takes, so a fork right after a turn starts from that turn.
     if (
@@ -23080,13 +23095,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   const streamDomainEventsFrom: OrchestratorV2Shape["streamDomainEventsFrom"] = (afterSequence) =>
     domainEventsFrom(afterSequence);
-  // Start at the latest sequence; reactors need no historical replay.
   const domainEventsFromLatest = (reactor?: ReactorEventStream) =>
-    Stream.unwrap(
-      eventSink.latestSequence().pipe(
-        Effect.map((afterSequence) => domainEventsFrom(afterSequence, reactor)),
-        Effect.mapError((cause) => new OrchestratorDomainEventStreamError({ cause })),
-      ),
+    eventSink.stream({ liveOnly: Effect.void, ...(reactor === undefined ? {} : { reactor }) }).pipe(
+      Stream.map((stored) => stored.event),
+      Stream.mapError((cause) => new OrchestratorDomainEventStreamError({ cause })),
     );
 
   return OrchestratorV2.of({
@@ -23501,7 +23513,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     ),
     streamStoredEventsFrom: (input) =>
-      eventSink.stream({ ...input, bounded: true }).pipe(
+      eventSink.stream({ ...input, bounded: !input?.lifecycleOnly }).pipe(
         Stream.mapError(
           (cause) =>
             new OrchestratorDomainEventStreamError({
