@@ -4612,7 +4612,8 @@ describe("MessagesTimeline reopened thread", () => {
     rows[rows.length - 1]!.style.paddingBottom = "180px";
 
     await vi.waitFor(() => {
-      expect(scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ behavior: "smooth" }));
+      // Legend snaps the last pixels when a stalled page interrupts the glide, so read the first.
+      expect(scrollTo).toHaveBeenNthCalledWith(1, expect.objectContaining({ behavior: "smooth" }));
       expect(distanceFromEnd()).toBeLessThan(2);
     });
   });
