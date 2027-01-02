@@ -5100,6 +5100,12 @@ it.effect.each([
     retryable: true,
   },
   {
+    name: "unreachable SSH host",
+    stderr: "ssh: connect to host git.example.com port 22: No route to host",
+    expected: "could not reach the remote",
+    retryable: true,
+  },
+  {
     name: "connection failure",
     stderr: "ssh: connect to host example.com port 22: Connection refused",
     expected: "could not reach the remote",
@@ -7623,7 +7629,11 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         // The branch diff shows it too. An empty folder is how Git leaves an uncloned submodule.
         yield* (yield* FileSystem.FileSystem).makeDirectory(NodePath.join(cwd, "sub"));
         const baseSha = yield* git(cwd, ["rev-parse", "HEAD~1"]);
-        yield* writeTextFile(cwd, ".gitmodules", '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n');
+        yield* writeTextFile(
+          cwd,
+          ".gitmodules",
+          '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n',
+        );
         const branch = (yield* driver.getReviewDiffPreview({ cwd, baseRef: baseSha })).sources.find(
           (candidate) => candidate.kind === "branch-range",
         )!;
@@ -7696,7 +7706,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           Effect.provideService(
             ChildProcessSpawner.ChildProcessSpawner,
             ChildProcessSpawner.make((command) => {
-              if (ChildProcess.isStandardCommand(command)) spawnedArgs.push(command.args.map(String));
+              if (ChildProcess.isStandardCommand(command))
+                spawnedArgs.push(command.args.map(String));
               return delegate.spawn(command);
             }),
           ),
@@ -8169,44 +8180,46 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
-    it.effect("expanding an added or deleted file starts only the Git processes its side needs", () =>
-      Effect.gen(function* () {
-        const cwd = yield* makeTmpDir();
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
-        yield* writeTextFile(cwd, "added.txt", "added\n");
-        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
-        const commands: Array<string> = [];
-        const driver = yield* makeGitVcsDriverCore().pipe(
-          Effect.provideService(
-            ChildProcessSpawner.ChildProcessSpawner,
-            ChildProcessSpawner.make((command) => {
-              if (ChildProcess.isStandardCommand(command)) commands.push(command.args.join(" "));
-              return delegate.spawn(command);
-            }),
-          ),
-        );
-        const read = (input: Parameters<typeof makeReviewDiffFileContentsInput>[1]) =>
-          driver.getReviewDiffFileContents(
-            makeReviewDiffFileContentsInput(cwd, {
-              sourceKind: "branch-range",
-              baseRef: initialBranch,
-              ...input,
-            }),
+    it.effect(
+      "expanding an added or deleted file starts only the Git processes its side needs",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          yield* writeTextFile(cwd, "added.txt", "added\n");
+          const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const commands: Array<string> = [];
+          const driver = yield* makeGitVcsDriverCore().pipe(
+            Effect.provideService(
+              ChildProcessSpawner.ChildProcessSpawner,
+              ChildProcessSpawner.make((command) => {
+                if (ChildProcess.isStandardCommand(command)) commands.push(command.args.join(" "));
+                return delegate.spawn(command);
+              }),
+            ),
           );
+          const read = (input: Parameters<typeof makeReviewDiffFileContentsInput>[1]) =>
+            driver.getReviewDiffFileContents(
+              makeReviewDiffFileContentsInput(cwd, {
+                sourceKind: "branch-range",
+                baseRef: initialBranch,
+                ...input,
+              }),
+            );
 
-        const added = yield* read({
-          changeType: "new",
-          oldPath: "added.txt",
-          newPath: "added.txt",
-        });
-        assert.deepStrictEqual(added, { oldContents: "", newContents: "added\n" });
-        assert.isFalse(commands.some((command) => command.includes("merge-base")));
+          const added = yield* read({
+            changeType: "new",
+            oldPath: "added.txt",
+            newPath: "added.txt",
+          });
+          assert.deepStrictEqual(added, { oldContents: "", newContents: "added\n" });
+          assert.isFalse(commands.some((command) => command.includes("merge-base")));
 
-        commands.length = 0;
-        const deleted = yield* read({ changeType: "deleted" });
-        assert.deepStrictEqual(deleted, { oldContents: "# test\n", newContents: "" });
-        assert.isFalse(commands.some((command) => command.includes("--show-toplevel")));
-      }),
+          commands.length = 0;
+          const deleted = yield* read({ changeType: "deleted" });
+          assert.deepStrictEqual(deleted, { oldContents: "# test\n", newContents: "" });
+          assert.isFalse(commands.some((command) => command.includes("--show-toplevel")));
+        }),
     );
 
     it.effect("loads full file contents for working-tree diff expansion", () =>

@@ -1159,7 +1159,7 @@ function pullFailureDetail(stderr: string): string {
 
 function isRemoteUnreachable(lines: ReadonlyArray<string>): boolean {
   return lines.some((line) =>
-    /^(?:(?:fatal: |ssh: )?Could not resolve host(?:name)?\b|fatal: unable to access .+: (?:Could not resolve host|Failed to connect)\b|ssh: connect to host \S+ port \d+: (?:Connection timed out|Connection refused|Network is unreachable)\b)/i.test(
+    /^(?:(?:fatal: |ssh: )?Could not resolve host(?:name)?\b|fatal: unable to access .+: (?:Could not resolve host|Failed to connect)\b|ssh: connect to host \S+ port \d+: (?:Connection timed out|Connection refused|Network is unreachable|No route to host)\b)/i.test(
       line,
     ),
   );
