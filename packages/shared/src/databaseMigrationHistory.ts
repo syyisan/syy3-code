@@ -180,6 +180,7 @@ export const migrationManifest = [
   [204, "SubagentThreadIndex"],
   [205, "RunInstanceExecutionOrder"],
   [206, "LaunchNotices"],
+  [207, "FewerTurnItemIndexes"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };

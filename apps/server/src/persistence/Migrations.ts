@@ -206,6 +206,7 @@ import Migration203 from "./Migrations/203_SharedSessionSubagentIndexes.ts";
 import Migration204 from "./Migrations/204_SubagentThreadIndex.ts";
 import Migration205 from "./Migrations/205_RunInstanceExecutionOrder.ts";
 import Migration206 from "./Migrations/206_LaunchNotices.ts";
+import Migration207 from "./Migrations/207_FewerTurnItemIndexes.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration001],
@@ -395,6 +396,7 @@ const migrationEntries = [
   [204, "SubagentThreadIndex", Migration204],
   [205, "RunInstanceExecutionOrder", Migration205],
   [206, "LaunchNotices", Migration206],
+  [207, "FewerTurnItemIndexes", Migration207],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

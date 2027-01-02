@@ -334,6 +334,7 @@ describe("runMigrations", () => {
     [204, "orchestration_v2_projection_subagents_id_thread_idx"],
     [205, "CREATE INDEX orchestration_v2_projection_runs_thread_instance_idx"],
     [206, "CREATE TABLE IF NOT EXISTS launch_notices"],
+    [207, "CREATE TRIGGER orchestration_v2_thread_item_counts_run_insert"],
   ] as const)(
     "a stop inside migration %s changes nothing, and the next start runs it",
     ([id, statement]) =>

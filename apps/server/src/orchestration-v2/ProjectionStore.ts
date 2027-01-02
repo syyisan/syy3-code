@@ -4465,7 +4465,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     ON ${window.deferWork ? 1 : 0} = 1 AND node.node_id = item.node_id
                   LEFT JOIN orchestration_v2_projection_run_attempts AS attempt
                     ON ${window.deferWork ? 1 : 0} = 1 AND attempt.attempt_id = (${itemAttemptId})
-                  WHERE item.thread_id = ${threadId}
+                  WHERE item.inline_work_output >= 0 AND item.thread_id = ${threadId}
                     ${knownItems}
                     AND item.ordinal <= COALESCE(
                       (
@@ -4565,7 +4565,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   CROSS JOIN eligible AS start ON start.item_rowid = (
                     SELECT first_input.rowid
                     FROM orchestration_v2_projection_turn_items AS first_input
-                    WHERE first_input.run_id = recent_run.run_id
+                    WHERE first_input.inline_work_output >= 0
+                      AND first_input.run_id = recent_run.run_id
                       AND first_input.type IN ('user_message', 'notification')
                     ORDER BY first_input.ordinal
                     LIMIT 1
@@ -4687,7 +4688,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     FROM orchestration_v2_projection_turn_items AS live_item
                     -- The unary plus keeps this on the run index, whose ordinal order ends
                     -- the walk at the limit.
-                    WHERE live_item.run_id = ${boundary.live_run_id}
+                    WHERE live_item.inline_work_output >= 0
+                      AND live_item.run_id = ${boundary.live_run_id}
                       AND +live_item.thread_id = ${threadId}
                       AND live_item.ordinal >= ${boundary.ordinal}
                       ${knownLiveItems}
@@ -4752,7 +4754,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     ),
                     (
                       SELECT MIN(first.ordinal) FROM orchestration_v2_projection_turn_items AS first
-                      WHERE first.thread_id = ${threadId} AND first.run_id = tail_runs.run_id
+                        INDEXED BY orchestration_v2_projection_turn_items_fold_run_idx
+                      WHERE first.inline_work_output >= 0
+                        AND first.thread_id = ${threadId} AND first.run_id = tail_runs.run_id
                     ),
                     tail.ordinal
                   )
@@ -4781,7 +4785,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         : sql`
                 ${eligible}, blocked_runs AS MATERIALIZED (
                   SELECT DISTINCT run_id FROM orchestration_v2_projection_turn_items
-                  WHERE thread_id = ${threadId} AND run_id IS NOT NULL
+                    INDEXED BY orchestration_v2_projection_turn_items_fold_run_idx
+                  WHERE inline_work_output >= 0 AND thread_id = ${threadId} AND run_id IS NOT NULL
                     -- Only a run that can fold asks whether it is blocked. A live run cannot,
                     -- and this check would read every row it ever wrote.
                     AND run_id IN (
@@ -4852,7 +4857,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   UNION
                   SELECT request.rowid AS item_rowid, request.ordinal, request.turn_item_id
                   FROM orchestration_v2_projection_turn_items AS request
-                  WHERE request.run_id IN (
+                  WHERE request.inline_work_output >= 0 AND request.run_id IN (
                       SELECT run_id FROM selected
                       WHERE type = 'run_interrupt_result' AND run_id IS NOT NULL
                     )
@@ -4862,7 +4867,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   FROM (
                     SELECT rowid AS item_rowid, ordinal, turn_item_id
                     FROM orchestration_v2_projection_turn_items AS item
-                    WHERE thread_id = ${threadId}
+                    WHERE inline_work_output >= 0 AND thread_id = ${threadId}
                       ${knownItems}
                       AND ${window.anchorItemId ?? null} IS NULL
                       AND ${window.requiredRunId ?? null} IS NULL
@@ -4874,18 +4879,33 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               `;
     });
 
+    const readsFewRuns = (filter: ProjectionRecordFilter | undefined) => {
+      const runIds = filter?.turnItemRunIds;
+      return runIds !== undefined && runIds.length <= MAX_RUN_INDEX_RUNS && !runIds.includes(null);
+    };
+    /** Without the hint SQLite rates the thread's ordinal index as good and visits every item in it. */
+    const turnItemRunIndex = (filter: ProjectionRecordFilter | undefined) =>
+      filter?.turnItemRunId !== undefined || readsFewRuns(filter)
+        ? sql`INDEXED BY orchestration_v2_projection_turn_items_fold_run_idx`
+        : sql``;
+
     const turnItemMatch = (
       threadId: ThreadId,
       filter: ProjectionRecordFilter | undefined,
       knownItems: Statement.Fragment,
     ) => {
-      // For a few runs, the unary + keeps SQLite on the run index. It rates the type index as good,
-      // and that one visits every item of the type in the thread.
-      const runIds = filter?.turnItemRunIds;
-      const fewRuns =
-        runIds !== undefined && runIds.length <= MAX_RUN_INDEX_RUNS && !runIds.includes(null);
+      const fewRuns = readsFewRuns(filter);
+      // Every row passes the inline flag test; naming it admits the run and ordinal indexes. Type,
+      // status and node filters have narrower indexes of their own.
+      const needsInlineFlag =
+        filter?.turnItemRunId !== undefined ||
+        fewRuns ||
+        (filter?.turnItemTypes === undefined &&
+          filter?.turnItemStatuses === undefined &&
+          filter?.turnItemNodeIds === undefined);
       return sql`
       ${threadColumn(filter?.turnItemNodeIds)} = ${threadId} ${knownItems}
+        ${needsInlineFlag ? sql`AND inline_work_output >= 0` : sql``}
         ${
           filter?.archiveWorkOnly
             ? sql`AND (type <> 'command_execution' OR run_id IN (
@@ -4909,13 +4929,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const ids = runIds.filter((id): id is RunId => id !== null);
       const inRuns = sql`run_id IN (SELECT value FROM json_each(${encodeIdList(ids)}))`;
       if (!runIds.includes(null)) return sql`AND ${inRuns}`;
-      if (ids.length === 0) return sql`AND run_id IS NULL`;
+      // The run index keeps every thread's rows without a run together, so those seek by thread.
+      if (ids.length === 0) return sql`AND +run_id IS NULL`;
       return sql`AND rowid IN (
         SELECT rowid FROM orchestration_v2_projection_turn_items
-        WHERE thread_id = ${threadId} AND ${inRuns}
+          INDEXED BY orchestration_v2_projection_turn_items_fold_run_idx
+        WHERE inline_work_output >= 0 AND thread_id = ${threadId} AND ${inRuns}
         UNION ALL
         SELECT rowid FROM orchestration_v2_projection_turn_items
-        WHERE thread_id = ${threadId} AND run_id IS NULL
+          INDEXED BY orchestration_v2_projection_turn_items_window_ordinal_idx
+        WHERE inline_work_output >= 0 AND thread_id = ${threadId} AND run_id IS NULL
       )`;
     };
 
@@ -5147,6 +5170,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     : // Matches on the type/status or run index and fetches only those payloads. Sorted, SQLite would walk the thread by ordinal instead.
                       sql`WHERE rowid IN (
                     SELECT rowid FROM orchestration_v2_projection_turn_items
+                      ${turnItemRunIndex(filter)}
                     WHERE ${turnItemMatch(threadId, filter, knownItems)}
                   )`
                 }
@@ -5334,9 +5358,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   -- Plan UUIDs cannot order replacements within a run.
                   SELECT plan.plan_id
                   FROM orchestration_v2_projection_turn_items AS item
+                    INDEXED BY orchestration_v2_projection_turn_items_fold_run_idx
                   CROSS JOIN orchestration_v2_projection_plans AS plan
                     ON plan.plan_id = json_extract(item.payload_json, '$.planId')
-                  WHERE item.run_id = owner.run_id AND item.thread_id = ${threadId}
+                  WHERE item.inline_work_output >= 0
+                    AND item.run_id = owner.run_id AND item.thread_id = ${threadId}
                     AND item.type = 'todo_list'
                     AND plan.run_id = owner.run_id AND plan.thread_id = ${threadId}
                     AND plan.kind = 'todo_list' AND plan.status <> 'superseded'
@@ -6315,7 +6341,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     SELECT (
                       SELECT item.ordinal
                       FROM orchestration_v2_projection_turn_items AS item
-                      WHERE item.run_id = run.run_id ${knownItems}
+                      WHERE item.inline_work_output >= 0 AND item.run_id = run.run_id ${knownItems}
                       ORDER BY item.ordinal DESC
                       LIMIT 1
                     ) AS ordinal
@@ -6325,7 +6351,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       AND EXISTS (
                         SELECT 1
                         FROM orchestration_v2_projection_turn_items AS item
-                        WHERE item.run_id = run.run_id ${knownItems}
+                        WHERE item.inline_work_output >= 0 AND item.run_id = run.run_id ${knownItems}
                         LIMIT 1
                       )
                     ORDER BY run.ordinal DESC
@@ -6336,8 +6362,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       (
                         SELECT ordinal
                         FROM orchestration_v2_projection_turn_items AS item
-                        WHERE thread_id = ${forkedFrom.threadId} ${knownItems}
-                          AND run_id IS NULL
+                        WHERE inline_work_output >= 0 AND thread_id = ${forkedFrom.threadId} ${knownItems}
+                          AND +run_id IS NULL
                           AND json_extract(payload_json, '$.historyOrigin') = 'v1_import'
                         ORDER BY ordinal DESC, turn_item_id DESC
                         LIMIT 1
@@ -6347,7 +6373,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   )
                   SELECT turn_item_id
                   FROM orchestration_v2_projection_turn_items AS item
-                  WHERE thread_id = ${forkedFrom.threadId} ${knownItems}
+                  WHERE inline_work_output >= 0 AND thread_id = ${forkedFrom.threadId} ${knownItems}
                     AND ordinal <= COALESCE(
                       (SELECT ordinal FROM effective_boundary),
                       -1
@@ -6783,7 +6809,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE item.thread_id IN (
                   -- Probe once per thread. A todo list can stay running after its run ends.
                   SELECT DISTINCT thread_id FROM orchestration_v2_projection_turn_items
-                    INDEXED BY orchestration_v2_projection_turn_items_active_run_idx
+                    INDEXED BY orchestration_v2_projection_turn_items_active_ordinal_idx
                   WHERE status IN ('pending', 'running', 'waiting')
                 )
                   AND item.type IN ('user_message', 'notification') AND item.status = 'pending'
@@ -6867,7 +6893,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   SELECT thread_id FROM (${pendingProviderThreads})
                   UNION ALL
                   SELECT thread_id FROM orchestration_v2_projection_turn_items
-                    INDEXED BY orchestration_v2_projection_turn_items_recovery_idx
+                    INDEXED BY orchestration_v2_projection_turn_items_active_ordinal_idx
                   WHERE type IN ('command_execution', 'dynamic_tool', 'subagent')
                     AND status IN ('pending', 'running', 'waiting')
                 )
@@ -7291,8 +7317,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             const currentRunTurnItems = yield* sql<PayloadRow>`
               SELECT payload_json FROM orchestration_v2_projection_turn_items
               -- Look up one run's items by key, not by walking the thread's whole history in ordinal order.
-              INDEXED BY orchestration_v2_projection_turn_items_run_ordinal_idx
-              WHERE thread_id = ${threadId} AND run_id = ${runId}
+              INDEXED BY orchestration_v2_projection_turn_items_fold_run_idx
+              WHERE inline_work_output >= 0 AND thread_id = ${threadId} AND run_id = ${runId}
                 ${yield* knownTurnItemsOnly(threadId)}
               ORDER BY ordinal ASC, turn_item_id ASC
             `.pipe(Effect.flatMap(decodeRows(decodeTurnItemPayload, threadId)));
@@ -7412,8 +7438,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         // for imported rows) would be built in full before the limit applies.
         const rows = yield* sql<PayloadRow>`
           SELECT payload_json FROM orchestration_v2_projection_turn_items
-            INDEXED BY orchestration_v2_projection_turn_items_thread_ordinal_idx
-          WHERE thread_id = ${threadId}
+            INDEXED BY orchestration_v2_projection_turn_items_window_ordinal_idx
+          WHERE inline_work_output >= 0 AND thread_id = ${threadId}
             AND type IN (SELECT value FROM json_each(${encodeIdList(input.types)}))
             AND ${runIds.length < input.runIds.length ? sql`(run_id IS NULL OR ${inRuns})` : inRuns}
             ${input.before === undefined ? sql`` : sql`AND (ordinal, turn_item_id) < (${input.before.ordinal}, ${input.before.id})`}
@@ -7425,7 +7451,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 : sql`AND ordinal >= (
                     SELECT MIN((
                       SELECT MIN(ordinal) FROM orchestration_v2_projection_turn_items
-                      WHERE run_id = wanted.value
+                      WHERE inline_work_output >= 0 AND run_id = wanted.value
                     ))
                     FROM json_each(${encodeIdList(runIds)}) AS wanted
                   )`
@@ -7486,8 +7512,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const keys = yield* sql<{ readonly rowid: number; readonly bytes: number }>`
           SELECT rowid, octet_length(payload_json) AS bytes
           FROM orchestration_v2_projection_turn_items
-            ${mode === "turn-start" && runIds !== undefined ? sql`INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx` : sql``}
-          WHERE thread_id = ${threadId}
+            ${mode === "turn-start" && runIds !== undefined ? sql`INDEXED BY orchestration_v2_projection_turn_items_fold_run_idx` : sql``}
+          WHERE inline_work_output >= 0 AND thread_id = ${threadId}
             ${mode === "turn-start" ? sql`AND type IN ${sql.literal(HANDOFF_HISTORY_ITEM_TYPES_LIST)}` : yield* knownTurnItemsOnly(threadId)}
             ${runIds === undefined ? sql`` : turnItemRunIdsMatch(threadId, runIds)}
           ORDER BY ${runIds === undefined ? sql`ordinal` : sql`+ordinal`} ASC, turn_item_id ASC
@@ -7526,8 +7552,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       function* (threadId, runId, nodeId) {
         const rows = yield* sql<PayloadRow>`
           SELECT payload_json FROM orchestration_v2_projection_turn_items
-            INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx
-          WHERE thread_id = ${threadId} AND type = 'error'
+            INDEXED BY orchestration_v2_projection_turn_items_fold_run_idx
+          WHERE inline_work_output >= 0 AND thread_id = ${threadId} AND type = 'error'
             AND run_id = ${runId} AND node_id IS ${nodeId}
           ORDER BY ordinal ASC, turn_item_id ASC
         `;
@@ -9043,7 +9069,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       );
     const getNextTurnItemOrdinal: ProjectionStoreV2Shape["getNextTurnItemOrdinal"] = (threadId) =>
       sql<{ ordinal: number | null }>`SELECT MAX(ordinal) AS ordinal
-        FROM orchestration_v2_projection_turn_items WHERE thread_id = ${threadId}`.pipe(
+        FROM orchestration_v2_projection_turn_items
+        WHERE inline_work_output >= 0 AND thread_id = ${threadId}`.pipe(
         Effect.map((rows) => (rows[0]?.ordinal ?? 0) + 1),
         Effect.mapError(controlReadError(threadId)),
       );
@@ -9986,8 +10013,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               SELECT ${candidateColumns}
               FROM json_each(${encodeIdList(rolledBack)}) AS wanted
               CROSS JOIN orchestration_v2_projection_turn_items AS item
-                INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx
-                ON item.thread_id = ${threadId} AND item.run_id = wanted.value
+                INDEXED BY orchestration_v2_projection_turn_items_fold_run_idx
+                ON item.inline_work_output >= 0 AND item.thread_id = ${threadId} AND item.run_id = wanted.value
                 ${yield* knownTurnItemsOnly(threadId, "item.type")}`,
         heldInput.length + steered.length === 0
           ? Effect.succeed([])
@@ -10053,12 +10080,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 + (
                   SELECT COUNT(*)
                   FROM orchestration_v2_projection_turn_items
-                  WHERE thread_id = ${threadId}
+                  WHERE inline_work_output >= 0 AND thread_id = ${threadId}
                     AND ordinal >= ${fineBucket * ORDINAL_FINE_BUCKET_SIZE} AND ${exactBefore}
                 ) AS count`
           : yield* sql<{ count: number }>`
               SELECT COUNT(*) AS count FROM orchestration_v2_projection_turn_items
-              WHERE thread_id = ${threadId} AND ${exactBefore}`;
+              WHERE inline_work_output >= 0 AND thread_id = ${threadId} AND ${exactBefore}`;
         const hiddenBefore = hidden.filter(
           (row) =>
             row.ordinal < ordinal ||
@@ -10139,7 +10166,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           WHERE input.thread_id = ${local.records.thread.id}
             AND input.ordinal >= (
               SELECT MIN(ordinal) FROM orchestration_v2_projection_turn_items
-              WHERE run_id = wanted.value
+              WHERE inline_work_output >= 0 AND run_id = wanted.value
             )
             AND input.ordinal < ${ordinal}
             AND input.type NOT IN ${CONVERSATION_INDEX_EXCLUDED_TYPES}
@@ -10251,7 +10278,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const rowsBelow = (ordinal: number, count: number) =>
           sql<{ ordinal: number }>`
             SELECT ordinal FROM orchestration_v2_projection_turn_items
-            WHERE thread_id = ${threadId} AND ordinal < ${ordinal}
+            WHERE inline_work_output >= 0 AND thread_id = ${threadId} AND ordinal < ${ordinal}
             ORDER BY ordinal DESC LIMIT 1 OFFSET ${count - 1}`.pipe(
             Effect.map((rows) => rows[0]?.ordinal ?? null),
           );
@@ -10289,9 +10316,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 SELECT MIN(run.lower) AS lower, MAX(run.higher) AS higher FROM (
                   SELECT
                     (SELECT MIN(ordinal) FROM orchestration_v2_projection_turn_items
-                      WHERE run_id = wanted.value) AS lower,
+                      WHERE inline_work_output >= 0 AND run_id = wanted.value) AS lower,
                     (SELECT MAX(ordinal) FROM orchestration_v2_projection_turn_items
-                      WHERE run_id = wanted.value) AS higher
+                      WHERE inline_work_output >= 0 AND run_id = wanted.value) AS higher
                   FROM json_each(${runs}) AS wanted
                 ) AS run`;
               if (extent !== undefined && lower !== null && extent.lower < lower) {
@@ -10726,7 +10753,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const [between] = yield* sql<{ rows: number }>`
           SELECT COUNT(*) AS rows FROM (
             SELECT 1 FROM orchestration_v2_projection_turn_items
-            WHERE thread_id = ${threadId} AND ordinal > ${target} AND ordinal < ${from} ${knownItems}
+            WHERE inline_work_output >= 0 AND thread_id = ${threadId} AND ordinal > ${target} AND ordinal < ${from} ${knownItems}
             LIMIT ${THREAD_HISTORY_DETACH_MIN_ROWS + 1}
           )`;
         if ((between?.rows ?? 0) <= THREAD_HISTORY_DETACH_MIN_ROWS) return null;
@@ -10735,7 +10762,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const rowPast = (rows: number) =>
           sql<{ id: string; ordinal: number }>`
             SELECT turn_item_id AS id, ordinal FROM orchestration_v2_projection_turn_items
-            WHERE thread_id = ${threadId} AND ordinal > ${target} AND ordinal < ${from} ${knownItems}
+            WHERE inline_work_output >= 0 AND thread_id = ${threadId} AND ordinal > ${target} AND ordinal < ${from} ${knownItems}
             ORDER BY ordinal LIMIT 1 OFFSET ${rows}`.pipe(Effect.map((found) => found[0]));
         const lead = yield* rowPast(THREAD_HISTORY_DETACHED_LEAD_ROWS);
         const near = yield* rowPast(THREAD_HISTORY_DETACHED_TRAILING_ROWS);
@@ -10758,7 +10785,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ? []
             : yield* sql<{ rows: number }>`
                 SELECT COUNT(*) AS rows FROM orchestration_v2_projection_turn_items
-                WHERE thread_id = ${threadId} AND ordinal > ${target} AND ordinal < ${turn.ordinal}
+                WHERE inline_work_output >= 0 AND thread_id = ${threadId} AND ordinal > ${target} AND ordinal < ${turn.ordinal}
                   ${knownItems}`;
         const primary =
           turn !== undefined &&
@@ -10861,7 +10888,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ? sql``
           : sql`AND turn_item_id NOT IN (SELECT value FROM json_each(${encodeIdList(hiddenIds)}))`;
       const allItems = sql`FROM orchestration_v2_projection_turn_items
-        WHERE thread_id = ${threadId} ${visible}`;
+        WHERE inline_work_output >= 0 AND thread_id = ${threadId} ${visible}`;
       const activity = options.view === "activity";
       const matches = activity
         ? allItems
@@ -11197,7 +11224,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             AND ${isIdleCompactionMessage("prompt")}
         ) AND NOT EXISTS (
           SELECT 1 FROM orchestration_v2_projection_turn_items compaction
-          WHERE compaction.thread_id = ${run}.thread_id AND compaction.run_id = ${run}.run_id
+            INDEXED BY orchestration_v2_projection_turn_items_fold_run_idx
+          WHERE compaction.inline_work_output >= 0 AND compaction.thread_id = ${run}.thread_id AND compaction.run_id = ${run}.run_id
             AND compaction.type = 'compaction'
             AND compaction.status = 'failed'
         )
@@ -11295,7 +11323,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             'output', json(shown.payload_json -> '$.output')
           ))
           FROM orchestration_v2_projection_turn_items shown
-          WHERE shown.run_id = ${run}.run_id
+          WHERE shown.inline_work_output >= 0 AND shown.run_id = ${run}.run_id
             AND shown.inline_work_output = 1
             AND shown.type = 'dynamic_tool'
             AND shown.status = 'completed'
@@ -11452,11 +11480,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               (
                 SELECT secret.payload_json
                 -- Keep runs outermost and read only live items, so a running run's settled
-                -- history is never fetched. The status IN term must match active_run_idx exactly.
+                -- history is never fetched. The status IN term must match active_ordinal_idx exactly.
                 FROM orchestration_v2_projection_runs r
                   INDEXED BY orchestration_v2_projection_runs_thread_status_idx
                 CROSS JOIN orchestration_v2_projection_turn_items secret
-                  INDEXED BY orchestration_v2_projection_turn_items_active_run_idx
+                  INDEXED BY orchestration_v2_projection_turn_items_active_ordinal_idx
                 WHERE r.thread_id = t.thread_id
                   AND r.status IN ('preparing', 'starting', 'running', 'waiting')
                   AND secret.thread_id = t.thread_id AND secret.run_id = r.run_id
@@ -11830,14 +11858,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ? sql``
           : sql`
         -- Preserve the pending-item partial index; read other work only from running runs.
-        -- The run lookup supplies thread_id so live items seek active_run_idx instead of
+        -- The run lookup supplies thread_id so live items seek active_ordinal_idx instead of
         -- walking every settled item of the run. Its status IN term must match the index exactly.
         UNION ALL
         SELECT i.thread_id, i.payload_json, NULL AS owning_provider_instance_id
         FROM (SELECT DISTINCT value FROM json_each(${encodeIdList(activeRunIds)})) active
         CROSS JOIN orchestration_v2_projection_runs active_run ON active_run.run_id = active.value
         CROSS JOIN orchestration_v2_projection_turn_items i
-          INDEXED BY orchestration_v2_projection_turn_items_active_run_idx
+          INDEXED BY orchestration_v2_projection_turn_items_active_ordinal_idx
           ON i.thread_id = active_run.thread_id AND i.run_id = active_run.run_id
         WHERE i.status IN ('pending', 'running', 'waiting')
           AND i.type IN ('file_change', 'file_search', 'web_search', 'compaction')

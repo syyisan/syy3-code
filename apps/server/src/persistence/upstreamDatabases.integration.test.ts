@@ -713,6 +713,45 @@ const UPSTREAM_TAIL: ReadonlyArray<readonly [id: number, name: string, sql: stri
        thread_id, provider_instance_id, (completed_at IS NULL) DESC, completed_at DESC, ordinal DESC, run_id DESC
      );`,
   ],
+  [
+    193,
+    "FewerTurnItemIndexes",
+    `DROP INDEX IF EXISTS orchestration_v2_projection_turn_items_thread_ordinal_idx;
+     DROP INDEX IF EXISTS orchestration_v2_projection_turn_items_run_ordinal_idx;
+     DROP INDEX IF EXISTS orchestration_v2_projection_turn_items_thread_run_idx;
+     DROP INDEX IF EXISTS orchestration_v2_projection_turn_items_active_run_idx;
+     DROP INDEX IF EXISTS orchestration_v2_projection_turn_items_recovery_idx;
+     DROP TRIGGER IF EXISTS orchestration_v2_thread_item_counts_run_insert;
+     DROP TRIGGER IF EXISTS orchestration_v2_thread_item_counts_run_delete;
+     CREATE TRIGGER orchestration_v2_thread_item_counts_run_insert
+     AFTER INSERT ON orchestration_v2_projection_runs
+     BEGIN
+     INSERT INTO orchestration_v2_projection_thread_item_counts (thread_id, item_count)
+     SELECT thread_id, COUNT(*)
+     FROM orchestration_v2_projection_turn_items
+     WHERE inline_work_output >= 0 AND run_id = new.run_id
+     GROUP BY thread_id
+     ON CONFLICT (thread_id) DO UPDATE SET item_count = item_count + excluded.item_count;
+     END;
+     CREATE TRIGGER orchestration_v2_thread_item_counts_run_delete
+     AFTER DELETE ON orchestration_v2_projection_runs
+     BEGIN
+     UPDATE orchestration_v2_projection_thread_item_counts
+     SET item_count = item_count - (
+     SELECT COUNT(*)
+     FROM orchestration_v2_projection_turn_items item
+     WHERE item.inline_work_output >= 0 AND item.run_id = old.run_id
+     AND item.thread_id = orchestration_v2_projection_thread_item_counts.thread_id
+     )
+     WHERE thread_id IN (
+     SELECT thread_id FROM orchestration_v2_projection_turn_items WHERE inline_work_output >= 0 AND run_id = old.run_id
+     );
+     DELETE FROM orchestration_v2_projection_thread_item_counts
+     WHERE item_count <= 0 AND thread_id IN (
+     SELECT thread_id FROM orchestration_v2_projection_turn_items WHERE inline_work_output >= 0 AND run_id = old.run_id
+     );
+     END;`,
+  ],
 ];
 
 const applyUpstreamTail = (db: NodeSqlite.DatabaseSync, through: number) => {
@@ -1078,7 +1117,7 @@ describe("databases upstream releases created", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect.each([184, 185, 186, 187, 188, 189, 190, 191, 192])(
+  it.effect.each([184, 185, 186, 187, 188, 189, 190, 191, 192, 193])(
     "a database upstream migrated through %i runs each migration once, and the next start none",
     (through) =>
       Effect.gen(function* () {
@@ -1146,7 +1185,7 @@ describe("databases upstream releases created", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("a populated database at 203 takes 204 to 206, and a second run changes nothing", () =>
+  it.effect("a populated database at 203 takes 204 and up, and a second run changes nothing", () =>
     Effect.gen(function* () {
       const { file } = yield* upstreamDatabase(newest);
       const open = SqlitePersistence.layerFromPath(file);
@@ -1162,6 +1201,12 @@ describe("databases upstream releases created", () => {
             SELECT * FROM orchestration_v2_projection_subagents ORDER BY subagent_id
           `,
           ledger: yield* sql`SELECT migration_id, name FROM effect_sql_migrations ORDER BY 1`,
+          items: yield* sql`
+            SELECT * FROM orchestration_v2_projection_turn_items ORDER BY turn_item_id
+          `,
+          itemCounts: yield* sql`
+            SELECT * FROM orchestration_v2_projection_thread_item_counts ORDER BY thread_id
+          `,
           indexes: yield* indexes,
         };
       }).pipe(Effect.provide(open));

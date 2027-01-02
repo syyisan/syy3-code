@@ -98,8 +98,8 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
           // Its ordinal is taken all the same.
           const lastStored = sql`(
               SELECT ordinal FROM orchestration_v2_projection_turn_items
-                INDEXED BY orchestration_v2_projection_turn_items_thread_ordinal_idx
-              WHERE thread_id = ${threadId}
+                INDEXED BY orchestration_v2_projection_turn_items_window_ordinal_idx
+              WHERE inline_work_output >= 0 AND thread_id = ${threadId}
                 AND ordinal >= ${lowerBound}
                 AND ordinal <= ${upperBound}
                 AND turn_item_id <> ${turnItemId}
@@ -115,8 +115,8 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
                   AND ordinal >= ${lowerBound} AND ordinal <= ${upperBound}
                 UNION
                 SELECT ordinal FROM orchestration_v2_projection_turn_items
-                  INDEXED BY orchestration_v2_projection_turn_items_thread_ordinal_idx
-                WHERE thread_id = ${threadId} AND turn_item_id <> ${turnItemId}
+                  INDEXED BY orchestration_v2_projection_turn_items_window_ordinal_idx
+                WHERE inline_work_output >= 0 AND thread_id = ${threadId} AND turn_item_id <> ${turnItemId}
                   AND ordinal >= ${lowerBound} AND ordinal <= ${upperBound}
               )
               SELECT candidate FROM (
@@ -143,8 +143,8 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
               ? sql`CASE WHEN COALESCE(MIN(ordinal), ${upperBound}) > ${lowerBound}
                   AND NOT EXISTS (
                     SELECT 1 FROM orchestration_v2_projection_turn_items
-                      INDEXED BY orchestration_v2_projection_turn_items_thread_ordinal_idx
-                    WHERE thread_id = ${threadId} AND ordinal = ${lowerBound}
+                      INDEXED BY orchestration_v2_projection_turn_items_window_ordinal_idx
+                    WHERE inline_work_output >= 0 AND thread_id = ${threadId} AND ordinal = ${lowerBound}
                       AND turn_item_id <> ${turnItemId}
                   ) THEN ${lowerBound} ELSE ${append(whenFull)} END`
               : append(whenFull);
