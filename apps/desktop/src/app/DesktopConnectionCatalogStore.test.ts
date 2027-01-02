@@ -259,7 +259,7 @@ describe("DesktopConnectionCatalogStore", () => {
     ),
   );
 
-  it.effect("surfaces malformed catalog documents without deleting them", () =>
+  it.effect("reads a malformed catalog document as empty without deleting it", () =>
     withStore(
       Effect.gen(function* () {
         const path = yield* Path.Path;
@@ -270,13 +270,7 @@ describe("DesktopConnectionCatalogStore", () => {
         yield* fileSystem.makeDirectory(environment.stateDir, { recursive: true });
         yield* fileSystem.writeFileString(catalogPath, "{not-json");
 
-        const error = yield* store.get.pipe(Effect.flip);
-        assert.instanceOf(
-          error,
-          DesktopConnectionCatalogStore.DesktopConnectionCatalogStoreDocumentDecodeError,
-        );
-        assert.equal(error.catalogPath, catalogPath);
-        assert.exists(error.cause);
+        assert.deepStrictEqual(yield* store.get, Option.none());
         assert.equal(yield* fileSystem.readFileString(catalogPath), "{not-json");
       }),
     ),
@@ -502,5 +496,45 @@ describe("DesktopConnectionCatalogStore", () => {
       assert.isTrue(backups[0]?.endsWith(".undecryptable"));
       assert.deepStrictEqual(yield* store.get, Option.some(emptyCatalog));
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("starts empty and saves again after power loss zero-fills the catalog", () =>
+    withStore(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const environment = yield* DesktopEnvironment.DesktopEnvironment;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore;
+        const catalogPath = path.join(environment.stateDir, "connection-catalog.json");
+        yield* fileSystem.makeDirectory(environment.stateDir, { recursive: true });
+        // A legacy record the user removed after migrating must not come back.
+        yield* fileSystem.writeFileString(
+          environment.savedEnvironmentRegistryPath,
+          yield* encodeLegacySavedEnvironments({
+            version: 1,
+            records: [
+              {
+                environmentId: "removed-environment",
+                label: "Removed",
+                httpBaseUrl: "https://relay.example.com/",
+                wsBaseUrl: "wss://relay.example.com/",
+                createdAt: "2026-06-01T00:00:00.000Z",
+                lastConnectedAt: null,
+                relayManaged: { relayUrl: "https://relay-control.example.com/" },
+              },
+            ],
+          }),
+        );
+        const damaged = "\0".repeat(512);
+        yield* fileSystem.writeFileString(catalogPath, damaged);
+
+        assert.deepStrictEqual(yield* store.get, Option.none());
+        assert.deepStrictEqual(yield* store.get, Option.none());
+
+        assert.isTrue(yield* store.set(emptyCatalog));
+        assert.deepStrictEqual(yield* store.get, Option.some(emptyCatalog));
+        assert.isNotEmpty(yield* savedFilesHolding(environment.stateDir, damaged));
+      }),
+    ),
   );
 });
