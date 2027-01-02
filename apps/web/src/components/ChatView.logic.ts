@@ -1271,7 +1271,7 @@ export function hasServerAcknowledgedLocalDispatch(input: {
 // Window return puts the caret in the composer unless focus or a selection is deliberate: another
 // text field, a terminal, an open dialog, menu, or popup, a region, timeline, or sidebar row reached
 // from the keyboard, a region with its own keys (aria-keyshortcuts), or selected text the composer
-// would clear. A plain focused button or a clicked row yields to the composer.
+// would clear. A plain focused button, a clicked row or a clicked banner list yields to the composer.
 export function shouldRefocusComposerOnWindowFocus(
   activeElement: (Element & { isContentEditable?: boolean }) | null,
   selection: Pick<Selection, "isCollapsed"> | null,
@@ -1293,7 +1293,7 @@ export function shouldRefocusComposerOnWindowFocus(
   }
   return (
     activeElement.closest(
-      '[data-workspace-keyboard-focus], [data-sidebar-row]:focus-visible, [role="dialog"], [role="alertdialog"], [role="application"], [role="menu"], [role="listbox"], [data-slot$="-popup"], [data-terminal-owner], [aria-keyshortcuts]',
+      '[data-workspace-keyboard-focus], [data-sidebar-row]:focus-visible, [role="dialog"], [role="alertdialog"], [role="application"], [role="menu"], [role="listbox"], [data-slot$="-popup"], [data-terminal-owner], [aria-keyshortcuts]:not([data-slot="composer-banner"] *), [aria-keyshortcuts]:focus-visible',
     ) === null
   );
 }
