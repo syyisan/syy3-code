@@ -49,9 +49,7 @@ export const SKILL_MENTION_PATTERN = new RegExp(
 );
 
 /** Items that overlap none of the `excluded` ranges, in their original order. */
-function excludeOverlappingRanges<
-  T extends { readonly start: number; readonly end: number },
->(
+function excludeOverlappingRanges<T extends { readonly start: number; readonly end: number }>(
   items: ReadonlyArray<T>,
   excluded: ReadonlyArray<{ readonly start: number; readonly end: number }>,
 ): T[] {

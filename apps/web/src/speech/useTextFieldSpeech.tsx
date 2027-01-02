@@ -65,8 +65,7 @@ export function useTextFieldSpeech(input: {
     keybindings,
     speech,
     disabled:
-      input.disabled === true ||
-      (input.startDisabled === true && !speech.destinationDisconnected),
+      input.disabled === true || (input.startDisabled === true && !speech.destinationDisconnected),
     terminalOpen: false,
     targetRef: input.textareaRef,
   });

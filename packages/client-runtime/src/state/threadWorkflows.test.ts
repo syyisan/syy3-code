@@ -165,14 +165,17 @@ describe("thread workflows", () => {
     ["preparing its worktree", "preparing", { type: "worktree" }, true],
     ["preparing without a worktree", "preparing", undefined, false],
     ["running in its worktree", "running", { type: "worktree" }, false],
-  ] as const)("reports a run %s as awaiting the worktree: %#", (_, status, preparation, expected) => {
-    const projection = {
-      runs: [{ id: "run", status, ordinal: 1, workspacePreparation: preparation }],
-    } as unknown as OrchestrationV2ThreadProjection;
+  ] as const)(
+    "reports a run %s as awaiting the worktree: %#",
+    (_, status, preparation, expected) => {
+      const projection = {
+        runs: [{ id: "run", status, ordinal: 1, workspacePreparation: preparation }],
+      } as unknown as OrchestrationV2ThreadProjection;
 
-    expect(threadProviderSwitchAwaitsWorktree(projection)).toBe(expected);
-    expect(threadProviderSwitchAwaitsWorktree(null)).toBe(false);
-  });
+      expect(threadProviderSwitchAwaitsWorktree(projection)).toBe(expected);
+      expect(threadProviderSwitchAwaitsWorktree(null)).toBe(false);
+    },
+  );
 
   it("sorts queued messages and gates promotion from capabilities", () => {
     const state = deriveThreadQueueWorkflowState({
