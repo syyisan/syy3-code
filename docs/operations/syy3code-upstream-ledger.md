@@ -438,6 +438,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1176 タイムライン、サイドバー、コマンドパレット（1 本目）](upstream-ledger/syy3-1176-timeline-a.md)
 - [#1176 タイムライン、サイドバー、コマンドパレット（2 本目）](upstream-ledger/syy3-1176-timeline-b.md)
 - [#1176 タイムライン、サイドバー、コマンドパレット（3 本目）](upstream-ledger/syy3-1176-timeline-c.md)
+- [#1177 設定、予約タスク、テーマ、翻訳（1 本目）](upstream-ledger/syy3-1177-settings-a.md)
 - [#1299 組 1: 書いた文や録音が消える不具合](upstream-ledger/syy3-1299-composer-a.md)
 - [#1299 組 2: 入力欄の小さい不具合（ショートカット・候補表示）](upstream-ledger/syy3-1299-composer-b.md)
 - [#1299 組 P: 入力欄の記法・貼り付け・引用・音声](upstream-ledger/syy3-1299-composer-d.md)
