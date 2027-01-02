@@ -9,7 +9,6 @@ import {
   ProviderSetupError,
   type ProviderSetupInput,
 } from "@t3tools/contracts";
-import { resolveCommandPath } from "@t3tools/shared/shell";
 import type { VendorCliInstallDriver } from "@t3tools/shared/vendorCliInstall";
 import { AutomaticCheck } from "@t3tools/provider-core/server/managedProvider";
 import * as Context from "effect/Context";
@@ -24,6 +23,7 @@ import * as Stream from "effect/Stream";
 import * as CodexInstallation from "./CodexInstallation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
+import { customBinaryPaths } from "./managedRelease.ts";
 import { deriveProviderInstanceConfigMap } from "./ProviderInstanceRegistryHydration.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
@@ -37,7 +37,6 @@ import { APP_NAME } from "@t3tools/shared/appIdentity";
 const ANTIGRAVITY = ProviderDriverKind.make("antigravity");
 const CODEX = ProviderDriverKind.make("codex");
 const CLAUDE = ProviderDriverKind.make("claudeAgent");
-const hasBinaryPath = Schema.is(Schema.Struct({ binaryPath: Schema.String }));
 const decodeCodexSettings = Schema.decodeUnknownEffect(CodexSettings);
 const decodeAntigravitySettings = Schema.decodeUnknownEffect(AntigravitySettings);
 const decodeClaudeSettings = Schema.decodeUnknownEffect(ClaudeSettings);
@@ -377,24 +376,20 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
       });
     }
     const entries = yield* readEntries(input.instanceId, "remove-install");
-    const protectedPaths = yield* Effect.forEach(
-      Object.values(entries),
-      Effect.fnUntraced(function* (entry) {
-        if (!hasBinaryPath(entry.config) || !entry.config.binaryPath.trim()) {
-          return [];
-        }
-        const binaryPath = entry.config.binaryPath.trim();
-        const resolved = yield* resolveCommandPath(binaryPath, {
-          env: yield* mergeProviderInstanceEnvironment(entry.environment),
-        }).pipe(
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-          Effect.provideService(Path.Path, path),
-        );
-        return resolved === null ? [binaryPath] : [binaryPath, resolved];
-      }),
+    const protectedPaths = yield* customBinaryPaths(entries).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
     );
+    if (protectedPaths === null) {
+      return yield* new ProviderSetupError({
+        instanceId: input.instanceId,
+        operation: "remove-install",
+        detail:
+          "A provider instance finds its command through a secret PATH. Set its full executable path before removing this runtime.",
+      });
+    }
     const state = yield* route
-      .remove(protectedPaths.flat())
+      .remove(protectedPaths)
       .pipe(Effect.mapError(failure(input.instanceId)));
     yield* refreshDriverInstances(driver);
     return state;

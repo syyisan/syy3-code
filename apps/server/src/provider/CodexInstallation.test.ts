@@ -835,6 +835,36 @@ it.effect("updates a managed install to OpenAI's newest release and never downgr
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+it.effect("asks before deleting a superseded release, and keeps all without active.json", () =>
+  Effect.gen(function* () {
+    const digest = yield* Digest.Digest;
+    const checksum = Hex.encode(
+      yield* digest.digest(Digest.sha256, upstreamArchive).pipe(Effect.orDie),
+    );
+    const asked = yield* Queue.unbounded<ReadonlyArray<string>>();
+    const deleteUnusedReleases = (superseded: ReadonlyArray<string>) =>
+      Queue.offer(asked, superseded).pipe(Effect.asVoid);
+    const h = yield* makeHarness({
+      responses: upstreamResponses(checksum),
+      options: { deleteUnusedReleases },
+    });
+    yield* h.installation.start;
+    yield* terminalState(h.installation);
+    expect(yield* Queue.take(asked)).toEqual([]);
+    const previous = (yield* h.installation.resolve()).managedVersionDirectory!;
+    yield* h.installation.checkForUpdate;
+    yield* h.installation.start;
+    yield* terminalState(h.installation);
+    expect(yield* Queue.take(asked)).toEqual([previous]);
+    expect(yield* h.fs.exists(previous)).toBe(true);
+
+    yield* h.fs.remove(`${h.installation.managedDirectory}/active.json`);
+    yield* makeHarness({ baseDir: h.baseDir });
+    expect(yield* h.fs.exists(previous)).toBe(true);
+    expect(yield* h.fs.exists(`${h.installation.managedDirectory}/${upstreamVersion}`)).toBe(true);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
 it.effect("keeps the managed install when an update fails its published checksum", () =>
   Effect.gen(function* () {
     const h = yield* makeHarness({ responses: upstreamResponses("f".repeat(64)) });
