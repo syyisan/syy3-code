@@ -33,7 +33,7 @@ import { useThreadSelectionStore } from "../threadSelectionStore";
 import type { Project } from "../types";
 import { THREAD_CONTEXT_DROP_EVENT, threadContextDropTargetProps } from "./chat/threadContextDrag";
 import Sidebar from "./Sidebar";
-import { SidebarProvider } from "./ui/sidebar";
+import { Sidebar as SidebarFrame, SidebarProvider, SidebarTrigger } from "./ui/sidebar";
 
 vi.mock("../state/entities", { spy: true });
 vi.mock("../state/environments", { spy: true });
@@ -82,10 +82,10 @@ const grouped = { group: { id: "group-1", name: "Batch" } } as Partial<Environme
 const keyOf = (shell: EnvironmentThreadShell) =>
   scopedThreadKey(scopeThreadRef(shell.environmentId, shell.id));
 
-async function mountSidebar(initial: readonly EnvironmentThreadShell[]) {
+async function mountSidebar(initial: readonly EnvironmentThreadShell[], narrow = false) {
   await using stack = new AsyncDisposableStack();
   const { innerWidth, innerHeight } = window;
-  await page.viewport(1200, 900);
+  await page.viewport(narrow ? 390 : 1200, 900);
   stack.defer(() => page.viewport(innerWidth, innerHeight));
   const settings = getClientSettings();
   stack.defer(() => __setClientSettingsForTests(settings));
@@ -120,11 +120,17 @@ async function mountSidebar(initial: readonly EnvironmentThreadShell[]) {
     localStorage.removeItem("t3code:sidebar:collapsed-groups");
     localStorage.removeItem("t3code:sidebar:settled-shelf-expanded");
   });
+  const list = <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />;
   const tree = () => (
     <SidebarProvider>
-      <div style={{ width: 300 }}>
-        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
-      </div>
+      {narrow ? (
+        <>
+          <SidebarFrame>{list}</SidebarFrame>
+          <SidebarTrigger />
+        </>
+      ) : (
+        <div style={{ width: 300 }}>{list}</div>
+      )}
       <div
         {...threadContextDropTargetProps()}
         data-testid="composer"
@@ -135,7 +141,7 @@ async function mountSidebar(initial: readonly EnvironmentThreadShell[]) {
   const screen = stack.use(await render(tree(), { router: "/" }));
   const cleanup = stack.move();
   const row = (shell: EnvironmentThreadShell) =>
-    screen.container.querySelector<HTMLElement>(`[data-sidebar-row="${keyOf(shell)}"]`);
+    document.querySelector<HTMLElement>(`[data-sidebar-row="${keyOf(shell)}"]`);
   return {
     screen,
     command,
@@ -277,3 +283,22 @@ it("keeps the typed title when a rename's row moves to another section", async (
   await userEvent.keyboard("!");
   await expect.element(input).toHaveValue("Draft!");
 });
+
+it.each(["{Enter}", "{Escape}"])(
+  "returns focus to the row after %s ends a rename in the narrow sidebar",
+  async (finish) => {
+    const renamed = thread("Old title");
+    await using sidebar = await mountSidebar([shown, renamed], true);
+    await userEvent.click(sidebar.screen.getByRole("button", { name: "Toggle Sidebar" }));
+    await vi.waitFor(() => expect(sidebar.row(renamed)).not.toBeNull());
+    const row = page.elementLocator(sidebar.row(renamed)!);
+    await expect.element(row).toBeVisible();
+    await act(() => sidebar.row(renamed)!.focus());
+    await userEvent.keyboard("{F2}");
+    const input = page.getByRole("textbox", { name: "Thread title" });
+    await expect.element(input).toHaveFocus();
+    await userEvent.keyboard(finish);
+    await expect.element(input).not.toBeInTheDocument();
+    await expect.element(row).toHaveFocus();
+  },
+);
