@@ -725,6 +725,7 @@ describe("PreviewManager", () => {
                 loadFailed: () => {},
                 humanStartedDownload: () => true,
                 agentLedPage: () => false,
+                pressedLocally: () => true,
                 personTookPage: () => {},
                 placeDownload: (_source, item, copy) => {
                   if (copy) copies.push(copy(item.getSavePath(), item.getFilename()));
@@ -3252,6 +3253,41 @@ describe("PreviewManager", () => {
           ]);
           yield* TestClock.adjust(750);
           expect(controllers).toEqual(["human", "none"]);
+        }),
+      ),
+  );
+
+  effectIt.effect.each([
+    { focused: false, button: 0, asks: true },
+    { focused: true, button: 0, asks: false },
+    { focused: false, button: 3, asks: false },
+  ])(
+    "asks a clicked page without a focused frame to report its focus (focused: $focused, button: $button)",
+    ({ focused, button, asks }) =>
+      withManager((manager) =>
+        Effect.gen(function* () {
+          let humanInput: ((input: unknown) => void) | undefined;
+          const contents = Object.assign(
+            makeTestPreviewWebContents(async () => ({
+              toJPEG: () => Buffer.from("frame"),
+              getSize: () => ({ width: 800, height: 600 }),
+            })),
+            { focusedFrame: focused ? {} : null },
+          );
+          contents.ipc.on = (channel, callback) => {
+            if (channel === "preview:human-input")
+              humanInput = (input) => callback({} as Electron.IpcMainEvent, input);
+            return contents.ipc;
+          };
+          fromId.mockReturnValue(contents);
+          yield* manager.createTab("tab_focus");
+          yield* manager.registerWebview("tab_focus", 42);
+
+          humanInput?.({ kind: "pointer", x: 10, y: 20, button });
+
+          expect(
+            webviewSend.mock.calls.some(([channel]) => channel === "preview:report-focus"),
+          ).toBe(asks);
         }),
       ),
   );
