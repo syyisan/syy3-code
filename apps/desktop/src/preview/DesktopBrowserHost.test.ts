@@ -819,6 +819,93 @@ describe("DesktopBrowserHost", () => {
     }),
   );
 
+  it.effect.each([true, false])(
+    "clears a clipped capture's viewport when its page navigates (clipped: %s)",
+    (clipped) =>
+      Effect.gen(function* () {
+        const host = yield* makeDrawnHost;
+        const debuggee = makeDebuggee();
+        host.attach(key, debuggee.tab);
+        yield* host.handleCommandLine(
+          encodeJson({
+            type: "cdp",
+            ...key,
+            message: encodeJson({
+              id: 1,
+              method: "Page.captureScreenshot",
+              sessionId: "t3-preview-page",
+              params: clipped ? { clip: { x: 0, y: 0, width: 10, height: 10, scale: 1 } } : {},
+            }),
+          }),
+        );
+        yield* settle;
+
+        debuggee.navigate();
+
+        expect(debuggee.methods.includes("Emulation.clearDeviceMetricsOverride")).toBe(clipped);
+      }),
+  );
+
+  it.effect("prods a hidden guest's first wait in a new document soon", () =>
+    Effect.gen(function* () {
+      const host = yield* makeDrawnHost;
+      const debuggee = makeDebuggee({ drawsOnlyWhenCaptured: () => true });
+      host.attach(key, debuggee.tab);
+      const replies = yield* watchReplies(host);
+      const wait = Effect.fnUntraced(function* (id: number, prodded: number) {
+        yield* command(host, id, "Runtime.evaluate");
+        yield* settle;
+        yield* TestClock.adjust("25 millis");
+        expect(debuggee.nativeCaptures()).toBe(prodded);
+        yield* TestClock.adjust("225 millis");
+        expect(yield* Queue.take(replies)).toBe(id);
+      });
+
+      yield* wait(1, 1);
+      // The document has drawn by now, so a later wait is prodded at the usual pace.
+      yield* wait(2, 1);
+      debuggee.navigate();
+      yield* wait(3, 3);
+    }),
+  );
+
+  it.effect("tells a person's press at this window from a relayed one", () =>
+    Effect.gen(function* () {
+      const host = yield* makeDrawnHost;
+      const debuggee = makeDebuggee();
+      host.attach(key, debuggee.tab);
+      const { webContents } = debuggee.tab;
+      const press = () =>
+        (webContents as unknown as NodeEvents.EventEmitter).emit(
+          "input-event",
+          {},
+          {
+            type: "mouseDown",
+          },
+        );
+      expect(host.pressedLocally(webContents)).toBe(false);
+
+      press();
+      expect(host.pressedLocally(webContents)).toBe(true);
+
+      yield* host.handleCommandLine(
+        encodeJson({
+          type: "cdp",
+          ...key,
+          message: encodeJson({
+            id: 1,
+            method: "Input.dispatchMouseEvent",
+            params: { type: "mousePressed", x: 1, y: 1 },
+            sessionId: "t3-preview-page",
+          }),
+        }),
+      );
+      yield* settle;
+      press();
+      expect(host.pressedLocally(webContents)).toBe(false);
+    }),
+  );
+
   it.effect("drops screenshots a released relay left waiting", () =>
     Effect.gen(function* () {
       const host = yield* makeDrawnHost;
@@ -830,12 +917,12 @@ describe("DesktopBrowserHost", () => {
       yield* settle;
       yield* host.handleCommandLine(encodeJson({ type: "release", ...key }));
       yield* command(host, 3, "Page.captureScreenshot");
-      expect(debuggee.sent).toEqual([1]);
+      expect(debuggee.sent.filter((id) => id !== undefined)).toEqual([1]);
 
       const sent = debuggee.nextSend();
       debuggee.release();
       yield* Effect.promise(() => sent);
-      expect(debuggee.sent).toEqual([1, 3]);
+      expect(debuggee.sent.filter((id) => id !== undefined)).toEqual([1, 3]);
     }),
   );
 
@@ -906,7 +993,7 @@ describe("DesktopBrowserHost", () => {
       // A command the old document never answers.
       yield* command(host, 2, "Page.captureScreenshot");
       yield* settle;
-      expect(debuggee.sent).toEqual([1, 2]);
+      expect(debuggee.sent.filter((id) => id !== undefined)).toEqual([1, 2]);
       debuggee.navigate();
       yield* TestClock.adjust("1 minute");
       expect(debuggee.focusEmulation).toEqual([true, false, true, false]);
@@ -2426,7 +2513,7 @@ describe("DesktopBrowserHost", () => {
       expect(
         send.mock.calls.filter(([method]) => method === "Target.setAutoAttach").at(-1)?.[1],
       ).toMatchObject({ autoAttach: false });
-      expect(send).toHaveBeenCalledWith("Page.stopScreencast");
+      expect(send).toHaveBeenCalledWith("Page.stopScreencast", undefined);
       expect(tabs[0]!.focusEmulation).toEqual([true, false]);
       expect(next).toMatchObject({ type: "cdp", ...keys[1] });
       expect(JSON.parse((next as { message: string }).message)).toMatchObject({
