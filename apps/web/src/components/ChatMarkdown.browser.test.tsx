@@ -1,6 +1,7 @@
 import { MISSING_FILE_ACCESS_MESSAGE } from "@t3tools/client-runtime/state/assets";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
+import { getTranslationsSnapshot, GTProvider } from "gt-react";
 import type { ComponentProps, ReactElement } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { commands, page, userEvent } from "vite-plus/test/browser";
@@ -28,6 +29,7 @@ import { MarkdownFindContext } from "./chat/markdownFindContext";
 import { HostImageUrlContext } from "./chat/hostImageUrl";
 import { getSyntaxHighlighterPromise } from "~/lib/syntaxHighlighting";
 import { markdownTree } from "../markdown/wordsHast";
+import { initializeI18n } from "../i18n/initializeI18n";
 
 const { workspaceSearch, filesystemMetadata } = vi.hoisted(() => ({
   workspaceSearch: vi.fn(),
@@ -1444,6 +1446,169 @@ describe("ChatMarkdown model mentions", () => {
     expect(item().textContent).toContain("Design");
     await screen.rerender(message());
     expect(item().textContent).toContain("$design");
+  });
+});
+
+// A footnote ties the blocks together, so each update parses the whole reply and reuses its nodes.
+describe("ChatMarkdown nodes reused while a reply streams", () => {
+  const reply = (text: string, props: Partial<ComponentProps<typeof ChatMarkdown>> = {}) => (
+    <ChatMarkdown cwd="/tmp/project" text={text} isStreaming {...props} />
+  );
+  const NOTE = "Noted[^n].\n\n[^n]: The note.\n\n";
+
+  it.each([
+    ["a fence", "Run `a.ts`:\n\n```sh\necho [x](y)\n```\n\nDone [z](src/z.ts).\n"],
+    ["a table", "| a | b |\n| - | - |\n| [x](src/x.ts) | `src/y.ts` |\n\nAfter **it**.\n"],
+    ["links", "See [docs](https://a.test/d), [x](/p/one/i.ts) and [y](/p/two/i.ts).\n"],
+    ["a late definition and footnote", "Use [ref][r] here[^z].\n\n[r]: src/r.ts\n[^z]: Last.\n"],
+    ["math", "So $x_1$ and\n\n$$\na + b\n$$\n\nholds.\n"],
+  ])("show %s as a reply opened at that point does", async (_, body) => {
+    setup();
+    settingsOverrides.mathRenderingEnabled = true;
+    await getSyntaxHighlighterPromise("sh");
+    const text = NOTE + body;
+    const steps: string[] = [];
+    for (let end = NOTE.length; end < text.length; end += 3) steps.push(text.slice(0, end));
+    steps.push(text);
+    const shown = (container: HTMLElement) =>
+      container.querySelector(".chat-markdown")!.innerHTML.replaceAll(/_r_\w+_/g, "id");
+    // Each opens alone and unmounts first, so the streamed reply below cannot share its nodes.
+    const opened: string[] = [];
+    for (const step of steps) {
+      await using screen = await render(reply(step));
+      opened.push(shown(screen.container));
+    }
+    await using streamed = await render(reply(""));
+    for (const [index, step] of steps.entries()) {
+      await streamed.rerender(reply(step));
+      expect(shown(streamed.container), step).toBe(opened[index]);
+    }
+  });
+
+  it("are checked for chips once, not again on each update", async () => {
+    setup();
+    const text = `${NOTE}${Array.from({ length: 40 }, (_, index) => `Plain paragraph ${index}.`).join("\n\n")}`;
+    await using screen = await render(reply(text));
+    const first = screen.getByText("Plain paragraph 0.").element();
+    modelMentionScans.count = 0;
+    await screen.rerender(reply(`${text}\n\nOne more`));
+    expect(modelMentionScans.count).toBeLessThan(10);
+    expect(screen.getByText("Plain paragraph 0.").element()).toBe(first);
+    await expect.element(screen.getByText("One more")).toBeVisible();
+  });
+
+  it("name an earlier file apart once a second file with its name arrives", async () => {
+    setup();
+    const chips = (container: HTMLElement) =>
+      [...container.querySelectorAll(".chat-markdown-file-link")].map((chip) => chip.textContent);
+    const text = `${NOTE}Open [index.ts](/p/one/index.ts)`;
+    await using screen = await render(reply(text));
+    expect(chips(screen.container)).toEqual(["index.ts"]);
+    await screen.rerender(reply(`${text} and [index.ts](/p/two/index.ts)`));
+    expect(chips(screen.container)).toHaveLength(2);
+    expect(new Set(chips(screen.container)).size).toBe(2);
+    expect(chips(screen.container)[0]).toContain("one");
+    await screen.rerender(reply(text));
+    expect(chips(screen.container)).toEqual(["index.ts"]);
+  });
+
+  it("copy a file link as it was written", async () => {
+    setup();
+    const copied = (container: HTMLElement) =>
+      container.querySelector(".chat-markdown-file-link")!.getAttribute("data-markdown-copy") ??
+      container
+        .querySelector(".chat-markdown-file-link")!
+        .closest("[data-markdown-copy]")!
+        .getAttribute("data-markdown-copy");
+    const text = `${NOTE}Open [a.ts](<src/a.ts>`;
+    await using screen = await render(reply(text));
+    await screen.rerender(reply(`${text})`));
+    await screen.rerender(reply(`${text}) and more`));
+    expect(copied(screen.container)).toBe("[a.ts](<src/a.ts>)");
+  });
+
+  it("open a file under the working folder they are shown with now", async () => {
+    setup();
+    const threadRef = {
+      environmentId: EnvironmentId.make("workspace"),
+      threadId: ThreadId.make("moved-thread"),
+    };
+    threadWorktrees.set(threadRef.threadId, "/scratch/thread");
+    filesystemMetadata.mockResolvedValue(AsyncResult.success({ entries: [{ kind: "file" }] }));
+    using openFile = vi.spyOn(useRightPanelStore.getState(), "openFile");
+    const text = `${NOTE}[State](src/state.ts)\n\nand`;
+    await using screen = await render(reply(text, { cwd: "/repo-a", threadRef }));
+    await screen.rerender(reply(`${text} more`, { cwd: "/repo-b", threadRef }));
+    await act(async () => screen.getByText("State").element().closest("a")!.click());
+    await vi.waitFor(() =>
+      expect(openFile).toHaveBeenCalledExactlyOnceWith(
+        threadRef,
+        "/repo-b/src/state.ts",
+        undefined,
+      ),
+    );
+  });
+
+  it("show an image whose link arrives after later text", async () => {
+    setup();
+    const pixel = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>';
+    const message = (end: string, url: string | null) => (
+      <HostImageUrlContext value={(path) => (url === null ? "" : `${url}#${path}`)}>
+        {reply(`${NOTE}![Shot](/work/shot.png)\n\n${end}`)}
+      </HostImageUrlContext>
+    );
+    await using screen = await render(message("a", null));
+    await screen.rerender(message("ab", null));
+    await screen.rerender(message("ab", pixel));
+    await expect
+      .element(screen.getByAltText("Shot"))
+      .toHaveAttribute("src", `${pixel}#/work/shot.png`);
+  });
+
+  it("follow the theme, skills and language", async () => {
+    setup();
+    const text = `${NOTE}> [!NOTE]\n> Use $design.\n\n`;
+    const light = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>';
+    const picture =
+      '<picture><source media="(prefers-color-scheme: dark)" srcset="/work/dark.png"><img alt="Themed" src="/work/light.png"></picture>\n\n';
+    const translations = await getTranslationsSnapshot("ja");
+    const message = (
+      end: string,
+      props: Partial<ComponentProps<typeof ChatMarkdown>> = {},
+      locale = "en",
+    ) => (
+      <GTProvider locale={locale} translations={locale === "ja" ? translations : {}}>
+        <HostImageUrlContext value={(path) => `${light}#${path}`}>
+          {reply(text + picture + end, props)}
+        </HostImageUrlContext>
+      </GTProvider>
+    );
+    await using screen = await render(message("a"));
+    const themed = screen.getByAltText("Themed");
+    await expect.element(themed).toHaveAttribute("src", `${light}#/work/light.png`);
+    await act(() => {
+      appearance.value = "dark";
+      for (const listener of appearance.listeners) listener();
+    });
+    await screen.rerender(message("ab"));
+    await expect.element(themed).toHaveAttribute("src", `${light}#/work/dark.png`);
+
+    expect(screen.container.textContent).toContain("$design");
+    const skills = [
+      { name: "design", displayName: "Design", path: "/skills/design/SKILL.md", enabled: true },
+    ];
+    await screen.rerender(message("abc", { skills }));
+    expect(screen.container.textContent).not.toContain("$design");
+
+    const label = () => screen.container.querySelector("[data-markdown-alert-label]")!.textContent;
+    expect(label()).toBe("Note");
+    try {
+      await screen.rerender(message("abcd", { skills }, "ja"));
+      expect(label()).not.toBe("Note");
+    } finally {
+      // GTProvider leaves its locale in a cookie; this sets it back to English.
+      initializeI18n(() => {});
+    }
   });
 });
 
