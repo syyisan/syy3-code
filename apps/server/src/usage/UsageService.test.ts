@@ -623,6 +623,35 @@ describe("UsageService", () => {
     }),
   );
 
+  it.effect(
+    "reads a transcript again when another file of the same size and time replaces it",
+    () =>
+      Effect.gen(function* () {
+        const { transcript, settings, home } = yield* setup;
+        yield* Effect.promise(() => NodeFSP.writeFile(transcript, claudeLine(1, 7)));
+        yield* Effect.gen(function* () {
+          const service = yield* UsageService.make;
+          assert.strictEqual(totalOutputTokens(yield* service.readSummary(WINDOW)), 7);
+          yield* service.awaitPersisted;
+          yield* Effect.promise(async () => {
+            const before = await NodeFSP.stat(transcript);
+            const replacement = `${transcript}.tmp`;
+            await NodeFSP.writeFile(replacement, claudeLine(2, 9));
+            // Whole seconds survive the round trip, so the saved time cannot tell the files apart.
+            await NodeFSP.utimes(transcript, 1_785_578_400, 1_785_578_400);
+            await NodeFSP.utimes(replacement, 1_785_578_400, 1_785_578_400);
+            assert.strictEqual((await NodeFSP.stat(replacement)).size, before.size);
+          });
+          assert.strictEqual(totalOutputTokens(yield* service.readSummary(WINDOW)), 7);
+          yield* Effect.promise(() => NodeFSP.rename(`${transcript}.tmp`, transcript));
+          assert.strictEqual(totalOutputTokens(yield* service.readSummary(WINDOW)), 9);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(layerService({ prefix: "usage-replaced-transcript", home, settings })),
+        );
+      }),
+  );
+
   it.effect("counts compressed Codex rollouts across refresh, rewrites, and cache restarts", () =>
     Effect.gen(function* () {
       const { home, settings } = yield* setup;

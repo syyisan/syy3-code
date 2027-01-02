@@ -24,6 +24,7 @@ export interface TranscriptFile {
   readonly path: string;
   readonly size: number;
   readonly mtimeMs: number;
+  readonly inode: number;
 }
 
 /** Resume only if the same file's bytes before resumeOffset match the guard hash; rewritten files would corrupt totals. */
@@ -179,7 +180,7 @@ export async function listTranscriptFiles(
         const stats = await statFile(path);
         // Opening a FIFO or device for reading can block forever; stat still follows symlinks.
         if (stats.isFile() && stats.mtimeMs >= sinceMs) {
-          found[index] = { path, size: stats.size, mtimeMs: stats.mtimeMs };
+          found[index] = { path, size: stats.size, mtimeMs: stats.mtimeMs, inode: stats.ino };
         }
       } catch (error) {
         if (!isMissing(error)) failedPaths += 1;
@@ -191,6 +192,15 @@ export async function listTranscriptFiles(
   );
   signal?.throwIfAborted();
   return { files: found.filter((file) => file !== undefined), walked: candidates, failedPaths };
+}
+
+/**
+ * Ignores the device, whose number can change on a reboot or remount and would re-read every
+ * transcript. A bigint stat reports the inode signed, a plain one as an unsigned double.
+ */
+export function isSameInode(fileId: string, inode: number): boolean {
+  const saved = /^-?\d+:(-?\d+)/.exec(fileId)?.[1];
+  return saved !== undefined && Number(BigInt.asUintN(64, BigInt(saved))) === inode;
 }
 
 export async function readDirectoryVolumeId(path: string): Promise<string> {
