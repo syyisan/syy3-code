@@ -1889,6 +1889,35 @@ layer("GitLabPullRequestCli.layer", (it) => {
     }),
   );
 
+  it.effect("reads a merge request preview with one glab call", () =>
+    Effect.gen(function* () {
+      mockedExecute.mockImplementation(() =>
+        Effect.succeed(
+          output(
+            mergeRequestJson({
+              head_pipeline: {
+                id: 31,
+                project_id: 12,
+                status: "success",
+                web_url: "https://gitlab.com/acme/web/-/pipelines/31",
+              },
+            }),
+          ),
+        ),
+      );
+      const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+      const preview = yield* cli.getMergeRequestPreview({
+        cwd: "/w",
+        host: "gitlab.example.test",
+        repository: "acme/web",
+        number: 7,
+      });
+
+      expect(preview.number).toBe(7);
+      expect(mockedExecute.mock.calls.map(([{ host }]) => host)).toEqual(["gitlab.example.test"]);
+    }),
+  );
+
   it.effect("fails when the authenticated account has no username", () =>
     Effect.gen(function* () {
       mockedExecute.mockReturnValueOnce(Effect.succeed(output(JSON.stringify({ username: "" }))));

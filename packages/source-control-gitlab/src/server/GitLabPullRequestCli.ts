@@ -472,6 +472,10 @@ export class GitLabPullRequestCli extends Context.Service<
       readonly host?: string | undefined;
     }) => Effect.Effect<boolean, GitLabPullRequestCliError>;
 
+    readonly getMergeRequestPreview: (
+      input: ProviderRepositoryRef & { readonly number: number },
+    ) => Effect.Effect<GitLabMergeRequestListItem, GitLabPullRequestCliError>;
+
     readonly getMergeRequestDetail: (input: {
       readonly cwd: string;
       readonly host?: string | undefined;
@@ -2440,6 +2444,9 @@ export const make = Effect.gen(function* () {
 
   return GitLabPullRequestCli.of({
     getViewerUsername: viewerUsername,
+    getMergeRequestPreview: Effect.fn("GitLabPullRequestCli.getMergeRequestPreview")(
+      mergeRequestDetail,
+    ),
 
     readCheckLogs: Effect.fn("GitLabPullRequestCli.readCheckLogs")(function* (input) {
       return yield* Effect.forEach(
