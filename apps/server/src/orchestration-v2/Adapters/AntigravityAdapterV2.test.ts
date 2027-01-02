@@ -51,7 +51,7 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
-import { makeAcpAdapterV2 } from "@t3tools/provider-acp/server/adapter";
+import { type AcpAdapterV2Flavor, makeAcpAdapterV2 } from "@t3tools/provider-acp/server/adapter";
 import { makeAntigravityAcpRuntime } from "../../provider/acp/AntigravityAcpSupport.ts";
 import { normalizeAntigravitySessionUpdate } from "../../provider/acp/AntigravityProtocol.ts";
 import { ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE } from "../../provider/antigravityAuthSupport.ts";
@@ -2558,6 +2558,8 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     readonly delegated?: boolean;
     readonly runtimeMode?: "full-access" | "approval-required";
     readonly hasPendingReply?: () => Effect.Effect<boolean>;
+    readonly flavorOverrides?: Partial<AcpAdapterV2Flavor>;
+    readonly beforeFirstPromptEnds?: Effect.Effect<void>;
     readonly onSteerPrompt?: (input: {
       readonly attempt: number;
       readonly prompt: ReadonlyArray<EffectAcpSchema.ContentBlock>;
@@ -2710,6 +2712,8 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
               }
               if (options?.skipInitialUsage !== true) yield* send(usage);
               if (steering?.holdsFirstPrompt === true) yield* Deferred.await(steered);
+              if (options?.beforeFirstPromptEnds !== undefined)
+                yield* options.beforeFirstPromptEnds;
               return { stopReason: "end_turn" as const };
             }),
         })),
@@ -2739,6 +2743,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
           instanceId,
           flavor: {
             ...baseFlavor,
+            ...options?.flavorOverrides,
             ...(options?.hasPendingReply === undefined
               ? {}
               : { hasPendingReply: () => options.hasPendingReply!() }),
@@ -5356,6 +5361,92 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
 
   // Files as agy 1.5.12 wrote them: the launch sits in the child's inbox, and the child's report
   // lands in the parent's inbox with no session update. Only the agent's own reply follows.
+  it.effect("shares one launch lookup across running children adopted together, then polls", () =>
+    Effect.gen(function* () {
+      const children = ["call_a", "call_b"];
+      const reads = yield* Queue.unbounded<string>();
+      let batches = 0;
+      const reader =
+        (source: string): NonNullable<AcpAdapterV2Flavor["readSubagentTranscript"]> =>
+        ({ nativeTaskId }) =>
+          Queue.offer(reads, `${source}:${nativeTaskId}`).pipe(Effect.as({ entries: [] }));
+      const agy = yield* openSessionWithRunningCommand({}, undefined, undefined, {
+        initialToolCalls: [],
+        flavorOverrides: {
+          outlivingSubagentsAtWork: () =>
+            Effect.succeed(
+              children.map((id) => ({
+                nativeTaskId: id,
+                childSessionId: `session-${id}`,
+                title: id,
+                prompt: "Work",
+                parked: false,
+              })),
+            ),
+          subagentsOutlivingPrompt: () =>
+            Effect.succeed({ atWork: children, parked: [], ended: [] }),
+          readSubagentTranscript: reader("single"),
+          makeSubagentTranscriptBatch: () => reader(`batch-${++batches}`),
+        },
+      });
+      yield* agy.startTurn(1, false);
+      const first = yield* Queue.takeN(reads, 2);
+      const batch = first[0]!.split(":")[0];
+      assert.match(batch!, /^batch-/);
+      assert.sameMembers(
+        first,
+        children.map((id) => `${batch}:${id}`),
+      );
+      yield* TestClock.adjust("5 seconds");
+      assert.sameMembers(
+        yield* Queue.takeN(reads, 2),
+        children.map((id) => `single:${id}`),
+      );
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  // regression: a wake an earlier turn left unread held every later turn for two minutes
+  it.effect("ends a turn at once when an unread inbox wake predates its prompt", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profile = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-agy-orphan-" });
+      const messages = path.join(
+        profile,
+        "antigravity-acp",
+        "brain",
+        "mock-session-1",
+        ".system_generated",
+        "messages",
+      );
+      yield* fileSystem.makeDirectory(messages, { recursive: true });
+      yield* fileSystem.writeFileString(
+        path.join(messages, "orphan.json"),
+        JSON.stringify({
+          id: "orphan",
+          priority: "MESSAGE_PRIORITY_HIGH",
+          sender: "mock-session-1/task-2297",
+          timestamp: "1969-12-31T00:00:00.000Z",
+        }),
+      );
+      const agy = yield* openSessionWithRunningCommand({}, undefined, undefined, {
+        profileDirectory: profile,
+        initialToolCalls: [],
+      });
+      yield* agy.startTurn(1, false);
+      const outcome = yield* Effect.raceFirst(
+        agy.throughTerminal.pipe(
+          Effect.map((events) => {
+            const terminal = events.at(-1);
+            return terminal?.type === "turn.terminal" ? terminal.status : undefined;
+          }),
+        ),
+        Queue.take(agy.scheduledFinalizes),
+      );
+      assert.equal(outcome, "completed");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   it.effect.each([
     { reports: "after the prompt ends", duringPrompt: false },
     { reports: "while the prompt runs", duringPrompt: true },
@@ -5809,7 +5900,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
               ),
             );
         };
-        const writeMembers = (wakeMode: "working" | "mentions") =>
+        const writeMembers = (wakeMode: "working" | "mentions", appliedModel?: string) =>
           writeJson(records("mock-session-1", "swarm"), "members.json", {
             title: "Swarm reactivation",
             members: {
@@ -5823,6 +5914,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
                 role: "worker",
                 phase: "RUNNING",
                 wake_mode: wakeMode,
+                applied_model: appliedModel,
               },
             },
           });
@@ -5909,6 +6001,23 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         // Turn 2 wakes the existing parked worker via post_message; write Round 2 entries
         // before reactivation so the restarted follower reads them deterministically on first poll.
         yield* startTurn(2, false);
+        // regression: a parked worker's row belongs to the ended run and has no follower
+        yield* writeMembers("mentions", "gemini-test-switched");
+        yield* send({
+          sessionUpdate: "tool_call",
+          toolCallId: "call_swarm_model",
+          kind: "other",
+          title: "Run swarm",
+          status: "completed",
+          rawInput: { action: "model", name: "author", model: "gemini-test-switched" },
+        });
+        const switched = (yield* until(
+          (event) =>
+            event.type === "subagent.updated" && event.subagent.model === "gemini-test-switched",
+        )).at(-1);
+        if (switched?.type !== "subagent.updated") return assert.fail("no switched worker");
+        assert.deepInclude(switched.subagent, { status: "idle", parked: true });
+        assert.isTrue(switched.sessionScoped);
         yield* writeTranscript([
           ...roundOneSteps,
           {
@@ -9904,6 +10013,172 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
         assert.isDefined(started);
         assert.deepEqual(started?.pendingBackgroundTasks ?? [], []);
       }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect.each([
+    { command: "an awaited", awaited: true },
+    { command: "a released", awaited: false },
+  ])("keeps $command running command when a provider error fails the turn", ({ awaited }) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profile = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-agy-error-cmd-" });
+      const conversations = path.join(profile, "antigravity-acp", "conversations");
+      yield* fileSystem.makeDirectory(conversations, { recursive: true });
+      let steps = 0;
+      const providerError = Effect.sync(() =>
+        writeAntigravityStep(path.join(conversations, "mock-session-1.db"), steps++, {
+          type: 17,
+          text: "Error 400, Message: Request contains an invalid argument., Status: INVALID_ARGUMENT, Details: []",
+        }),
+      );
+      const failPrompt = yield* Deferred.make<void>();
+      const agy = yield* openSessionWithRunningCommand(
+        { WaitMsBeforeAsync: 500 },
+        undefined,
+        { agentVersion: "1.6.1", holdsFirstPrompt: false },
+        {
+          profileDirectory: profile,
+          beforeFirstPromptEnds: Deferred.await(failPrompt).pipe(Effect.andThen(providerError)),
+          onSteerPrompt: ({ attempt, send }) =>
+            (attempt === 1
+              ? providerError
+              : send({
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "The command is still running." },
+                })
+            ).pipe(Effect.as({ stopReason: "end_turn" as const })),
+        },
+      );
+      const seen: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+      const until = (done: Parameters<typeof agy.until>[0]) =>
+        agy.until(done).pipe(Effect.tap((events) => Effect.sync(() => void seen.push(...events))));
+      const isCommand = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+        event.type === "turn_item.updated" &&
+        event.turnItem.nativeItemRef?.nativeId === agy.command.toolCallId;
+      const commandStatuses = () =>
+        seen.flatMap((event) =>
+          event.type === "turn_item.updated" && isCommand(event) ? [event.turnItem.status] : [],
+        );
+      const commandExits = agy.send({
+        sessionUpdate: "tool_call_update",
+        ...agy.command,
+        status: "completed",
+        rawOutput: { output: "Command exited with code 0.", exit_code: 0 },
+      });
+
+      yield* agy.startTurn(1, false);
+      yield* until(
+        (event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "assistant_message",
+      );
+      if (!awaited) {
+        const released = yield* agy.session.awaitBackgroundTasks!({
+          providerThread: agy.providerThread,
+          taskIds: ["mock-session-1/task-1"],
+          awaited: false,
+        });
+        assert.lengthOf(released.matched, 1);
+      }
+      yield* Deferred.succeed(failPrompt, undefined);
+      const failed = (yield* until((event) => event.type === "turn.terminal")).at(-1);
+      if (failed?.type !== "turn.terminal") return assert.fail("no terminal");
+      assert.equal(failed.status, "failed");
+      assert.equal(failed.failure?.code, "INVALID_ARGUMENT");
+      assert.equal(commandStatuses().at(-1), "running");
+      const snapshot = seen.findLast((event) => event.type === "provider_thread.updated");
+      if (snapshot?.type !== "provider_thread.updated") return assert.fail("no snapshot");
+      assert.lengthOf(snapshot.providerThread.pendingBackgroundTasks ?? [], awaited ? 1 : 0);
+      assert.isTrue(snapshot.pendingBackgroundWork, "the failed run must keep reading");
+
+      if (!awaited) {
+        yield* commandExits;
+        // The run stops at this snapshot, so the command's last row must come before it.
+        yield* until(
+          (event) =>
+            event.type === "provider_thread.updated" &&
+            event.pendingBackgroundWork !== true &&
+            event.providerThread.status === "idle",
+        );
+        assert.equal(commandStatuses().at(-1), "completed");
+        return;
+      }
+
+      // The command now belongs to an earlier turn than the one that fails.
+      yield* agy.startTurn(2, false);
+      const second = (yield* until((event) => event.type === "turn.terminal")).at(-1);
+      assert.equal(second?.type === "turn.terminal" && second.status, "failed");
+      yield* agy.startTurn(3, false);
+      yield* until(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "assistant_message" &&
+          event.turnItem.text === "The command is still running.",
+      );
+      assert.equal(agy.spawns(), 1, "a restart would end the command");
+      yield* commandExits;
+      yield* until(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          isCommand(event) &&
+          event.turnItem.status === "completed",
+      );
+      assert.notInclude(commandStatuses(), "failed");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  // regression: the Waiting strip kept a finished command until the later turn ended
+  it.effect(
+    "drops a detached command from pendingBackgroundTasks when it ends in a later turn",
+    () =>
+      Effect.gen(function* () {
+        const agy = yield* openDetachedCommand(
+          () =>
+            ({ send }) =>
+              send({
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "On it." },
+              }).pipe(Effect.as(undefined)),
+        );
+        yield* agy.threads;
+        yield* agy.startTurn(2, false);
+        const began = yield* agy.until((event) => JSON.stringify(event).includes("On it."));
+        const running = began.findLast((event) => event.type === "provider_thread.updated");
+        assert.deepEqual(
+          running?.type === "provider_thread.updated" &&
+            running.providerThread.pendingBackgroundTasks?.map((task) => task.taskId),
+          [agy.command.toolCallId],
+        );
+        yield* agy.commandExits;
+        const cleared = (yield* agy.threads).at(-1);
+        assert.deepEqual(cleared?.pendingBackgroundTasks, []);
+        assert.equal(cleared?.status, "active", "the later turn still runs");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  // regression: a restarted agent left its earlier turn's command running forever
+  it.effect("fails an earlier turn's command when the silent agent times out", () =>
+    Effect.gen(function* () {
+      const agy = yield* openDetachedCommand();
+      yield* agy.threads;
+      yield* agy.startTurn(2, false);
+      yield* TestClock.adjust("15 minutes");
+      const events = yield* agy.throughTerminal;
+      const terminal = events.at(-1);
+      assert.equal(terminal?.type === "turn.terminal" && terminal.status, "failed");
+      const row = events.findLast(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.nativeItemRef?.nativeId === agy.command.toolCallId,
+      );
+      assert.equal(row?.type === "turn_item.updated" && row.turnItem.status, "failed");
+      const thread = events.findLast((event) => event.type === "provider_thread.updated");
+      assert.deepEqual(
+        thread?.type === "provider_thread.updated" &&
+          (thread.providerThread.pendingBackgroundTasks ?? []),
+        [],
+      );
+    }).pipe(Effect.provide(layerSession)),
   );
 
   // regression: a detached command blocked on stdin must not hold a finished thread forever
