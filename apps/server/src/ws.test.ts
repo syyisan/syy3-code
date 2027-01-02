@@ -1580,7 +1580,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
     managedDirectory: "/unused",
     supported: true,
   }),
-  Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
+  Layer.mock(BackgroundPolicy.BackgroundPolicy)({ removeRpcClient: () => Effect.void }),
   Layer.mock(CheckpointDiffQuery.CheckpointDiffQuery)({}),
   Layer.mock(CheckpointStore.CheckpointStore)({
     prepareProjectCheckpoint: () => Effect.void,
@@ -3538,7 +3538,7 @@ it.effect("each socket of one session reports its activity under its own id", ()
       return report;
     });
     const reportFirst = yield* openTab("tab");
-    yield* openTab("tab").pipe(Effect.scoped);
+    yield* openTab("tab").pipe(Effect.asVoid, Effect.scoped);
     yield* reportFirst;
     const [first, second, firstAgain] = reported.map(([, rpcClientId]) => rpcClientId);
     assert.notEqual(first, second);
