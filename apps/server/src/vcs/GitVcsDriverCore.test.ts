@@ -9936,7 +9936,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             { concurrency: 32, discard: true },
           );
 
-          for (const scenario of ["normal", "all", "no", "long names"]) {
+          // Since Git 2.45 an empty value means "no"; older versions refuse to run with it.
+          const empty = gitAtLeast(45) ? [""] : [];
+          for (const scenario of ["normal", "all", "no", ...empty, "long names"]) {
             if (scenario === "long names") {
               yield* Effect.forEach(
                 Array.from({ length: 50 }, (_, index) => `${"a".repeat(180)}-${index}.txt`),
@@ -9954,9 +9956,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
               deletions: 0,
             });
             assert.deepStrictEqual(untrackedScanRoots, [
-              scenario === "normal" || scenario === "no" ? [":(top,literal)bulk[1]/"] : [],
+              ["normal", "no", ""].includes(scenario) ? [":(top,literal)bulk[1]/"] : [],
             ]);
-            if (scenario === "normal" || scenario === "no") {
+            if (["normal", "no", ""].includes(scenario)) {
               assert.deepStrictEqual(
                 status.workingTree.files.map((file) => file.path),
                 ["bulk[1]/"],
