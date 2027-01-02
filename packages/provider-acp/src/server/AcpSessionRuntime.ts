@@ -2298,9 +2298,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           // still bounds it and the runtime scope cancels it on shutdown.
           const responseFiber = yield* Effect.raceFirst(
             acp.agent.loadSession(loadPayload).pipe(Effect.asSome),
-            replayWentQuiet.pipe(
-              Effect.as(Option.none<EffectAcpSchema.LoadSessionResponse>()),
-            ),
+            replayWentQuiet.pipe(Effect.as(Option.none<EffectAcpSchema.LoadSessionResponse>())),
           ).pipe(Effect.forkIn(runtimeScope));
           const awaitResponse = Fiber.join(responseFiber).pipe(
             Effect.map(Option.map((response) => ({ response, provisional: false }))),

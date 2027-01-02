@@ -906,7 +906,11 @@ it("selects only live background items from non-completed settled prior runs", (
   });
 
   assert.deepEqual(selected, [
-    { id: inheritedItemId, runId: interruptedRunId, nodeId: NodeId.make(`node:${inheritedItemId}`) },
+    {
+      id: inheritedItemId,
+      runId: interruptedRunId,
+      nodeId: NodeId.make(`node:${inheritedItemId}`),
+    },
     { id: failedItemId, runId: failedRunId, nodeId: NodeId.make(`node:${failedItemId}`) },
     { id: cancelledItemId, runId: cancelledRunId, nodeId: NodeId.make(`node:${cancelledItemId}`) },
   ]);
@@ -2529,7 +2533,9 @@ it.effect("seeds inherited background items before their next update", () =>
       ],
       {
         loadInheritedBackgroundTurnItems: () =>
-          Effect.succeed([{ id: TurnItemId.make(`turn-item:${key}`), runId: priorRunId, nodeId: null }]),
+          Effect.succeed([
+            { id: TurnItemId.make(`turn-item:${key}`), runId: priorRunId, nodeId: null },
+          ]),
       },
     );
 
@@ -2561,7 +2567,9 @@ it.effect("keeps an inherited item's completion when a replay queues behind it",
           Effect.andThen(Deferred.await(release)),
         ),
         loadInheritedBackgroundTurnItems: () =>
-          Effect.succeed([{ id: TurnItemId.make(`turn-item:${key}`), runId: priorRunId, nodeId: null }]),
+          Effect.succeed([
+            { id: TurnItemId.make(`turn-item:${key}`), runId: priorRunId, nodeId: null },
+          ]),
       },
     ).pipe(Effect.forkScoped);
     yield* Deferred.await(committing);
