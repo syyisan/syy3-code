@@ -98,7 +98,7 @@ function statusWithoutLiveData(
 const WHOLE_THREAD_TIMEOUT = "2 minutes";
 const THREAD_LOOKUP_TIMEOUT = "10 seconds";
 
-const THREAD_SYNC_ERROR = msg("Could not synchronize the thread.");
+export const THREAD_SYNC_ERROR = msg("Could not synchronize the thread.");
 const HISTORY_LOAD_ERROR = msg("Could not load earlier activity.");
 const WORK_HISTORY_CHANGED_ERROR = msg("Work history changed. Retry loading it.");
 const THREAD_ERRORS: ReadonlySet<string> = new Set([

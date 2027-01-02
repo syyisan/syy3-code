@@ -662,6 +662,43 @@ function toolGroupActionCount(
   return changedFiles.size + editsWithoutFileDetails;
 }
 
+/** A command that exits with an error still ran, so only a declined one counts as not happening. */
+function toolGroupStepDidNotHappen(
+  action: "edit" | "command",
+  entry: WorkLogPresentationEntry,
+): boolean {
+  if (entry.toolLifecycleStatus === "declined") return true;
+  if (entry.toolLifecycleStatus !== "failed") return false;
+  // Claude reports a declined call as failed and marks it as never executed.
+  return action === "edit" || entry.structuredPayload?.toolNonExecutionKind !== undefined;
+}
+
+function summarizeToolGroupAction(
+  action: ToolGroupAction,
+  entries: ReadonlyArray<WorkLogPresentationEntry>,
+  resolve: MFunctionType,
+): string {
+  if (action !== "edit" && action !== "command") {
+    return toolGroupActionLabel(action, toolGroupActionCount(action, entries), resolve);
+  }
+  const happened = entries.filter((entry) => !toolGroupStepDidNotHappen(action, entry));
+  if (happened.length > 0) {
+    return toolGroupActionLabel(action, toolGroupActionCount(action, happened), resolve);
+  }
+  const count = toolGroupActionCount(action, entries);
+  return resolve(
+    action === "edit"
+      ? msg(
+          "{count, plural, one {Tried to change {count} file} other {Tried to change {count} files}}",
+          { count },
+        )
+      : msg(
+          "{count, plural, one {Tried to run {count} command} other {Tried to run {count} commands}}",
+          { count },
+        ),
+  );
+}
+
 function toolGroupActionLabel(
   action: ToolGroupAction,
   count: number,
@@ -892,11 +929,7 @@ export function summarizeToolGroup(
     ...(group.t3Action
       ? summarizeT3ToolCalls(group.t3Action, group.entries.map(t3ToolSummaryCall), resolve)
       : {
-          label: toolGroupActionLabel(
-            group.action,
-            toolGroupActionCount(group.action, group.entries),
-            resolve,
-          ),
+          label: summarizeToolGroupAction(group.action, group.entries, resolve),
           failedCount: group.entries.filter(workEntryDisplayIndicatesToolFailure).length,
         }),
   }));

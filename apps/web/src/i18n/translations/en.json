@@ -1263,6 +1263,8 @@
   "857e92a89b6b6257": "{count, plural, one {Read {count} file} other {Read {count} files}}",
   "466ac7fcdb97bb76": "{count, plural, one {Changed {count} file} other {Changed {count} files}}",
   "85e7e6dd7b82b428": "{count, plural, one {Ran {count} command} other {Ran {count} commands}}",
+  "9369ade1ceea1f86": "{count, plural, one {Tried to change {count} file} other {Tried to change {count} files}}",
+  "81f9d616887d045d": "{count, plural, one {Tried to run {count} command} other {Tried to run {count} commands}}",
   "2f32bc94342dfe05": "{count, plural, one {Searched the web {count} time} other {Searched the web {count} times}}",
   "7e912e12cb98dc12": "{count, plural, one {Searched code {count} time} other {Searched code {count} times}}",
   "caf1f6469208ea0d": "{count, plural, one {Used {count} tool} other {Used {count} tools}}",

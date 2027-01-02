@@ -236,10 +236,10 @@ export function createSidebarListMotion(parent: HTMLUListElement) {
           : parent.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
       const viewHeight = scroller?.clientHeight ?? Number.POSITIVE_INFINITY;
       // One more view on each side covers a scroll during the slide.
-      const passesNearView = (position: RowPosition, delta: number) => {
-        const top = listTop + position.top;
+      const passesNearView = (rowTop: number, height: number, delta: number) => {
+        const top = listTop + rowTop;
         return (
-          Math.max(top, top + delta) + position.height > -viewHeight &&
+          Math.max(top, top + delta) + height > -viewHeight &&
           Math.min(top, top + delta) < 2 * viewHeight
         );
       };
@@ -276,7 +276,11 @@ export function createSidebarListMotion(parent: HTMLUListElement) {
         for (const [node, position] of positions!) {
           if (kept(node)) continue;
           const delta = ridingDelta(oldOrder, oldOrder.indexOf(node), kept);
-          fadeOut(node, position, delta === undefined ? rowTravel(position.height) : -delta, shift);
+          const travel = delta === undefined ? rowTravel(position.height) : -delta;
+          const startTop = position.top + remainingOffset(node) + shift;
+          if (passesNearView(startTop, position.height, travel)) {
+            fadeOut(node, position, travel, shift);
+          }
         }
         // The clones above read these animations, so they stop only now.
         for (const node of crossed) {
@@ -308,6 +312,7 @@ export function createSidebarListMotion(parent: HTMLUListElement) {
               const from = resumed.get(node) ?? 0;
               const travel =
                 (delta === undefined ? -rowTravel(position.height) : delta) * (1 - from);
+              if (!passesNearView(position.top, position.height, travel)) continue;
               const animation = node.animate(
                 [
                   { opacity: from, transform: `translateY(${travel}px)` },
@@ -329,7 +334,7 @@ export function createSidebarListMotion(parent: HTMLUListElement) {
           const delta = movedDelta.get(node);
           if (delta === undefined) continue;
           // Hundreds of animations started at once drop frames, so rows that slide out of sight jump.
-          if (!passesNearView(position, delta)) {
+          if (!passesNearView(position.top, position.height, delta)) {
             cancel(node);
             continue;
           }
@@ -342,7 +347,9 @@ export function createSidebarListMotion(parent: HTMLUListElement) {
         if (!reducedMotion?.matches) {
           for (const [node, position] of next) {
             const top = released.tops.get(node);
-            if (top !== undefined) move(node, top - position.top);
+            if (top === undefined) continue;
+            const offset = top - position.top;
+            if (passesNearView(position.top, position.height, offset)) move(node, offset);
           }
         }
         released = null;

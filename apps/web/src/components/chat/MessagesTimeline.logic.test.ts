@@ -1857,6 +1857,7 @@ describe("deriveMessagesTimelineRows", () => {
       second: number,
       role: "user" | "assistant",
       inputIntent?: "turn_start" | "steer",
+      text = id,
     ): TimelineEntry => ({
       kind: "message",
       id,
@@ -1864,7 +1865,7 @@ describe("deriveMessagesTimelineRows", () => {
       message: {
         id: MessageId.make(id),
         role,
-        text: id,
+        text,
         runId,
         ...(inputIntent ? { inputIntent } : {}),
         createdAt: time(second),
@@ -1878,11 +1879,14 @@ describe("deriveMessagesTimelineRows", () => {
       createdAt: time(second),
       entry: { id, createdAt: time(second), runId, label: "Ran command", tone: "tool" },
     });
-    const rows = (expandedRunIds: ReadonlySet<RunId>) =>
+    const rows = (
+      expandedRunIds: ReadonlySet<RunId>,
+      beforeSteer: TimelineEntry = work("work-before-steer", 4),
+    ) =>
       deriveMessagesTimelineRows({
         timelineEntries: [
           message("prompt", 0, "user", "turn_start"),
-          work("work-before-steer", 4),
+          beforeSteer,
           message("steer", 10, "user", "steer"),
           work("work-after-steer", 15),
           message("final", 30, "assistant"),
@@ -1925,6 +1929,23 @@ describe("deriveMessagesTimelineRows", () => {
       "steer",
       `turn-fold:${segmentKey}`,
       "work-after-steer",
+      "final",
+      "late-subagent",
+    ]);
+
+    const reply = message(
+      "reply",
+      4,
+      "assistant",
+      undefined,
+      "The command writes a single line of JSON to standard output. Each line contains the command result, its exit status and any errors.",
+    );
+    const afterReply = rows(new Set(), reply);
+    expect(afterReply.map((row) => row.id)).toEqual([
+      "prompt",
+      "reply",
+      "steer",
+      `turn-fold:${segmentKey}`,
       "final",
       "late-subagent",
     ]);
@@ -6644,7 +6665,10 @@ describe("workEntryReadOutput", () => {
   });
 });
 
-it("keeps a long answer visible when a delegated task wakes the thread after it", () => {
+it.each([
+  ["before", 2],
+  ["after", 10],
+])("keeps a long answer visible when a delegated task's row lands %s it", (_, childSecond) => {
   const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
   const work = (id: string, run: string, second: number, wake = false): TimelineEntry => ({
     kind: "work",
@@ -6684,23 +6708,25 @@ it("keeps a long answer visible when a delegated task wakes the thread after it"
       streaming: false,
     },
   });
-  const ids = deriveMessagesTimelineRows({
+  const child: TimelineEntry = {
+    kind: "event",
+    id: "child-review",
+    createdAt: time(childSecond),
+    projectedItem: {
+      item: { type: "subagent", runId: "initial", subagentId: "review", status: "completed" },
+    } as never,
+  };
+  const input = {
     timelineEntries: [
       work("delegate", "initial", 1),
-      {
-        kind: "event",
-        id: "child-review",
-        createdAt: time(2),
-        projectedItem: {
-          item: { type: "subagent", runId: "initial", subagentId: "review", status: "completed" },
-        } as never,
-      },
+      ...(childSecond < 5 ? [child] : []),
       answer(
         "summary",
         "initial",
         5,
         "### What changes for US tenants\n\n- Calling hours now have a default window.\n- Launches refuse to start without a valid timezone.\n- Sports drops the old regional copy.",
       ),
+      ...(childSecond > 5 ? [child] : []),
       work("review", "wake", 20, true),
       work("check-size", "wake", 21),
       work("read-logs", "wake", 22),
@@ -6716,10 +6742,22 @@ it("keeps a long answer visible when a delegated task wakes the thread after it"
     activeTurnStartedAt: null,
     turnDiffSummaries: [],
     supportsConversationRollback: false,
-  }).map((row) => row.id);
-  expect(ids).toContain("summary");
-  expect(ids).toContain("status");
-  expect(ids).not.toContain("read-logs");
+  } as const;
+  const ids = deriveMessagesTimelineRows(input).map((row) => row.id);
+  expect(ids.filter((id) => id !== "child-review")).toEqual([
+    "turn-fold:initial",
+    "summary",
+    "review",
+    "turn-fold:wake",
+    "status",
+  ]);
+  const expanded = deriveMessagesTimelineRows({
+    ...input,
+    expandedRunIds: new Set([RunId.make("wake")]),
+  });
+  expect(expanded.filter((row) => row.id === "review")).toHaveLength(1);
+  expect(expanded.map((row) => row.id)).toContain("work-toggle:check-size");
+  expect(expanded.map((row) => row.id)).not.toContain("delegate");
 });
 
 describe.each(["showAll", "hideAll", "zen"] as const)(
