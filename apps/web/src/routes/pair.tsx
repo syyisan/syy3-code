@@ -15,11 +15,8 @@ export const Route = createFileRoute("/pair")({
       };
     }
 
-    if (
-      authGateState.status === "authenticated" ||
-      authGateState.status === "hosted-static" ||
-      authGateState.status === "guest"
-    ) {
+    // "guest" gets here only when a link on the guest page is preloaded; "/" would send it back.
+    if (authGateState.status === "authenticated" || authGateState.status === "hosted-static") {
       throw redirect({ to: "/", replace: true });
     }
     return {
@@ -34,7 +31,7 @@ function PairRouteView() {
   const router = useRouter();
   const { authGateState } = Route.useRouteContext();
 
-  if (!authGateState) {
+  if (!authGateState || authGateState.status === "guest") {
     return null;
   }
 
