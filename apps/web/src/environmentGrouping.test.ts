@@ -9,7 +9,6 @@ import {
   buildPhysicalToLogicalProjectKeyMap,
   buildSidebarProjectPickerEntries,
   buildSidebarProjectSnapshots,
-  resolveSidebarProjectScopeKey,
   getSidebarProjectSettingsKey,
   filterSidebarProjectScopeKeysByEnvironment,
   resolveSidebarProjectScopeKeys,
@@ -136,8 +135,13 @@ describe("environment grouping", () => {
         resolveEnvironmentLabel: () => null,
       });
       expect(
-        resolveSidebarProjectScopeKey({ groups, key, settings, canClearMissingScope: true }),
-      ).toBe(groups[0]?.projectKey);
+        resolveSidebarProjectScopeKeys({
+          groups,
+          keys: [key],
+          settings,
+          canClearMissingScope: true,
+        }),
+      ).toEqual([groups[0]?.projectKey]);
     },
   );
 
@@ -156,7 +160,9 @@ describe("environment grouping", () => {
       resolveEnvironmentLabel: () => null,
     });
     const key = deriveLogicalProjectKeyFromSettings(ordinary, defaultGroupingSettings);
-    expect(resolveSidebarProjectScopeKey({ groups, key, canClearMissingScope: true })).toBe(key);
+    expect(
+      resolveSidebarProjectScopeKeys({ groups, keys: [key], canClearMissingScope: true }),
+    ).toEqual([key]);
   });
 
   it("dedupes stale project rows with the same environment and workspace path", () => {
@@ -235,6 +241,38 @@ describe("environment grouping", () => {
     expect(resolveSidebarProjectScopeKeys({ groups: shown, keys: restored })).toEqual(keys);
     expect(shown.map((group) => group.memberProjectRefs)).toEqual([
       [{ environmentId: remoteEnvironmentId, projectId: "project-1" }],
+    ]);
+  });
+
+  it("resolves many saved scope keys in their saved order, one scratch alias at a time", () => {
+    const groups = buildSidebarProjectSnapshots({
+      projects: [
+        makeProject(),
+        makeProject({ id: ProjectId.make("scratch"), workspaceRoot: "/scratch", isScratch: true }),
+        makeProject({
+          id: ProjectId.make("pin"),
+          workspaceRoot: "/pin",
+          pinnedAt: "2026-01-01T00:00:00Z",
+        }),
+      ],
+      groupScratchProjects: true,
+      settings: defaultGroupingSettings,
+      primaryEnvironmentId,
+      resolveEnvironmentLabel: () => null,
+    });
+    const scratch = groups.find((group) => group.isScratch)!;
+    const keys = ["missing", "env-primary:/scratch", "env-primary:/pin", scratch.projectKey];
+    const resolved = [scratch.projectKey, "env-primary:/pin"];
+    expect(resolveSidebarProjectScopeKeys({ groups, keys })).toEqual(["missing", ...resolved]);
+    expect(resolveSidebarProjectScopeKeys({ groups, keys, canClearMissingScope: true })).toEqual(
+      resolved,
+    );
+    // One key skips the index; it must agree with many.
+    expect(keys.flatMap((key) => resolveSidebarProjectScopeKeys({ groups, keys: [key] }))).toEqual([
+      "missing",
+      scratch.projectKey,
+      "env-primary:/pin",
+      scratch.projectKey,
     ]);
   });
 
