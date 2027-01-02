@@ -430,6 +430,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1173 担当 C: 差分のファイルの種類分け（`changedFileKind.ts`）](upstream-ledger/syy3-1173-filekind.md)
 - [#1174 の 1 本目: 重い・開けない・中身が出ないもの](upstream-ledger/syy3-1174-preview-a.md)
 - [#1174 の 2 本目: 数式・Notebook・PDF・差分のプレビュー](upstream-ledger/syy3-1174-preview-b.md)
+- [#1174 の 3 本目: ファイルのリンク・HTML と PDF のプレビュー・デスクトップのブラウザー](upstream-ledger/syy3-1174-preview-c.md)
 - [#1175 組 3: 返信の引用とコメント欄](upstream-ledger/syy3-1175-citations.md)
 - [#1175 組 5: 送信・質問・ショートカットほか](upstream-ledger/syy3-1175-send.md)
 - [#1175 組 6: モデル選択を押した時の速さ](upstream-ledger/syy3-1175-model-picker.md)

@@ -50,6 +50,7 @@ describe("inlineCodeFilePathCandidate", () => {
     ["src/a.ts#L12C5-L14C2", "src/a.ts#L12C5-L14C2"],
     [String.raw`C:\My Files\a.ts#L10`, String.raw`C:\My Files\a.ts#L10`],
     [String.raw`C:\My Files\a.ts#section`, null],
+    ["src/http.ts:42–64", "src/http.ts:42–64"],
     ["origin/main", null],
     ["z-ai/glm-5.3", null],
     ["share/man/ls.1", "share/man/ls.1"],

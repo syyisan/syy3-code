@@ -1473,6 +1473,49 @@ it.effect("a desktop page that loaded before the server attached reports its loa
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect("a desktop page that never finishes loading still reports what it shows", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const events = yield* manager.subscribeEvents;
+      desktopRendersNext = true;
+      desktopSetup = async () => {
+        desktopConnections[0]!.context.page.waitForLoadState.mockReturnValueOnce(
+          new Promise(() => {}),
+        );
+      };
+      desktopPageUrl = "https://example.com/loaded";
+      const opened = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation: "open",
+        input: { reuseExistingTab: false, show: false },
+      });
+      const statuses: unknown[] = [];
+      yield* PubSub.take(events).pipe(
+        Effect.tap((event) =>
+          Effect.sync(() => {
+            if (event.type === "navigated" && event.tabId === opened.tabId)
+              statuses.push(event.snapshot.navStatus);
+          }),
+        ),
+        Effect.forever,
+        Effect.forkScoped,
+      );
+
+      yield* Effect.promise(() =>
+        vi.waitFor(() =>
+          expect(statuses).toContainEqual({
+            _tag: "Success",
+            url: "https://example.com/loaded",
+            title: "test page",
+          }),
+        ),
+      );
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect.each(["none", "during", "after-fragment", "same-url"])(
   "Stop settles an initial navigation with its request event $0",
   (requestTiming) =>
@@ -3254,6 +3297,48 @@ it.effect.each(["agent", "client", "all", "concurrent"] as const)(
         }
       }),
     ).pipe(Effect.provide(layer)),
+);
+
+it.effect("closing a desktop tab does not wait for a page that closed without its report", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      desktopRendersNext = true;
+      const opened = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation: "open",
+        input: { reuseExistingTab: false, open: false },
+      });
+      const page = desktopConnections[0]!.context.page;
+      page.beforeUnload = "listen";
+      page.unloadGate = Promise.withResolvers<void>();
+      const graceEnded = vi.fn();
+      const { setTimeout: startTimer } = globalThis;
+      using _timers = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+        run: () => void,
+        delay?: number,
+      ) =>
+        startTimer(() => {
+          if (delay === 5_000) graceEnded();
+          run();
+        }, delay)) as typeof setTimeout);
+      const closing = yield* manager
+        .close({
+          threadId: testThread.threadId,
+          tabId: PreviewTabId.make(opened.tabId!),
+        })
+        .pipe(Effect.forkScoped);
+      yield* Effect.promise(() => page.pagehideWatched.promise);
+      page.pagehideBinding = null;
+
+      page.unloadGate.resolve();
+
+      yield* Fiber.join(closing);
+      expect(page.isClosed()).toBe(true);
+      expect(graceEnded).not.toHaveBeenCalled();
+    }),
+  ).pipe(Effect.provide(layer)),
 );
 
 it.effect("closing a tab with an unsaved-changes guard still closes it", () =>
