@@ -984,14 +984,15 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       );
     }
     const kept = yield* Option.match(settings, {
-      onNone: () => Effect.succeed(DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT),
+      onNone: () => Effect.succeedSome(DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT),
       onSome: (service) =>
         service.getSettings.pipe(
           Effect.map((current) => current.workflowSkippedRunsKept),
-          Effect.orElseSucceed(() => DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT),
+          Effect.option,
         ),
     });
-    yield* store.pruneSkipped(kept, SKIPPED_PRUNE_BATCH);
+    // The number to keep is unknown while the settings cannot be read, so none go.
+    if (Option.isSome(kept)) yield* store.pruneSkipped(kept.value, SKIPPED_PRUNE_BATCH);
   });
 
   const sweep: Workflows["Service"]["sweep"] = Effect.gen(function* () {

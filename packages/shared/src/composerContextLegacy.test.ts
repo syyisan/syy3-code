@@ -4,6 +4,16 @@ import { upgradeLegacyContextMessage } from "./composerContextLegacy.ts";
 import { isUserAuthoredReviewComment } from "./reviewCommentFormat.ts";
 
 describe("upgradeLegacyContextMessage", () => {
+  it("keeps the prompt apart from the contexts that trail it, without the blank lines between", () => {
+    const element = "<element_context>\n- <div>:\n  html:\n    <div></div>\n</element_context>";
+    const terminal = "<terminal_context>\n- Build line 1:\n  ok\n</terminal_context>";
+    const result = upgradeLegacyContextMessage(`Fix  this\n\n\n${terminal}\n\n${element}\n\n`);
+    expect(result.text).toBe(
+      "Fix  this\n\n[Build line 1](t3-context://v1/terminal/legacy_terminal_1) [<div>](t3-context://v1/element/legacy_element_1)",
+    );
+    expect(result.records.map((record) => record.kind).sort()).toEqual(["element", "terminal"]);
+  });
+
   const review =
     '<review_comment sectionId="s" filePath="f.ts" startIndex="1" endIndex="1">note</review_comment>';
 

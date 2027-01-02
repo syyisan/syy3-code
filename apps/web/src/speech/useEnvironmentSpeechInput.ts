@@ -9,6 +9,7 @@ import {
   selectEnvironmentSpeechModel,
   speechModelDownloadErrorDetail,
   voiceInputBlocksSubmission,
+  type VoiceDraftSnapshot,
 } from "@t3tools/client-runtime/voice-input";
 import type {
   EnvironmentPresentation as BaseEnvironmentPresentation,
@@ -119,6 +120,7 @@ type HookInput = {
   readonly allowDraftEdits?: boolean | undefined;
   readonly waitForDraft?: VoiceInputTarget["waitForDraft"];
   readonly readDraft: () => DraftInput;
+  readonly appendBoundary?: VoiceDraftSnapshot["appendBoundary"];
   readonly commitDraft: (
     text: string,
     selection: { readonly start: number; readonly end: number },
@@ -367,6 +369,8 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     // Once this editor shows another draft, its environment and cleanup must not see this one.
     const startContext = readContext();
     const persistent = latestRef.current.input.persistentDraft ?? null;
+    // Belongs to the editor, not its selection, so it holds after the draft goes off screen.
+    const appendBoundary = latestRef.current.input.appendBoundary;
     // While this editor shows the owner, the live editor is the draft; otherwise the stored one.
     const live = () => mountedRef.current && latestRef.current.input.ownerKey === owner;
     return {
@@ -377,9 +381,11 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       waitForDraft: (signal) =>
         live() ? latestRef.current.input.waitForDraft?.(signal) : undefined,
       readDraft: () => {
-        if (live()) return latestRef.current.input.readDraft();
+        if (live()) return { ...latestRef.current.input.readDraft(), appendBoundary };
         const text = persistent?.readStoredText();
-        return text == null ? null : { text, selection: { start: text.length, end: text.length } };
+        return text == null
+          ? null
+          : { text, selection: { start: text.length, end: text.length }, appendBoundary };
       },
       commitDraft: (text, selection) => {
         if (!live()) return persistent?.commitStoredText(text) ?? false;
@@ -450,7 +456,9 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       return;
     }
     if (!prepared) return;
-    if (cloudProvider) {
+    // A kept recording needs no model setup, and opening setup would discard it.
+    const retriesKept = session.ownerKey === owner && session.state.recordingKept === true;
+    if (cloudProvider || retriesKept) {
       await session.start(createTarget());
       return;
     }

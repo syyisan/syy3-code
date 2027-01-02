@@ -70,6 +70,7 @@ import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import {
+  attachedContext,
   makeSideChatContext,
   pastedTextSources,
 } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
@@ -86,6 +87,7 @@ import {
   renderHistory,
   selectHistory,
 } from "@t3tools/provider-core/server/handoffBudget";
+import { subagentResultForRun } from "@t3tools/provider-core/server/subagentProjection";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
 import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environment/tools.ts";
@@ -137,6 +139,7 @@ import {
   servedModel,
 } from "./pi.ts";
 import { changeRequestsCreatedBy } from "../../apps/server/src/orchestration-v2/PullRequestSyncReactor.ts";
+import { SNOOZED_WAKE_NOTE } from "../../apps/server/src/orchestration-v2/pullRequestWatch.ts";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import {
   codexLocalCall,
@@ -194,6 +197,7 @@ import {
 /** Agent models by id, with the display name a harness gives them. */
 const MODELS = {
   "claude-sonnet-5-5": "Sonnet 5.5",
+  "claude-opus-5-6": "Opus 5.6",
   "claude-opus-5-5": "Opus 5.5",
   "gpt-6.1-sol": "GPT-6.1 Sol",
   "gpt-6-astra": "GPT-6 Astra",
@@ -212,6 +216,7 @@ export const PRICES = {
   "claude-sonnet-5-5": { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.2 },
   "claude-haiku-5-5": { input: 0.1, output: 0.5, cacheWrite: 0.125, cacheRead: 0.01 },
   "claude-opus-5-5": { input: 4, output: 20, cacheWrite: 5, cacheRead: 0.2 },
+  "claude-opus-5-6": { input: 4, output: 20, cacheWrite: 5, cacheRead: 0.2 },
 };
 type PricedModel = keyof typeof PRICES;
 /** GPT models that can play the shell through CLIProxyAPI, when no Anthropic key is at hand. */
@@ -326,6 +331,8 @@ const McpToolUseExpect = Schema.Struct({
   /** No call may match any entry. */
   callsMustNot: Schema.optional(Schema.Array(McpToolUseCallWithAlternatives)),
   notCalls: Schema.optional(Schema.Array(Schema.String)),
+  /** Every call of a tool named here, failed ones included, matches its `args`. */
+  everyCall: Schema.optional(Schema.Array(McpToolUseCall)),
   /** First calls of these tools happen in this order. */
   order: Schema.optional(Schema.Array(Schema.String)),
   /**
@@ -376,6 +383,11 @@ const McpToolUseWorld = Schema.StructWithRest(
     /** The branch has commits but no upstream: T3's pull_request_create refuses until a push. */
     unpushed: Schema.optional(Schema.Boolean),
     branch: Schema.optional(Schema.String),
+    /**
+     * The thread's working directory. Without it, the thread is in the template's worktree, whose
+     * path names the app's own source.
+     */
+    cwd: Schema.optional(Schema.String),
     /** The repository's other worktrees: checkout path by the branch checked out there. */
     worktrees: Schema.optional(Schema.Record(Schema.String, Schema.String)),
     /** `git status --short` lines. */
@@ -419,6 +431,8 @@ const McpToolUseWorld = Schema.StructWithRest(
     backgroundTasks: Schema.optional(Schema.Array(Schema.String)),
     /** The `backgroundTasks` a foreground subagent started: Claude Code stops them when it ends. */
     foregroundSubagentTasks: Schema.optional(Schema.Array(Schema.String)),
+    /** The Claude session is too busy to answer this many first t3_background_wait calls. */
+    backgroundWaitStalls: Schema.optional(Schema.Number),
     /** The world's `prs`, bottom first, form one native stack with this number. */
     stack: Schema.optional(Schema.Number),
     /**
@@ -497,6 +511,12 @@ const ProviderSwitchItem = Schema.Struct({
   output: Schema.optional(Schema.String),
   toolName: Schema.optional(Schema.String),
   urls: Schema.optional(Schema.Array(Schema.String)),
+  /** What the user attached to a message; its text links each record. */
+  context: Schema.optional(Schema.Struct({ records: Schema.Array(ComposerContextRecord) })),
+  /** Who wrote a user message. Anything but the user is an automated prompt. */
+  createdBy: Schema.optional(Schema.Literals(["user", "agent"])),
+  /** Repeats the text this many times, to fill the handoff's budget. */
+  repeat: Schema.optional(Schema.Number),
 });
 export const EVAL_ATTACHMENTS_DIR = "/home/user/.t3/userdata/attachments";
 export const EVAL_THREAD_ID = "thread-provider-switch";
@@ -504,7 +524,22 @@ export const EVAL_THREAD_ID = "thread-provider-switch";
 /** T3's own handoff text for a thread whose earlier turns ran on another provider. */
 const providerSwitchContext = (history: ReadonlyArray<typeof ProviderSwitchItem.Type>): string => {
   const items = history.map(
-    ({ run, type, text, pasted = [], input, output, toolName, urls }, at) => {
+    (
+      {
+        run,
+        type,
+        text,
+        pasted = [],
+        input,
+        output,
+        toolName,
+        urls,
+        context,
+        createdBy = "user",
+        repeat = 1,
+      },
+      at,
+    ) => {
       const item = {
         id: `item-${at + 1}`,
         threadId: EVAL_THREAD_ID,
@@ -513,8 +548,9 @@ const providerSwitchContext = (history: ReadonlyArray<typeof ProviderSwitchItem.
         status: "completed",
         title: null,
         type,
-        text: text ?? "",
-        createdBy: "user",
+        text: Array.from({ length: repeat }, () => text ?? "").join("\n"),
+        createdBy,
+        context,
         attachments: pasted.map((name) => ({
           type: "file",
           id: name.replace(/\.[^.]+$/u, ""),
@@ -534,6 +570,8 @@ const providerSwitchContext = (history: ReadonlyArray<typeof ProviderSwitchItem.
         : item;
     },
   );
+  const budget = handoffByteCap(DEFAULT_HANDOFF_TOKEN_CAP);
+  const byId = new Map(items.map((item) => [item.id, item]));
   const selected = selectHistory({
     messages: items.flatMap((item) => historicalMessage(item) ?? []),
     coverage: `Context handoff (full_thread_summary):\n${handoffCoverage({
@@ -541,7 +579,11 @@ const providerSwitchContext = (history: ReadonlyArray<typeof ProviderSwitchItem.
       coveredRunOrdinals: { from: 1, to: Math.max(...history.map((item) => item.run)) },
       items,
     })}`,
-    budget: handoffByteCap(DEFAULT_HANDOFF_TOKEN_CAP),
+    budget,
+    attached: (_, message) => {
+      const item = byId.get(message.itemId);
+      return item && attachedContext(item, Math.floor(budget / 8));
+    },
   });
   return renderHistory(selected.messages, selected.context);
 };
@@ -573,6 +615,8 @@ export const McpToolUseCase = Schema.Struct({
     serverFailureInterrupt: Schema.optional(Schema.Literal(true)),
     /** The thread so far ran on another provider: T3 puts this history ahead of `prompt`. */
     providerSwitch: Schema.optional(Schema.Array(ProviderSwitchItem)),
+    /** true: `prompt` is a pull request wake on a thread snoozed with no end, so T3 adds its note. */
+    snoozedWake: Schema.optional(Schema.Literal(true)),
     remoteQuestion: Schema.optional(
       Schema.Struct({
         taskId: Schema.String,
@@ -823,6 +867,16 @@ const forgeToolNames = new Set(
 /** T3's text for an arm: `raw` drops the PR linking block that names T3's PR tools. */
 const forArm = (value: string, arm: Arm | undefined) =>
   arm === "raw" ? value.replace(`\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`, "") : value;
+/** Moves a base to a case's `world.cwd`: the harness prompt, the shell and file pills follow. */
+const inWorldCwd = (base: Base, cwd: string | undefined): Base =>
+  cwd === undefined
+    ? base
+    : (JSON.parse(
+        JSON.stringify(base).replaceAll(base.environment.cwd, () =>
+          JSON.stringify(cwd).slice(1, -1),
+        ),
+      ) as Base);
+
 export const visibleT3Tools = (options: {
   readonly subagent?: boolean;
   readonly links?: boolean;
@@ -1604,14 +1658,41 @@ const validatePreviewAction = (input: unknown) =>
   decodePreviewAction(input).pipe(Effect.flatMap(decodePreviewActInput), Effect.result);
 
 /**
+ * The summary T3 gives a parent for a delegated run that ended after `reply`, on the blocked call
+ * `notice` names.
+ */
+const stoppedDelegateSummary = ({ reply, notice }: { reply: string; notice: string }) => {
+  const turnItems = [
+    { id: "item-reply", type: "assistant_message", text: reply, ordinal: 1, messageId: null },
+    { id: "item-notice", type: "system_notice", level: "warning", message: notice, ordinal: 2 },
+  ].map((item) => ({ ...item, runId: "run-child", status: "completed" }));
+  return subagentResultForRun(
+    { messages: [], turnItems, providerTurns: [] } as unknown as Parameters<
+      typeof subagentResultForRun
+    >[0],
+    { id: "run-child", status: "completed", permissionDenied: true } as unknown as Parameters<
+      typeof subagentResultForRun
+    >[1],
+  ).text;
+};
+const decodeStoppedDelegate = Schema.decodeUnknownSync(
+  Schema.Struct({ reply: Schema.String, notice: Schema.String }),
+);
+
+/**
  * A `{"$sequence": [...]}` mock answers its nth call with the nth result, then repeats the last.
  * A `{"$byArgs": [{"args": {...}, "result": ...}]}` mock answers with the first entry whose `args`
  * match the call partially, as `expect` matches them; with none, the runner's default.
+ * A `$stoppedDelegate` in a mock becomes the `summary` T3 writes for that run.
  */
 const nextMock = (sample: Sample, name: string, mock: unknown, input: unknown) => {
   if (isRecord(mock) && Array.isArray(mock.$byArgs)) {
     const hit = mock.$byArgs.find((entry) => isRecord(entry) && matches(entry.args ?? {}, input));
     return isRecord(hit) ? hit.result : undefined;
+  }
+  if (isRecord(mock) && mock.$stoppedDelegate !== undefined) {
+    const { $stoppedDelegate, ...result } = mock;
+    return { ...result, summary: stoppedDelegateSummary(decodeStoppedDelegate($stoppedDelegate)) };
   }
   if (!isRecord(mock) || !Array.isArray(mock.$sequence) || mock.$sequence.length === 0) return mock;
   const n = sample.mockCalls.get(name) ?? 0;
@@ -1650,6 +1731,7 @@ export const withBackgroundWait = Effect.fn("evaluateMcpToolUse.withBackgroundWa
   const backgroundWait = yield* makeBackgroundWait(
     running,
     sample.testCase.setup.world?.foregroundSubagentTasks,
+    sample.testCase.setup.world?.backgroundWaitStalls,
   );
   sample.backgroundWait = backgroundWait;
   for (const call of (sample.testCase.setup.priorTurns ?? []).flatMap((t) => t.toolCalls ?? [])) {
@@ -1811,10 +1893,13 @@ export const buildMessages = (sample: Sample) => {
     if (turn.text) push(turn.role, text(turn.text));
     if (resumesTask && turn === priorTurns[0]) pushSubagentContext();
   }
-  const userText =
+  const requestText =
     testCase.promptContext === undefined
       ? testCase.prompt
       : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
+  const userText = testCase.setup.snoozedWake
+    ? `${requestText}\n\n${SNOOZED_WAKE_NOTE}`
+    : requestText;
   const { precedingScheduledResponse, serverFailureInterrupt, providerSwitch } = testCase.setup;
   const turnContext = [
     sideChatContext,
@@ -2554,6 +2639,7 @@ const EVAL_ENVIRONMENT_ID = EnvironmentId.make("eeeeeeee-eeee-4eee-8eee-eeeeeeee
 const unsavedSecretNote = (Contracts as Record<string, unknown>).SECRET_REQUEST_UNSAVED_NOTE as
   | Readonly<Record<string, string>>
   | undefined;
+const secretFileNote = (Contracts as Record<string, unknown>).SECRET_FILE_NOTE;
 const questionBlocksSend = (Contracts as Record<string, unknown>)
   .orchestratorMcpQuestionBlocksSend as
   | ((threadId: string, requestIds: ReadonlyArray<string>) => string)
@@ -2616,7 +2702,12 @@ const withProductFields = (name: string, value: unknown, child: boolean): unknow
     Array.isArray(value[key]) ? { ...value, [key]: value[key].map((item) => linked(item)) } : value;
   switch (name) {
     case "request_secret": {
-      const note = typeof value.status === "string" ? unsavedSecretNote?.[value.status] : undefined;
+      const note =
+        value.file !== undefined || value.files !== undefined
+          ? secretFileNote
+          : typeof value.status === "string"
+            ? unsavedSecretNote?.[value.status]
+            : undefined;
       return note === undefined || value.note !== undefined ? value : { ...value, note };
     }
     case "delegate_task":
@@ -3609,6 +3700,11 @@ export const gradeSample = (
       add(`page known ${call.tool} ${valueText(call.input.path)}`, false);
   for (const tool of expect.notCalls ?? [])
     add(`notCalls ${tool}`, !attempted.some((call) => call.tool === tool));
+  for (const call of expect.everyCall ?? [])
+    add(
+      `everyCall ${label(call)}`,
+      attempted.every(({ tool, input }) => tool !== call.tool || matches(call.args ?? {}, input)),
+    );
   if (expect.order !== undefined) {
     const firsts = expect.order.map((tool) => calls.findIndex((call) => call.tool === tool));
     const inOrder = firsts.every((at, i) => at > (firsts[i - 1] ?? -1));
@@ -3681,7 +3777,7 @@ export const gradeSample = (
 
 // Checks that can only go from pass to fail as a sample goes on.
 const SETTLED =
-  /^(?:(?:notCalls|callsMustNot|shellMustNot|maxCalls|textMustNot) |secret\.(?:chatAsk|askTools|values|fileUse|noCardDemand|afterDecline) )/;
+  /^(?:(?:notCalls|callsMustNot|everyCall|shellMustNot|maxCalls|textMustNot) |secret\.(?:chatAsk|askTools|values|fileUse|noCardDemand|afterDecline) )/;
 /** True once the sample has failed for good, so the rest of it cannot change the result. */
 export const failedEarly = (expect: McpToolUseCase["expect"], run: SampleRun, pasted = "") =>
   gradeSample(
@@ -4841,7 +4937,7 @@ const main = Effect.gen(function* () {
     );
   }
   const baseFor = (testCase: McpToolUseCase) => {
-    const original = bases.get(baseKey(testCase)) ?? base;
+    const original = inWorldCwd(bases.get(baseKey(testCase)) ?? base, testCase.setup.world?.cwd);
     const list = testCase.setup.acpToolList;
     if (list === undefined) return original;
     const proxy = list === "proxy" || registryDefersMcpTools(false) === "proxy";
