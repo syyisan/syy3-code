@@ -6744,9 +6744,20 @@ it.each([
     supportsConversationRollback: false,
   } as const;
   const ids = deriveMessagesTimelineRows(input).map((row) => row.id);
-  expect(ids).toContain("summary");
-  expect(ids).toContain("status");
-  expect(ids).not.toContain("read-logs");
+  expect(ids.filter((id) => id !== "child-review")).toEqual([
+    "turn-fold:initial",
+    "summary",
+    "review",
+    "turn-fold:wake",
+    "status",
+  ]);
+  const expanded = deriveMessagesTimelineRows({
+    ...input,
+    expandedRunIds: new Set([RunId.make("wake")]),
+  });
+  expect(expanded.filter((row) => row.id === "review")).toHaveLength(1);
+  expect(expanded.map((row) => row.id)).toContain("work-toggle:check-size");
+  expect(expanded.map((row) => row.id)).not.toContain("delegate");
 });
 
 describe.each(["showAll", "hideAll", "zen"] as const)(
