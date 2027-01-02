@@ -169,8 +169,11 @@ const WEBHOOK_DEDUPE_LOG_PER_MINUTE = 10;
 const WEBHOOK_FILTERED_LOG_PER_MINUTE = 10;
 const WEBHOOK_DELIVERY_LOG_BODY_LIMIT = 64 * 1024;
 const WEBHOOK_DELIVERY_LOG_PROMPT_LIMIT = 64 * 1024;
-const loggedWebhookPrompt = (prompt: string) =>
-  graphemePrefix(prompt, WEBHOOK_DELIVERY_LOG_PROMPT_LIMIT);
+const loggedWebhookPrompt = (prompt: string) => {
+  if (prompt.length <= WEBHOOK_DELIVERY_LOG_PROMPT_LIMIT) return prompt;
+  const marker = "\n\n[truncated]";
+  return graphemePrefix(prompt, WEBHOOK_DELIVERY_LOG_PROMPT_LIMIT - marker.length) + marker;
+};
 const WEBHOOK_MAX_QUEUED_PER_TASK = 20;
 // Enforce the relay's per-task/minute limit here too; tunnel hostnames are public.
 const WEBHOOK_RATE_LIMIT_PER_MINUTE = 60;

@@ -597,14 +597,17 @@ it.effect("drops a character split by the delivery log's body limit", () =>
   ),
 );
 
-it.effect("drops a flag split by the delivery log's prompt limit", () =>
+it.effect("marks a prompt cut by the delivery log's limit and drops a split flag", () =>
   withService(({ service }) =>
     Effect.gen(function* () {
       const { task } = yield* service.upsert(yield* webhookTaskInput({ prompt: "{{body.text}}" }));
       const limit = 64 * 1024;
+      const marker = "\n\n[truncated]";
       const frameOpen = "<webhook-data-000000000000>".length;
       // Half of the flag is the last character the log keeps.
-      const bodyText = JSON.stringify({ text: `${"a".repeat(limit - 2 - frameOpen)}🇯🇵 tail` });
+      const bodyText = JSON.stringify({
+        text: `${"a".repeat(limit - marker.length - 2 - frameOpen)}🇯🇵 tail`,
+      });
       yield* service.triggerWebhook(
         requestFor(task, { bodyText, body: new TextEncoder().encode(bodyText) }),
       );
@@ -613,7 +616,7 @@ it.effect("drops a flag split by the delivery log's prompt limit", () =>
         id: task.id,
         deliveryId: summary!.id,
       });
-      assert.equal(delivery.renderedPrompt!.slice(-3), "aaa");
+      assert.isTrue(delivery.renderedPrompt!.endsWith(`aaa${marker}`));
       assert.equal(delivery.renderedPrompt!.length, limit - 2);
     }),
   ),
