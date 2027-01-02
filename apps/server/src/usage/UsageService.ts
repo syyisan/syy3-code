@@ -55,6 +55,7 @@ import {
 } from "./usagePricing.ts";
 import {
   DESKTOP_HOST_SCOPE_ENV,
+  isSameInode,
   listTranscriptFiles,
   readDirectoryVolumeId,
   readPhysicalSourceId,
@@ -567,6 +568,7 @@ export const make = Effect.gen(function* () {
     filePath: string,
     size: number,
     mtimeMs: number,
+    inode: bigint,
     provider: UsageProviderKind,
     format: TranscriptUsageFormat<unknown>,
     scan: { readonly reads: Set<Promise<unknown>>; readonly signal: AbortSignal },
@@ -588,7 +590,8 @@ export const make = Effect.gen(function* () {
       cached &&
       cached.size === size &&
       cached.mtimeMs === mtimeMs &&
-      cached.provider === provider
+      cached.provider === provider &&
+      (cached.position.fileId === undefined || isSameInode(cached.position.fileId, inode))
     ) {
       return {
         sessionId: cached.sessionId,
@@ -600,7 +603,7 @@ export const make = Effect.gen(function* () {
       };
     }
 
-    // Only a strictly grown file may resume. Same size with a new mtime, or
+    // Only a strictly grown file may resume. Same size with a new mtime or inode, or
     // a shrunken file, means rewritten content; re-parse it whole.
     const resumeFrom =
       cached !== undefined && cached.provider === provider && size > cached.size
@@ -779,7 +782,7 @@ export const make = Effect.gen(function* () {
     const read = yield* Effect.forEach(
       files,
       (file) =>
-        readFileRecords(file.path, file.size, file.mtimeMs, provider, format, {
+        readFileRecords(file.path, file.size, file.mtimeMs, file.inode, provider, format, {
           reads,
           signal,
         }).pipe(Effect.map((result) => ({ path: file.path, ...result }))),

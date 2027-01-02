@@ -772,6 +772,7 @@ function makeLocalCommandHarness(input: {
   readonly applyPreparedCompaction?: (during: {
     readonly interruptRun: () => void;
     readonly dropCopy: Effect.Effect<void>;
+    readonly source: OrchestrationV2ThreadProjection["providerThreads"][number];
     readonly moved: OrchestrationV2ThreadProjection["providerThreads"][number];
   }) => Effect.Effect<
     OrchestrationV2ThreadProjection["providerThreads"][number] | null,
@@ -1710,6 +1711,7 @@ function makeLocalCommandHarness(input: {
                             input.applyPreparedCompaction!({
                               interruptRun,
                               dropCopy: Effect.suspend(() => dropCopy),
+                              source,
                               moved: {
                                 ...source,
                                 nativeThreadRef: {
@@ -5325,6 +5327,24 @@ describe("a compacted copy at turn start", () => {
         started: ["existing-native-conversation"],
       });
       expect(apply).not.toHaveBeenCalled();
+      expect(harness.discardPreparedCompaction).not.toHaveBeenCalled();
+    }),
+  );
+
+  effectIt.effect("keeps the copy when work starts in the original session during the move", () =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        previousTurn,
+        applyPreparedCompaction: ({ source }) => Effect.succeed(source),
+      });
+      yield* harness.start;
+
+      expect(nativeIds(harness)).toEqual({
+        thread: "existing-native-conversation",
+        started: ["existing-native-conversation"],
+      });
+      expect(harness.projection().turnItems).toEqual([]);
       expect(harness.discardPreparedCompaction).not.toHaveBeenCalled();
     }),
   );

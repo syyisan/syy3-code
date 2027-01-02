@@ -24,6 +24,7 @@ export interface TranscriptFile {
   readonly path: string;
   readonly size: number;
   readonly mtimeMs: number;
+  readonly inode: bigint;
 }
 
 /** Resume only if the same file's bytes before resumeOffset match the guard hash; rewritten files would corrupt totals. */
@@ -176,10 +177,12 @@ export async function listTranscriptFiles(
     for (const [index, path] of queue) {
       if (signal?.aborted) return;
       try {
-        const stats = await statFile(path);
+        // A plain stat rounds inodes above 2^53, which NTFS and some network mounts use.
+        const stats = await statFile(path, { bigint: true });
+        const mtimeMs = fractionalMtimeMs(stats.mtimeNs);
         // Opening a FIFO or device for reading can block forever; stat still follows symlinks.
-        if (stats.isFile() && stats.mtimeMs >= sinceMs) {
-          found[index] = { path, size: stats.size, mtimeMs: stats.mtimeMs };
+        if (stats.isFile() && mtimeMs >= sinceMs) {
+          found[index] = { path, size: Number(stats.size), mtimeMs, inode: stats.ino };
         }
       } catch (error) {
         if (!isMissing(error)) failedPaths += 1;
@@ -191,6 +194,20 @@ export async function listTranscriptFiles(
   );
   signal?.throwIfAborted();
   return { files: found.filter((file) => file !== undefined), walked: candidates, failedPaths };
+}
+
+/** What a plain stat reports as `mtimeMs`, which saved scans compare exactly. */
+function fractionalMtimeMs(mtimeNs: bigint): number {
+  const seconds = mtimeNs / 1_000_000_000n;
+  return Number(seconds) * 1_000 + Number(mtimeNs - seconds * 1_000_000_000n) / 1_000_000;
+}
+
+/**
+ * Ignores the device, whose number can change on a reboot or remount and would re-read every
+ * transcript.
+ */
+export function isSameInode(fileId: string, inode: bigint): boolean {
+  return /^-?\d+:(-?\d+)/.exec(fileId)?.[1] === String(inode);
 }
 
 export async function readDirectoryVolumeId(path: string): Promise<string> {

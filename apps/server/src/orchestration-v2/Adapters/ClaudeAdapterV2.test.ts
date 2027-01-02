@@ -12178,7 +12178,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         }),
       );
       const id = "bash-saved-call";
-      const stdout = "build log line\n".repeat(2000);
+      const stdout = "Error: ENOENT: no such file or directory\n".repeat(500);
       const path = "/home/user/.claude/projects/example/tool-results/build.txt";
       yield* harness.offerAndWait(
         claudeSdkFrame({
@@ -12230,6 +12230,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         type: "command_execution",
         output: stdout,
         savedOutputPath: path,
+        outputIndicatesFailure: false,
       });
     }).pipe(
       Effect.provide(
@@ -13849,6 +13850,44 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         }
         yield* fork();
         assert.equal(forkCalls[0]?.options.upToMessageId, cursor);
+
+        const notice = (outcome: "cancelled" | "completed") => ({
+          ...message,
+          notification: {
+            source: { kind: "subagent" as const, childThreadId: ThreadId.make("thread-workflow") },
+            outcome,
+            summary: "Workflow ended",
+          },
+        });
+        const turnTokenUsage = { ...boundary.turnTokenUsage!, hasSubagents: true };
+        const earlier = { ...boundary, id: ProviderTurnId.make("earlier-wake"), turnTokenUsage };
+        const forkAfterTwoWakes = (outcome: "cancelled" | "completed") =>
+          fork({
+            message: notice("cancelled"),
+            sourceProviderTurns: [
+              previous,
+              earlier,
+              { ...boundary, ordinal: 4, turnTokenUsage },
+              { ...active, ordinal: 5 },
+            ],
+            readEarlierTurnMessages: () =>
+              Effect.succeed([
+                {
+                  ...notice(outcome),
+                  id: wake.message.messageId,
+                  threadId: wake.threadId,
+                  runId: wake.runId,
+                  nodeId: null,
+                  streaming: false,
+                  createdAt: boundary.startedAt!,
+                  updatedAt: boundary.startedAt!,
+                },
+              ]),
+          });
+        yield* forkAfterTwoWakes("cancelled");
+        assert.equal(forkCalls[1]?.options.upToMessageId, cursor);
+        const finishedError = yield* forkAfterTwoWakes("completed").pipe(Effect.flip);
+        assert.instanceOf(finishedError, ProviderAdapter.ProviderAdapterForkThreadError);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(

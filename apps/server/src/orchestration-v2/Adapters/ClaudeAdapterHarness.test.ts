@@ -549,7 +549,7 @@ describe("ClaudeAdapterV2 with a scripted Claude", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("sends a leading path as literal text without disabling slash commands", () =>
+  it.effect("sends paths and block comments literally without disabling slash commands", () =>
     Effect.gen(function* () {
       // The default test model sends an "Ultrathink:" prefix, which hides the leading slash.
       const h = yield* makeClaudeHarness({
@@ -564,6 +564,12 @@ describe("ClaudeAdapterV2 with a scripted Claude", () => {
       assert.equal(steer?.priority, "next");
       assert.isTrue(steer?.client_composed);
       assert.isUndefined(command?.client_composed);
+      const comment = "/** How many items? */";
+      yield* h.steerTurn(turn, comment);
+      const commentSteer = h.claude.offers().at(-1);
+      assert.equal(commentSteer?.message.content, comment);
+      assert.equal(commentSteer?.priority, "next");
+      assert.isTrue(commentSteer?.client_composed);
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 

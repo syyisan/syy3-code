@@ -4,6 +4,7 @@ import * as NodeUtil from "node:util";
 
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import { startLeftPromptUnsent } from "../promptDelivery.ts";
 import {
   makeProviderTextDeltaCoalescer,
   type ProviderTextDeltaUpdate,
@@ -996,7 +997,7 @@ function codexReplayPreamble(input: {
 /**
  * Every turn/start follows a config/read, and a thread's first turn on a connection names it
  * unless the transcript names it itself. A thread start, resume or fork follows a config/read
- * unless it retries a failed request or the transcript reads config itself. Inserts those
+ * unless it retries a failed request. A transcript can read config itself. Inserts those
  * exchanges and shifts later client ids.
  */
 function withConfigReadBeforeTurnStart(
@@ -1047,11 +1048,14 @@ function withConfigReadBeforeTurnStart(
           namedThreads.add(params.threadId);
           exchanges.push(["thread/name/set", { threadId: params.threadId, name: threadName }, {}]);
         }
-        exchanges.push([
-          "config/read",
-          { cwd: params.cwd, includeLayers: false },
-          { config: {}, origins: {} },
-        ]);
+        if (transcriptReads > 0) transcriptReads -= 1;
+        else {
+          exchanges.push([
+            "config/read",
+            { cwd: params.cwd, includeLayers: false },
+            { config: {}, origins: {} },
+          ]);
+        }
       }
       for (const [method, requestParams, response] of exchanges) {
         const id = frame.id + offset;
@@ -7818,6 +7822,172 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         ),
       ),
     ),
+  );
+
+  it.effect.each(["starts late", "never starts"])(
+    "keeps a stopped compaction that %s out of the next message",
+    (scenario) =>
+      Effect.gen(function* () {
+        const nativeThreadId = "stopped-compact-thread";
+        const lateTurnId = "late-compact-turn";
+        const nextTurnId = "next-turn";
+        const preamble = codexReplayPreamble({
+          nativeThreadId,
+          nativeTurnId: nextTurnId,
+          prompt: "Next question.",
+        });
+        const completed = (id: string, status: "completed" | "interrupted") => ({
+          type: "emit_inbound" as const,
+          label: `completed ${id}`,
+          frame: {
+            method: "turn/completed",
+            params: { threadId: nativeThreadId, turn: makeCodexReplayTurn({ id, status }) },
+          },
+        });
+        const exchange = (
+          id: number,
+          method: string,
+          params: unknown,
+          result: unknown = {},
+        ): Array<CodexReplay.CodexAppServerReplayEntry> => [
+          { type: "expect_outbound", label: method, frame: { id, method, params } },
+          { type: "emit_inbound", label: method, frame: { id, result } },
+        ];
+        const lateStart: Array<CodexReplay.CodexAppServerReplayEntry> = [
+          {
+            type: "emit_inbound",
+            label: "late start",
+            frame: {
+              method: "turn/started",
+              params: {
+                threadId: nativeThreadId,
+                turn: makeCodexReplayTurn({ id: lateTurnId, status: "inProgress" }),
+              },
+            },
+          },
+          {
+            type: "expect_outbound",
+            label: "interrupt",
+            frame: {
+              id: 6,
+              method: "turn/interrupt",
+              params: { threadId: nativeThreadId, turnId: lateTurnId },
+            },
+          },
+          { type: "emit_inbound", label: "interrupt", frame: { id: 6, result: {} } },
+          completed(lateTurnId, "interrupted"),
+        ];
+        const transcript = makeCodexReplayTranscript({
+          scenario: `stopped-compaction-${scenario.replace(" ", "-")}`,
+          entries: [
+            ...preamble.slice(0, 5),
+            {
+              type: "expect_outbound",
+              label: "compact",
+              frame: {
+                id: 3,
+                method: "thread/compact/start",
+                params: { threadId: nativeThreadId },
+              },
+            },
+            ...exchange(4, "thread/name/set", {
+              threadId: nativeThreadId,
+              name: CODEX_TEST_THREAD_TITLE,
+            }),
+            ...exchange(
+              5,
+              "config/read",
+              { cwd: "/workspace", includeLayers: false },
+              { config: {}, origins: {} },
+            ),
+            ...(scenario === "never starts" ? [] : lateStart),
+            ...preamble.slice(5, 7).map((entry) => withReplayRequestId(entry, 7)),
+            ...preamble.slice(7),
+            completed(nextTurnId, "completed"),
+          ],
+        });
+        const requested: Array<string> = [];
+        const asked = yield* Deferred.make<void>();
+        const started = yield* Deferred.make<void>();
+        const harness = yield* makeCodexReplayHarness(
+          transcript,
+          undefined,
+          (method) =>
+            Effect.sync(() => requested.push(method)).pipe(
+              Effect.andThen(
+                method === "thread/compact/start"
+                  ? Deferred.succeed(asked, undefined)
+                  : Effect.void,
+              ),
+            ),
+          undefined,
+          (entry) => (entry.label === "late start" ? Deferred.await(started) : Effect.void),
+        );
+        const turnInput = Effect.fnUntraced(function* (text: string, ordinal: number) {
+          const input = makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`stopped-compact-attempt-${ordinal}`),
+            text,
+          });
+          return { ...input, runOrdinal: ordinal, providerTurnOrdinal: ordinal };
+        });
+        const compaction = yield* harness.runtime.compactThread!(
+          yield* turnInput("/compact", 1),
+        ).pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(asked);
+        yield* Fiber.interrupt(compaction);
+
+        let offered = false;
+        const next = yield* harness.runtime
+          .startTurn({
+            ...(yield* turnInput("Next question.", 2)),
+            onPromptOffer: Effect.sync(() => {
+              offered = true;
+            }),
+          })
+          .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+        if (scenario === "never starts") {
+          // The start reads config first, so its limit can begin after an adjustment.
+          while (next.pollUnsafe() === undefined) yield* TestClock.adjust("31 seconds");
+          const exit = yield* Fiber.join(next);
+          assert.isTrue(Exit.isFailure(exit));
+          if (Exit.isFailure(exit)) {
+            const error = Cause.squash(exit.cause);
+            assert.include(makeProviderFailure({ cause: error }).message, "stopped /compact");
+            assert.isTrue(startLeftPromptUnsent(error));
+          }
+          assert.isFalse(offered, "the history handoff must not look maybe delivered");
+          assert.notInclude(requested, "turn/start");
+          return;
+        }
+        yield* Deferred.succeed(started, undefined);
+        assert.isTrue(Exit.isSuccess(yield* Fiber.join(next)));
+        yield* harness.firstTerminal;
+        assert.equal(harness.terminalEvents()[0]?.status, "completed");
+        assert.deepEqual(
+          [
+            ...new Set(
+              harness.events.flatMap((event) =>
+                event.type === "provider_turn.updated"
+                  ? [event.providerTurn.nativeTurnRef?.nativeId]
+                  : [],
+              ),
+            ),
+          ],
+          [nextTurnId],
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            layerAdapterServices,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
   );
 
   it.effect("compacts Codex with the native RPC and completes the compaction turn", () =>

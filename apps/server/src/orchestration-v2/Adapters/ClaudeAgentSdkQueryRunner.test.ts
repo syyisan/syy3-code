@@ -1958,6 +1958,35 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
     }).pipe(Effect.provide(realQueryRunner)),
   );
 
+  it.effect.each([true, false])(
+    "withdraws a prompt only when Claude confirms it: %s",
+    (cancelled) =>
+      Effect.gen(function* () {
+        const reply = (response: string) =>
+          `printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":${response}}}\\n' "$id"`;
+        const cli = fakeClaudeCli(
+          [
+            "while IFS= read -r line; do",
+            `id=$(printf '%s' "$line" | sed 's/.*"request_id":"\\([^"]*\\)".*/\\1/')`,
+            'case "$line" in',
+            `*cancel_async_message*) ${reply(`{"cancelled":${cancelled}}`)} ;;`,
+            `*control_request*) ${reply("{}")} ;;`,
+            "esac",
+            "done",
+          ].join("\n"),
+        );
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => NodeFS.rmSync(NodePath.dirname(cli), { recursive: true, force: true })),
+        );
+        const session = yield* openFakeCli(cli);
+        yield* session.messages.pipe(Stream.runDrain, Effect.ignore, Effect.forkScoped);
+        assert.equal(
+          yield* session.withdrawPrompt!("00000000-0000-4000-8000-000000000001"),
+          cancelled,
+        );
+      }).pipe(Effect.provide(realQueryRunner)),
+  );
+
   // What Claude Code writes when the session store behind --resume is gone.
   it.effect("names a resumed conversation Claude Code cannot find", () =>
     Effect.gen(function* () {

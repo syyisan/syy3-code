@@ -182,6 +182,7 @@ describe("workEntryIndicatesToolFailure", () => {
     [{ exitCode: 2 }, true],
     [{ output: "sh: missing-command: command not found" }, true],
     [{ output: `${"x".repeat(32_768)} command not found` }, false],
+    [{ output: "sh: missing-command: command not found", outputIndicatesFailure: false }, false],
   ] as const)(
     "preserves command failure state after removing displayed output: %j",
     (fields, failed) => {

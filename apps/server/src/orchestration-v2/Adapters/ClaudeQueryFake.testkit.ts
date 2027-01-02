@@ -528,6 +528,7 @@ export interface FakeClaudeQueryOptions {
   readonly onRenameSession?: QueryHook<string>;
   readonly onStopTask?: QueryHook<string>;
   readonly onBackgroundTasks?: QueryHook<string, boolean>;
+  readonly onWithdrawPrompt?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["withdrawPrompt"];
   readonly onForkSession?: ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerShape["forkSession"];
   readonly hasListeningServer?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["hasListeningServer"];
   readonly mcp?: Partial<
@@ -955,6 +956,9 @@ export const makeFakeClaudeQueryRunner = Effect.fn("ClaudeQueryFake.make")(funct
           }).pipe(
             Effect.andThen(options.onStopTask?.(taskId, controller, processIndex) ?? Effect.void),
           ),
+        ...(options.onWithdrawPrompt === undefined
+          ? {}
+          : { withdrawPrompt: options.onWithdrawPrompt }),
         lostStdioRoute: options.mcp?.lostStdioRoute ?? (() => false),
         mcpServerStatus: options.mcp?.mcpServerStatus ?? Effect.succeed([]),
         readMcpResource:
