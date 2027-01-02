@@ -390,6 +390,26 @@ describe("PullRequestWatchService", () => {
     }),
   );
 
+  it.effect("marks the checks as unknown only when the caller is told nothing about them", () =>
+    Effect.gen(function* () {
+      for (const [readChecksState, checksUnknown] of [
+        ["pending", undefined],
+        ["passing", undefined],
+        [null, true],
+      ] as const) {
+        const harness = yield* makeHarness({ readChecksState });
+        const result = yield* harness.setWatching(true, {
+          url: "https://github.com/t3tools/t3code/pull/9",
+        });
+        expect("checksState" in result).toBe(checksUnknown !== true);
+        const [command] = yield* Ref.get(harness.commands);
+        expect(command?.type === "thread.pull-request.watch" && command.checksUnknown).toBe(
+          checksUnknown,
+        );
+      }
+    }),
+  );
+
   it.effect("tells the caller when the checks already passed, since no wake will report it", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({ readChecksState: "passing" });

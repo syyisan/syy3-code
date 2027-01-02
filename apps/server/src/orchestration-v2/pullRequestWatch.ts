@@ -294,11 +294,12 @@ export function evaluatePullRequestWatch(
     // A read can miss a hold, so nothing owed is dropped while one is known.
     owedChecks = !gateFailed && told.length > 0 && awaitingApproval.length > 0 ? owedChecks : owed;
     if (passedNow && (told.length === 0 || gateGrew)) {
-      // CI running at the start that has since settled green is news. The start rollup can be
-      // pending only on optional checks, so a passed gate alone is not.
+      // CI running or unknown at the start that has since settled green is news. The start rollup
+      // can be pending only on optional checks, so a passed gate alone is not.
       const ranBefore = watch.checksPending === true || failedBefore.length > 0;
       const news = checksBaseline
-        ? watch.checksPending === true && (required.length === 0 || settled)
+        ? (watch.checksPending === true || watch.checksUnknown === true) &&
+          (required.length === 0 || settled)
         : required.length > 0 || ranBefore || !passedEarlier;
       if (news) {
         changes.push({ kind: "checks-passed", count: gate.length, required: required.length > 0 });
@@ -345,8 +346,8 @@ export function evaluatePullRequestWatch(
 
   // Only a head never read with checks waits for them; a legacy watch's clock starts at its next
   // push. CI can register late on any host, so every host waits, but running out of time is news
-  // only where a host always reports checks, or checks ran before the push: elsewhere an empty
-  // list can mean there are none.
+  // only where a host always reports checks, checks ran before the push, or the watch holds its
+  // thread until merge: elsewhere an empty list can mean there are none.
   const awaitedBefore =
     headMoved || watch.awaitingBaseline === "all"
       ? DateTime.formatIso(DateTime.makeUnsafe(now))
@@ -358,7 +359,11 @@ export function evaluatePullRequestWatch(
     (watch.checksExpected === true || pullRequestWatchChecksRunning(watch));
   const awaitedMs = checksAwaitedSince === null ? 0 : now - Date.parse(checksAwaitedSince);
   if (!unread && awaitedMs >= PULL_REQUEST_WATCH_NO_CHECKS_MS) {
-    if (detail.capabilities.checksAlwaysReport === true || checksExpected) {
+    if (
+      detail.capabilities.checksAlwaysReport === true ||
+      checksExpected ||
+      watch.until === "merged"
+    ) {
       changes.push({ kind: "no-checks", minutes: Math.round(awaitedMs / 60_000) });
     }
     checksAwaitedSince = null;
@@ -388,12 +393,16 @@ export function evaluatePullRequestWatch(
 
   const own = (detail.viewer ?? detail.author?.login)?.toLowerCase();
   const through = Date.parse(watch.remarksThrough);
+  const startedAt = Date.parse(watch.startedAt);
   const activeAt = (remark: PullRequestComment) => remark.editedAt ?? remark.createdAt;
   // Hosts can stamp remarks to the second, so remarks at the boundary time are told apart by ID.
+  // remarksThrough starts at the watch's whole second; a stamp with milliseconds is exact, so one
+  // before the start is old.
   const fresh = (remarks ?? []).filter((remark) => {
     const at = Date.parse(activeAt(remark));
     return (
       (at > through || (at === through && !watch.remarkIds.includes(remark.id))) &&
+      (at >= startedAt || at % 1000 === 0) &&
       remark.author?.login.toLowerCase() !== own
     );
   });
@@ -416,13 +425,14 @@ export function evaluatePullRequestWatch(
     ...atLatest.map((remark) => remark.id),
   ];
 
-  // Like a failed check, a conflict or rebase a push did not resolve is news for the new head.
+  // A conflict or rebase a push did not resolve is news for the new head. One from before the watch
+  // is news too: GitHub starts no pull_request workflows on a conflict, so no check would wake it.
   const toldConflict = !headMoved && watch.conflicting;
-  if (watch.awaitingBaseline !== "all" && detail.mergeability === "conflicting" && !toldConflict) {
+  if (detail.mergeability === "conflicting" && !toldConflict) {
     changes.push({ kind: "conflicting" });
   }
   const toldRebase = !headMoved && watch.rebaseRequired === true;
-  if (watch.awaitingBaseline !== "all" && detail.rebaseRequired === true && !toldRebase) {
+  if (detail.rebaseRequired === true && !toldRebase) {
     changes.push({ kind: "needs-rebase" });
   }
   const rebaseRequired = detail.rebaseRequired ?? (headMoved ? undefined : watch.rebaseRequired);
@@ -475,6 +485,7 @@ export function evaluatePullRequestWatch(
       ...(checksBaseline &&
         (unread || (detail.headSha === undefined && checks.length === 0)) && {
           awaitingBaseline: "checks" as const,
+          ...(watch.checksUnknown && { checksUnknown: true }),
         }),
       checksAwaitedSince,
       checksPending,
