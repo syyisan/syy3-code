@@ -804,6 +804,30 @@ const make = Effect.gen(function* () {
       ).pipe(Effect.as(staged));
     });
 
+  /** The quoted paths of files staged as no longer tracked. Gitlinks are checked separately. */
+  const listStagedRemovals = (repoRoot: string, tipTree: string, indexTree: string) =>
+    Effect.suspend(() => {
+      const removed = new Set<string>();
+      return streamRecords(
+        repoRoot,
+        [
+          "-c",
+          "core.quotePath=true",
+          "diff-tree",
+          "-r",
+          "--raw",
+          "--no-renames",
+          "--diff-filter=D",
+          tipTree,
+          indexTree,
+        ],
+        (record) => {
+          if (!record.startsWith(":160000 ")) removed.add(record.slice(record.indexOf("\t") + 1));
+        },
+        { separator: "\n" },
+      ).pipe(Effect.as(removed));
+    });
+
   const readGitmodules = Effect.fn("HandoffGit.readGitmodules")(function* (
     repoRoot: string,
     rev: string,
@@ -1620,6 +1644,27 @@ const make = Effect.gen(function* () {
               env,
               stdin: `${stagedModes.map(({ info }) => info).join("\0")}\0`,
             });
+      // `add --all` applies ignore rules only to untracked paths, and HEAD's entry makes a path
+      // tracked. Files that are not ignored keep their entry, and with it their executable bit.
+      const seedIgnoredRemovals = Effect.gen(function* () {
+        if (indexTree === tipTree) return;
+        const removed = yield* listStagedRemovals(topLevel, tipTree, indexTree);
+        if (removed.size === 0) return;
+        const ignored: Array<string> = [];
+        yield* listQuoted(
+          topLevel,
+          ["--cached", "--ignored", "--exclude-standard"],
+          (quoted) => {
+            if (removed.has(quoted)) ignored.push(`0 ${"0".repeat(tip.length)}\t${quoted}\n`);
+          },
+          env,
+        );
+        if (ignored.length === 0) return;
+        yield* git(topLevel, [...NO_HOOKS_ARGS, "update-index", "--index-info"], {
+          env,
+          stdin: ignored.join(""),
+        });
+      });
       const sparse = yield* git(
         topLevel,
         ["config", "--type=bool", "--get", "core.sparseCheckout"],
@@ -1672,6 +1717,7 @@ const make = Effect.gen(function* () {
         // Keep unchanged entries' stat cache so add need not clean every large LFS asset.
         // Preserve Git's racy-file check even if copying or read-tree advanced the timestamp.
         yield* git(topLevel, [...NO_HOOKS_ARGS, "read-tree", "--reset", tip], { env });
+        yield* seedIgnoredRemovals;
         yield* seedStagedModes;
         yield* seedLeftOut;
         const seconds = (mtime.getTime() - 1) / 1000;
@@ -1680,6 +1726,7 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError((cause) => new HandoffGitStepError({ step: "index", cause })));
       } else {
         yield* git(topLevel, [...NO_HOOKS_ARGS, "read-tree", tip], { env });
+        yield* seedIgnoredRemovals;
         yield* seedStagedModes;
         yield* seedLeftOut;
       }
@@ -1702,10 +1749,15 @@ const make = Effect.gen(function* () {
       // A directory now at a force-added path would pull in every ignored file beneath it.
       // A link is carried as itself, so it is not followed.
       const onDisk = yield* Effect.filter(forceAdded, (entry) =>
-        fileSystem.lstat(path.join(topLevel, entry)).pipe(
-          Effect.map((info) => info.type !== "Directory"),
-          Effect.orElseSucceed(() => false),
-        ),
+        Effect.gen(function* () {
+          // Git refuses a path that leads through a link.
+          let parent = topLevel;
+          for (const segment of entry.split("/").slice(0, -1)) {
+            parent = path.join(parent, segment);
+            if ((yield* fileSystem.lstat(parent)).type !== "Directory") return false;
+          }
+          return (yield* fileSystem.lstat(path.join(topLevel, entry))).type !== "Directory";
+        }).pipe(Effect.orElseSucceed(() => false)),
       );
       if (onDisk.length > 0) {
         yield* fileSystem
