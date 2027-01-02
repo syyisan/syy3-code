@@ -4786,10 +4786,10 @@ it.live("a desktop tab's first snapshot lists what its page logged and requested
       // Chromium can write DevToolsActivePort after Playwright's launch resolves, so the port is chosen here.
       const port = yield* Effect.promise(async () => {
         const reserved = NodeNet.createServer().listen(0, "127.0.0.1");
-        await NodeEvents.once(reserved, "listening");
+        await new Promise<void>((resolve) => reserved.once("listening", () => resolve()));
         const { port } = reserved.address() as NodeNet.AddressInfo;
         reserved.close();
-        await NodeEvents.once(reserved, "close");
+        await new Promise<void>((resolve) => reserved.once("close", () => resolve()));
         return port;
       });
       const desktop = yield* Effect.acquireRelease(
