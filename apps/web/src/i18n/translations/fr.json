@@ -1262,6 +1262,8 @@
   "857e92a89b6b6257": "{count, plural, one {{count} fichier lu} other {{count} fichiers lus}}",
   "466ac7fcdb97bb76": "{count, plural, one {{count} fichier modifié} other {{count} fichiers modifiés}}",
   "85e7e6dd7b82b428": "{count, plural, one {{count} commande exécutée} other {{count} commandes exécutées}}",
+  "9369ade1ceea1f86": "{count, plural, one {Tentative de modification de {count} fichier} other {Tentative de modification de {count} fichiers}}",
+  "81f9d616887d045d": "{count, plural, one {Tentative d’exécution de {count} commande} other {Tentative d’exécution de {count} commandes}}",
   "2f32bc94342dfe05": "{count, plural, one {Recherche web effectuée {count} fois} other {Recherche web effectuée {count} fois}}",
   "7e912e12cb98dc12": "{count, plural, one {Recherche dans le code effectuée {count} fois} other {Recherche dans le code effectuée {count} fois}}",
   "caf1f6469208ea0d": "{count, plural, one {{count} outil utilisé} other {{count} outils utilisés}}",
