@@ -2368,11 +2368,58 @@ describe("ClaudeAdapterV2 with the fake query runner", () => {
         yield* h.awaitContinuation(2);
         assert.lengthOf(h.claude.offers(), offers);
       }
-      if (!sentAgain && how !== "stopped") return;
+      if (how === "refused, then started late") return;
+      // Claude may have dropped the notes with the steer, so the next prompt carries them again.
       yield* h.startTurn("And the tests?", { appContext: notes });
       const sent = encodeJsonString(h.claude.offers().at(-1)?.message.content);
       assert.include(sent, "note a");
       assert.include(sent, "note b");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("sends a withdrawn steer again when Claude starts a later steer meanwhile", () =>
+    Effect.gen(function* () {
+      const asked = yield* Deferred.make<void>();
+      const answer = yield* Deferred.make<void>();
+      const steers: Array<string> = [];
+      const h = yield* makeClaudeHarness({
+        query: {
+          onWithdrawPrompt: (uuid) =>
+            uuid === steers[0]
+              ? Effect.succeed(true)
+              : Deferred.succeed(asked, undefined).pipe(
+                  Effect.andThen(Deferred.await(answer)),
+                  Effect.as(false),
+                ),
+        },
+      });
+      const turn = yield* h.startTurn("Run the build.");
+      for (const text of ["And the tests?", "And the docs?"]) {
+        yield* h.steerTurn(turn, text);
+        steers.push(h.claude.offers().at(-1)!.uuid!);
+      }
+      yield* h.claude.emitAndWait(
+        F.result({ result: "Built.", userMessageUuid: h.claude.promptUuid(0) }),
+      );
+      yield* TestClock.adjust("2 minutes");
+      yield* Deferred.await(asked);
+      yield* h.claude.emitAndWait(F.commandLifecycle(steers[1]!, "started"));
+      yield* Deferred.succeed(answer, undefined);
+      yield* TestClock.adjust("1 second");
+      yield* h.claude.emitAll([
+        F.assistantText("The docs are done."),
+        F.result({ result: "The docs are done.", userMessageUuid: steers[1]! }),
+      ]);
+      // No clock change: the run must not wait for the withdrawn steer.
+      assert.equal((yield* h.awaitTerminal(1)).status, "completed");
+      assert.deepEqual(
+        h.harness.eventsOf("steer.updated").map(({ status, unconfirmed }) => [status, unconfirmed]),
+        [
+          ["pending", undefined],
+          ["pending", undefined],
+          ["completed", undefined],
+        ],
+      );
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 

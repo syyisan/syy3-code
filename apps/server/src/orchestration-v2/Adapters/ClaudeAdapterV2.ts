@@ -12690,6 +12690,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           context.heldResult = undefined;
         };
 
+        const forgetCarriedAppContext = (
+          context: ActiveClaudeTurnContext,
+          carried: ReadonlyMap<string, string> | undefined,
+        ) => {
+          if (carried === undefined || context.appContextOffered === undefined) return;
+          context.appContextOffered = new Map(
+            [...context.appContextOffered].filter(([key, digest]) => carried.get(key) !== digest),
+          );
+        };
+
         // The steer's item stays pending, so the orchestrator sends it as the next turn once this
         // run ends.
         const dropUnreadSteer = Effect.fnUntraced(function* (
@@ -12700,12 +12710,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (dropped === undefined) return;
           context.pendingSteers.delete(uuid);
           // The follow-up turn sends the same files and notes again.
-          if (dropped.appContextCarried !== undefined && context.appContextOffered !== undefined) {
-            const carried = dropped.appContextCarried;
-            context.appContextOffered = new Map(
-              [...context.appContextOffered].filter(([key, digest]) => carried.get(key) !== digest),
-            );
-          }
+          forgetCarriedAppContext(context, dropped.appContextCarried);
           if (dropped.pdfReservation.delivered && !dropped.pdfReservation.refunded) {
             dropped.pdfReservation.refund();
             yield* persistAttachmentBudget(context.nativeThreadId);
@@ -12789,6 +12794,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             yield* assistantDeltas.flushTurn(input.context.nativeTurnId);
           } else {
             yield* cutOffStreamedText(input.context);
+          }
+          if (input.steersUnconfirmed) {
+            // Reading the same note twice is harmless; never reading it is not.
+            for (const steer of input.context.pendingSteers.values()) {
+              forgetCarriedAppContext(input.context, steer.appContextCarried);
+            }
           }
           if (input.status === "completed" && input.context.appContextOffered !== undefined) {
             deliveredAppContext.set(input.context.nativeThreadId, input.context.appContextOffered);
@@ -16362,12 +16373,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   );
                   yield* sdkMessageLock.withPermits(1)(
                     Effect.gen(function* () {
+                      if (
+                        (yield* Ref.get(activeTurn)) !== context ||
+                        (yield* Ref.get(interruptedTurns)).has(context.providerTurnId)
+                      )
+                        return;
+                      // Claude can open a turn for other work meanwhile; these still never run.
+                      for (const uuid of withdrawn) yield* dropUnreadSteer(context, uuid);
                       if (!(yield* waiting)) return;
                       yield* Effect.logWarning("orchestration-v2.claude-steer-turn-never-opened", {
                         providerTurnId: context.providerTurnId,
                         nativeThreadId: context.nativeThreadId,
                       });
-                      for (const uuid of withdrawn) yield* dropUnreadSteer(context, uuid);
                       if ([...context.pendingSteers.keys()].some((uuid) => !waited.has(uuid)))
                         return;
                       yield* finalizeActiveTurn({
