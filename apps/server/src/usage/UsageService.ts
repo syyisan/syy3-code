@@ -1,3 +1,5 @@
+import * as NodeBuffer from "node:buffer";
+
 import {
   type ProviderInstanceConfig,
   ProviderInstanceId,
@@ -25,6 +27,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { formatMalformedUsageWarning } from "@t3tools/shared/usageFormat";
@@ -62,6 +65,7 @@ import {
   decodeScanCache,
   dedupeWithinFile,
   LEGACY_SCAN_CACHE_FILE_NAMES,
+  makeScanCacheReader,
   makeScanCacheWriter,
   ownRecords,
   pruneScanCache,
@@ -118,6 +122,7 @@ const RatesCacheFile = Schema.Struct({
 const decodeRatesCache = Schema.decodeUnknownEffect(Schema.fromJsonString(RatesCacheFile));
 
 const ScanCacheJson = Schema.fromJsonString(Schema.Unknown);
+const SCAN_CACHE_CHUNK_BYTES = 4 * 1024 * 1024;
 const decodeScanCacheFile = Schema.decodeUnknownEffect(ScanCacheJson);
 const encodeUsageRecordKey = Schema.encodeSync(ScanCacheJson);
 const CachedSource = Schema.Struct({ dir: Schema.String, volumeId: Schema.String });
@@ -434,11 +439,29 @@ export const make = Effect.gen(function* () {
   // Share first loads so concurrent readers cannot scan against a still-empty cache.
   const ensureScanCacheLoaded = yield* Effect.cached(
     Effect.gen(function* () {
-      const readDocument = (filePath: string) =>
-        fileSystem.readFileString(filePath).pipe(
-          Effect.flatMap((raw) => decodeScanCacheFile(raw)),
-          Effect.catchCause(() => Effect.succeed(null)),
-        );
+      const readDocument = Effect.fn("UsageService.readScanCacheDocument")(
+        function* (filePath: string) {
+          const { size } = yield* fileSystem.stat(filePath);
+          if (Number(size) <= NodeBuffer.constants.MAX_STRING_LENGTH) {
+            return yield* decodeScanCacheFile(yield* fileSystem.readFileString(filePath));
+          }
+          const reader = makeScanCacheReader();
+          yield* fileSystem
+            .stream(filePath, { chunkSize: SCAN_CACHE_CHUNK_BYTES })
+            .pipe(Stream.runForEach((chunk) => Effect.sync(() => reader.push(chunk))));
+          return reader.end();
+        },
+        (effect, filePath) =>
+          effect.pipe(
+            Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not load the saved usage scan", cause).pipe(
+                Effect.annotateLogs({ filePath }),
+                Effect.as(null),
+              ),
+            ),
+          ),
+      );
       let document = yield* readDocument(scanCachePath);
       const current = document !== null;
       for (const fileName of LEGACY_SCAN_CACHE_FILE_NAMES) {
