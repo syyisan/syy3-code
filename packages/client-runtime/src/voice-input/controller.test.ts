@@ -254,7 +254,49 @@ describe("environment voice input", () => {
   });
 });
 
+it("reuses a kept cleaned transcript when retrying a stale draft", async () => {
+  const cleanupStarted = deferred<void>();
+  const draftReady = deferred<void>();
+  const postProcess = vi.fn(async () => {
+    cleanupStarted.resolve();
+    return "cleaned text";
+  });
+  const harness = createHarness({ postProcess, waitForDraft: () => draftReady.promise });
+
+  await harness.controller.start();
+  const stopping = harness.controller.stop();
+  await cleanupStarted.promise;
+  harness.setDraft(draft({ ownerKey: "environment:other" }));
+  draftReady.resolve();
+  await stopping;
+  expect(harness.controller.currentState.errorCode).toBe("draft-changed");
+
+  harness.setDraft(draft());
+  await harness.controller.start();
+  expect(postProcess).toHaveBeenCalledOnce();
+  expect(harness.commits).toEqual([
+    { text: "hello cleaned text", selection: { start: 18, end: 18 } },
+  ]);
+});
+
 describe("resolveTranscriptCommit", () => {
+  it.each([
+    ["line", "# Title\n---", "# Title\n---\nnew text"],
+    ["space", "1.", "1. new text"],
+    ["mark", "**bold**", "**bold** new text"],
+  ] as const)("keeps the formatting a %s boundary protects", (boundary, text, expected) => {
+    const captured = draft({
+      text,
+      selection: { start: 0, end: text.length },
+      appendBoundary: () => boundary,
+    });
+    expect(resolveTranscriptCommit(captured, captured, "new text", "en-US")).toEqual({
+      kind: "commit",
+      text: expected,
+      selection: { start: expected.length, end: expected.length },
+    });
+  });
+
   it.each([
     ["Hello", "world", "Hello world"],
     ["Hello", "世界", "Hello世界"],
@@ -836,27 +878,34 @@ describe("VoiceInputController", () => {
     await next.controller.interruptRecording();
   });
 
-  it("reports a transcript the draft refused instead of finishing as if it was added", async () => {
-    const harness = createHarness({ commitDraft: () => false });
+  it("keeps a transcript the draft refused, so retrying adds it without recording again", async () => {
+    const commitDraft = vi.fn(() => true).mockReturnValueOnce(false);
+    const harness = createHarness({ commitDraft });
     await harness.controller.start();
     await harness.controller.stop();
     expect(harness.controller.currentState).toMatchObject({
       phase: "error",
       errorCode: "draft-changed",
+      recordingKept: true,
     });
+    await harness.controller.start();
+    expect(harness.recorder.record).toHaveBeenCalledOnce();
+    expect(commitDraft).toHaveBeenLastCalledWith("hello new text", { start: 14, end: 14 });
+    expect(harness.controller.currentState.phase).toBe("idle");
   });
 
-  it("ignores a late transcript after the draft owner changes", async () => {
+  it("keeps a late transcript for retry after the draft owner changes", async () => {
     const transcription = deferred<string>();
     const transcriptionEntered = deferred<void>();
+    const transcribe = vi
+      .fn<PreparedVoiceTranscription["transcribe"]>()
+      .mockImplementationOnce(() => {
+        transcriptionEntered.resolve(undefined);
+        return transcription.promise;
+      })
+      .mockResolvedValue("unused");
     const harness = createHarness({
-      getTranscriber: () => ({
-        prepare: async () =>
-          preparedTranscription(() => {
-            transcriptionEntered.resolve(undefined);
-            return transcription.promise;
-          }),
-      }),
+      getTranscriber: () => ({ prepare: async () => preparedTranscription(transcribe) }),
     });
     await harness.controller.start();
     const stopping = harness.controller.stop();
@@ -867,6 +916,23 @@ describe("VoiceInputController", () => {
 
     expect(harness.commits).toEqual([]);
     expect(harness.controller.currentState.error).toContain("draft changed");
+    expect(harness.deleted).toEqual([]);
+
+    harness.setDraft(null);
+    await harness.controller.start();
+    expect(harness.controller.currentState).toMatchObject({
+      errorCode: "draft-unavailable",
+      recordingKept: true,
+    });
+
+    harness.setDraft(draft());
+    await harness.controller.start();
+    expect(harness.recorder.record).toHaveBeenCalledOnce();
+    expect(transcribe).toHaveBeenCalledOnce();
+    expect(harness.commits).toEqual([
+      { text: "hello late text", selection: { start: 15, end: 15 } },
+    ]);
+    expect(harness.deleted).toEqual(["file:///voice.m4a"]);
   });
 
   it("queues the next recording until canceled preparation settles", async () => {

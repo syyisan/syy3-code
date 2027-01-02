@@ -140,6 +140,7 @@ import {
   selectPairingEndpoint,
   isServerNetworkAccessible,
   isTailscaleHttpsEndpoint,
+  pausedTailscaleHttpsTailnet,
   endpointDefaultPreferenceKey,
 } from "./ConnectionsSettings.logic";
 import {
@@ -1159,6 +1160,7 @@ function ConnectionsSettingsContent({
   const tailscaleEnabled = desktopServerExposureState?.tailscaleServeEnabled === true;
   const canSetUpTailscaleServe =
     tailscaleHttpsEndpoint !== null || isTailscaleDetectionSkipped(desktopServerExposureState);
+  const tailscalePausedFor = pausedTailscaleHttpsTailnet(tailscaleHttpsEndpoint);
   const renderTailscaleRow = () => (
     <SettingsRow
       title={searchableSetting("tailscale-https").title}
@@ -1166,7 +1168,11 @@ function ConnectionsSettingsContent({
         tailscaleHttpsEndpoint?.status === "available"
           ? tailscaleHttpsEndpoint.httpBaseUrl
           : tailscaleEnabled
-            ? gt("Not connected")
+            ? tailscalePausedFor
+              ? gt("Paused. Turns back on when Tailscale is on {tailnet}.", {
+                  tailnet: tailscalePausedFor,
+                })
+              : gt("Not connected")
             : canSetUpTailscaleServe
               ? gt("Use Tailscale Serve to expose this backend through a MagicDNS HTTPS URL.")
               : gt("Start Tailscale to set up HTTPS access through MagicDNS.")

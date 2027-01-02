@@ -115,7 +115,7 @@ export function QueuedRunsControl({
   readonly editingRunId: RunId | null;
   readonly isSavingEdit?: boolean;
   readonly workspaceMissing?: boolean;
-  /** Set while something else holds the composer, such as an open question. */
+  /** Set while something else holds the composer, such as an open question or another edit. */
   readonly editBlockedReason: string | null;
   readonly onEditQueuedRun: (request: EditQueuedRunRequest) => void;
   readonly onCancelEdit: () => void;

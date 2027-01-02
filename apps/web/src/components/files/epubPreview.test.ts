@@ -247,6 +247,25 @@ describe("openEpub", () => {
     ]);
   });
 
+  it("loads an EPUB stylesheet imported without a space or behind a comment", async () => {
+    const archive = oneChapter()
+      .file(
+        "one.xhtml",
+        '<html><head><link rel="stylesheet" href="book.css"/></head><body><p>Text</p></body></html>',
+      )
+      .file("book.css", `@import"a.css";@import'b.css';@import/* c */url(c.css);h1{color:blue}`)
+      .file("a.css", "p{color:red}")
+      .file("b.css", "p{margin:0}")
+      .file("c.css", "p{padding:0}");
+    const page = await (await openEpub(archive)).page(0);
+    expect(page.styles?.map((style) => style.css)).toEqual([
+      "p{color:red}",
+      "p{margin:0}",
+      "p{padding:0}",
+      "h1{color:blue}",
+    ]);
+  });
+
   it("applies an EPUB stylesheet imported into a cascade layer", async () => {
     const archive = oneChapter()
       .file(

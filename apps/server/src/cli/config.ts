@@ -558,6 +558,9 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     logWebSocketEvents,
     tailscaleServeEnabled,
     tailscaleServePort,
+    ...(Option.contains(normalizedFlags.tailscaleServeEnabled, true)
+      ? { tailscaleServeRequested: true }
+      : {}),
     ...(mtlsEnabled === undefined ? {} : { mtlsEnabled }),
     ...(tlsCertPath === undefined ? {} : { tlsCertPath }),
     ...(tlsKeyPath === undefined ? {} : { tlsKeyPath }),

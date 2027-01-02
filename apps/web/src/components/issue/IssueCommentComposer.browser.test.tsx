@@ -7,7 +7,8 @@ import "~/index.css";
 import { render } from "../../../test/render";
 import { IssueCommentComposer } from "./IssueCommentComposer";
 
-const { post, refreshIssueLists } = vi.hoisted(() => ({
+const { post, refreshIssueLists, speechInput } = vi.hoisted(() => ({
+  speechInput: vi.fn(),
   post: vi.fn(),
   refreshIssueLists: vi.fn(),
 }));
@@ -22,9 +23,10 @@ vi.mock(import("~/state/use-atom-command"), () => ({
 }));
 vi.mock(import("~/speech/useTextFieldSpeech"), () => ({
   TextFieldSpeechControls: () => <></>,
-  useTextFieldSpeech: (({ text }: { text: string }) => ({
-    submitAfterDictation: (submit: (text: string) => void) => submit(text),
-  })) as never,
+  useTextFieldSpeech: ((input: { text: string }) => {
+    speechInput(input);
+    return { submitAfterDictation: (submit: (text: string) => void) => submit(input.text) };
+  }) as never,
 }));
 
 it("returns focus to the comment field after posting", async () => {
@@ -128,4 +130,22 @@ it("posts once on a real double click", async () => {
   await screen.getByRole("textbox", { name: "Add a comment" }).fill("Once");
   await screen.getByRole("button", { name: "Comment", exact: true }).dblClick({ force: true });
   expect(post).toHaveBeenCalledOnce();
+});
+
+it("keeps a running dictation when the connection drops, and only blocks a new one", async () => {
+  await using _screen = await render(
+    <IssueCommentComposer
+      environmentId={EnvironmentId.make("test")}
+      reference={{
+        projectId: ProjectId.make("project"),
+        tracker: IssueTrackerKind.make("github"),
+        scope: "a/b",
+        key: "1",
+      }}
+      blocked="Disconnected"
+    />,
+  );
+  expect(speechInput).toHaveBeenLastCalledWith(
+    expect.objectContaining({ disabled: false, startDisabled: true }),
+  );
 });

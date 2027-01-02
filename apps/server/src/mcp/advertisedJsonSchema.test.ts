@@ -97,6 +97,14 @@ it("advertises baseRef as required for worktree launch and decodes the same shap
   expect(() => decode({ title: "Fix", workspaceStrategy: { type: "worktree" } })).toThrow();
 });
 
+it("tells agents which attachment ids t3_thread_launch accepts", () => {
+  expect(advertisedJsonSchema(ProjectToolkit.tools.t3_thread_launch)).toMatchObject({
+    properties: {
+      attachments: { description: expect.stringContaining("t3_attachment_prepare_upload") },
+    },
+  });
+});
+
 it("advertises null for t3_queue beforeRunId", () => {
   const schema = advertisedJsonSchema(ThreadToolkit.tools.t3_queue) as {
     readonly properties?: Readonly<Record<string, unknown>>;

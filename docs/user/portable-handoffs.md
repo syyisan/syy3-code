@@ -12,6 +12,10 @@ Codex receives historical messages directly when its installed version supports 
 Other providers receive the same selection as attributed conversation context. A handoff does not
 copy the outgoing provider's reasoning, tool-call state, or attachments.
 
+Line comments, page annotations, picked elements, and terminal excerpts transfer with the message
+they were attached to, ahead of older tool activity. Your comments come first. The captured diffs,
+terminal output, HTML, and styles follow and may be shortened.
+
 The handoff includes references to omitted history. The agent can use syy3code's thread-reading tool
 to retrieve saved messages and activity, including the remainder of a long item. For an important
 constraint, you can still repeat it in your next message. A handoff is a budgeted selection, not an

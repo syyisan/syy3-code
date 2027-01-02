@@ -81,6 +81,8 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
     spawner?: ChildProcessSpawner.ChildProcessSpawner["Service"];
     environment?: NodeJS.ProcessEnv;
     runtimeRenameFailures?: number;
+    /** A delete stops after the rename that starts it, as a crash would stop it. */
+    deletesStopEarly?: boolean;
     /** Served by URL instead of the pinned package. */
     responses?: Readonly<Record<string, () => Response>>;
   } = {},
@@ -125,6 +127,12 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
           stat: (file: string) =>
             fs.stat(file).pipe(Effect.map((info) => ({ ...info, mode: info.mode | 0o111 }))),
         }),
+    ...(input.deletesStopEarly
+      ? ({
+          remove: (target, options) =>
+            /[/\\]\.install-[^/\\]*$/u.test(target) ? Effect.void : fs.remove(target, options),
+        } satisfies Partial<FileSystem.FileSystem>)
+      : {}),
     // Suspended so each retry of the same effect is a fresh attempt, like the real rename.
     rename: (from, to) =>
       Effect.suspend(() =>
@@ -833,6 +841,75 @@ it.effect("updates a managed install to OpenAI's newest release and never downgr
     });
     expect(restarted.downloads()).toBe(0);
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("asks before deleting a superseded release, and keeps all without active.json", () =>
+  Effect.gen(function* () {
+    const digest = yield* Digest.Digest;
+    const checksum = Hex.encode(
+      yield* digest.digest(Digest.sha256, upstreamArchive).pipe(Effect.orDie),
+    );
+    const asked = yield* Queue.unbounded<ReadonlyArray<string>>();
+    const deleteUnusedReleases = (superseded: ReadonlyArray<string>) =>
+      Queue.offer(asked, superseded).pipe(Effect.asVoid);
+    const h = yield* makeHarness({
+      responses: upstreamResponses(checksum),
+      options: { deleteUnusedReleases },
+    });
+    yield* h.installation.start;
+    yield* terminalState(h.installation);
+    expect(yield* Queue.take(asked)).toEqual([]);
+    const previous = (yield* h.installation.resolve()).managedVersionDirectory!;
+    yield* h.installation.checkForUpdate;
+    yield* h.installation.start;
+    yield* terminalState(h.installation);
+    expect(yield* Queue.take(asked)).toEqual([previous]);
+    expect(yield* h.fs.exists(previous)).toBe(true);
+
+    yield* h.fs.remove(`${h.installation.managedDirectory}/active.json`);
+    yield* makeHarness({ baseDir: h.baseDir });
+    expect(yield* h.fs.exists(previous)).toBe(true);
+    expect(yield* h.fs.exists(`${h.installation.managedDirectory}/${upstreamVersion}`)).toBe(true);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "deletes a superseded release beside an interrupted delete, and sweeps that one later",
+  () =>
+    Effect.gen(function* () {
+      const digest = yield* Digest.Digest;
+      const checksum = Hex.encode(
+        yield* digest.digest(Digest.sha256, upstreamArchive).pipe(Effect.orDie),
+      );
+      const h = yield* makeHarness({ responses: upstreamResponses(checksum) });
+      const { managedDirectory } = h.installation;
+      yield* h.installation.start;
+      yield* terminalState(h.installation);
+      const previous = (yield* h.installation.resolve()).managedVersionDirectory!;
+      yield* h.installation.checkForUpdate;
+      yield* h.installation.start;
+      yield* terminalState(h.installation);
+      expect(yield* h.fs.exists(previous)).toBe(true);
+
+      yield* makeHarness({ baseDir: h.baseDir, deletesStopEarly: true });
+      expect(yield* h.fs.exists(previous)).toBe(false);
+      const leftovers = Effect.map(h.fs.readDirectory(managedDirectory), (names) =>
+        names.filter((name) => name.startsWith(".install-")),
+      );
+      const [leftover] = yield* leftovers;
+      expect(leftover).toBeDefined();
+
+      // The same version is installed again and superseded again.
+      yield* h.fs.copy(`${managedDirectory}/${upstreamVersion}`, previous);
+      yield* makeHarness({ baseDir: h.baseDir });
+      expect(yield* h.fs.exists(previous)).toBe(false);
+      expect(yield* leftovers).toEqual([leftover]);
+
+      yield* h.fs.utimes(`${managedDirectory}/${leftover}`, 0, 0);
+      yield* TestClock.adjust("2 days");
+      yield* makeHarness({ baseDir: h.baseDir });
+      expect(yield* leftovers).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect("keeps the managed install when an update fails its published checksum", () =>

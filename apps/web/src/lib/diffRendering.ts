@@ -632,6 +632,23 @@ export function buildFileDiffEntries(files: ReadonlyArray<FileDiffMetadata>) {
   });
 }
 
+/**
+ * For a diff that does not load DIFF_SURFACE_THEME_UNSAFE_CSS. Pierre's own emphasis uses
+ * `rgb(from ...)`, which crashes Chrome 123 and 124 when its origin is a light-dark() color.
+ */
+export const DIFF_EMPHASIS_UNSAFE_CSS = `
+:host {
+  --diffs-bg-addition-emphasis: light-dark(
+    color-mix(in srgb, var(--diffs-addition-base) 15%, transparent),
+    color-mix(in srgb, var(--diffs-addition-base) 20%, transparent)
+  );
+  --diffs-bg-deletion-emphasis: light-dark(
+    color-mix(in srgb, var(--diffs-deletion-base) 15%, transparent),
+    color-mix(in srgb, var(--diffs-deletion-base) 20%, transparent)
+  );
+}
+`;
+
 export const DIFF_SURFACE_THEME_UNSAFE_CSS = `
 [data-diffs-header],
 [data-diff],
@@ -668,10 +685,11 @@ export const DIFF_SURFACE_THEME_UNSAFE_CSS = `
   );
   --diffs-bg-addition-hover-override: color-mix(in srgb, var(--code-background) 85%, var(--diff-addition));
   /* Pierre resolves emphasis on the host, before the diff's overrides can inherit. */
+  /* Not \`rgb(from ...)\`: Chrome 123 and 124 crash when its origin is a light-dark() color. */
   /* Light emphasis stays above t3-light's readable syntax luminance floor. */
   --diffs-bg-addition-emphasis: light-dark(
-    rgb(from var(--diffs-addition-base) r g b / 15%),
-    rgb(from var(--diffs-addition-base) r g b / calc(20% + var(--appearance-contrast-boost, 0%) / 4))
+    color-mix(in srgb, var(--diffs-addition-base) 15%, transparent),
+    color-mix(in srgb, var(--diffs-addition-base) calc(20% + var(--appearance-contrast-boost, 0%) / 4), transparent)
   );
 
   --diffs-bg-deletion-override: light-dark(
@@ -688,8 +706,8 @@ export const DIFF_SURFACE_THEME_UNSAFE_CSS = `
     var(--diff-deletion)
   );
   --diffs-bg-deletion-emphasis: light-dark(
-    rgb(from var(--diffs-deletion-base) r g b / 15%),
-    rgb(from var(--diffs-deletion-base) r g b / calc(20% + var(--appearance-contrast-boost, 0%) / 4))
+    color-mix(in srgb, var(--diffs-deletion-base) 15%, transparent),
+    color-mix(in srgb, var(--diffs-deletion-base) calc(20% + var(--appearance-contrast-boost, 0%) / 4), transparent)
   );
 
   background-color: var(--diffs-bg) !important;

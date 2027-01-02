@@ -11,6 +11,7 @@ import {
   RunAttemptId,
   RunId,
   ScheduledTaskId,
+  SECRET_FILE_NOTE,
   SECRET_REQUEST_UNSAVED_NOTE,
   ThreadId,
   TurnItemId,
@@ -1705,7 +1706,7 @@ it("requestSecret saves a pasted value to a file without opening a card", async 
       value: "482916",
       clientRequestId: "pin-1",
     });
-    expect(result).toEqual({ status: "saved", file });
+    expect(result).toEqual({ status: "saved", file, note: SECRET_FILE_NOTE });
     expect(JSON.stringify(result)).not.toContain("482916");
     expect(saved).toEqual([
       {
@@ -2090,7 +2091,7 @@ it("requestSecret delivers a fields card as one file per field", async () => {
       reason: "Signs in the QA account.",
       fields,
     });
-    expect(result).toEqual({ status: "saved", files });
+    expect(result).toEqual({ status: "saved", files, note: SECRET_FILE_NOTE });
     expect(dispatched[0]).toMatchObject({
       type: "secret_request.record",
       secretStatus: "pending",
