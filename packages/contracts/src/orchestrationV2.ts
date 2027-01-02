@@ -1958,6 +1958,7 @@ export const OrchestrationV2UserInputQuestion = Schema.Struct({
   multiSelect: Schema.optional(Schema.Boolean),
   /** The fewest options a non-empty multi-select answer may check. */
   minSelections: Schema.optional(PositiveInt),
+  maxSelections: Schema.optional(PositiveInt),
   allowCustomAnswer: Schema.optional(Schema.Boolean),
   initialAnswer: Schema.optional(Schema.String),
   required: Schema.optional(Schema.Boolean),
@@ -3924,6 +3925,8 @@ export const OrchestrationV2Command = Schema.Union([
     until: Schema.optional(PullRequestWatchUntil),
     /** Whether CI was pending with no failure yet when the watch started, so any failure is news. */
     checksPending: Schema.optional(Schema.Boolean),
+    /** The caller could not tell the agent the checks status at the start, so a pass is news. */
+    checksUnknown: Schema.optional(Schema.Boolean),
     /**
      * With `watching`, the start time of the link's last ended watch (null: none) when the caller
      * looked. A stopped link whose last ended watch differs was stopped since, and stays stopped.

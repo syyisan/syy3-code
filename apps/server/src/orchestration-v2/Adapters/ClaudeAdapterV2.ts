@@ -18259,7 +18259,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               promptUuid !== null &&
               !turnInput.resume &&
               (turnInput.message.attachments.length > 0 ||
-                hasClaudeSkillMention(turnInput.message.text));
+                hasClaudeSkillMention(turnInput.message.text.slice(turnInput.inlineContextLength)));
             const [skills, queryPolicy] = yield* Effect.all(
               [
                 needsSkillsBeforeMessage ? loadTurnSkills : Effect.undefined,

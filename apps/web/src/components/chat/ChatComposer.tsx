@@ -167,6 +167,7 @@ import {
   useComposerThreadDraft,
 } from "../../composerDraftStore";
 import { buildDraftThreadRouteParams, buildThreadRouteParams } from "../../threadRoutes";
+import { onDragEndInAnyWindow } from "../../threadPopoutStore";
 import { ComposerStashBadge } from "./ComposerStashBadge";
 import { ComposerStashMenu } from "./ComposerStashMenu";
 import { useComposerTriggerState } from "./useComposerTriggerState";
@@ -2563,11 +2564,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (!activePendingProgress && (noProviderAvailable || projectSelectionRequired));
   const composerSuggestionsVisible = composerMenuOpen && !speechInput.freezesEditor;
   const composerSuggestionListVisible = composerSuggestionsVisible && composerMenuItems.length > 0;
+  // While the transcription machine is offline, a press explains that, even if this thread is on it.
+  const micDisabled =
+    dictationUnavailable || (dictationOffline && !speechInput.destinationDisconnected);
   const dictationShortcutLabel = useDictationShortcut({
     keybindings,
     speech: speechInput,
     menuOpen: composerSuggestionsVisible,
-    disabled: dictationDisabled,
+    disabled: micDisabled,
     terminalOpen,
     isModelPickerOpen: modelPickerOpen.getState,
     // The chord is heard on the main window, so a pop-out's composer takes it only with focus.
@@ -4684,12 +4688,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window dragend listener clears the drop highlight when a drag is cancelled without dragleave
   useEffect(() => {
     if (!isDragOverComposer) return;
-    const onWindowDragEnd = () => {
-      setIsDragOverComposer(false);
-    };
-    view.addEventListener("dragend", onWindowDragEnd);
-    return () => view.removeEventListener("dragend", onWindowDragEnd);
-  }, [isDragOverComposer, view]);
+    return onDragEndInAnyWindow(() => setIsDragOverComposer(false));
+  }, [isDragOverComposer]);
   const handleInterruptPrimaryAction = () => {
     void onInterrupt();
   };
@@ -5608,6 +5608,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           aria-label={gt("Use suggested prompt")}
                           className="pointer-events-auto relative ms-2 -top-px inline-flex cursor-pointer rounded pointer-coarse:after:absolute pointer-coarse:after:left-1/2 pointer-coarse:after:top-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 pointer-coarse:after:-translate-x-1/2 pointer-coarse:after:-translate-y-1/2 [&:hover_kbd]:text-foreground"
                           onPointerDown={(event) => event.preventDefault()}
+                          // Screen readers can focus this from browse mode. Focus moves before the browser
+                          // inserts the key, so the letter starts the draft. Space still presses the button.
+                          onKeyDown={(event) => {
+                            if (
+                              event.defaultPrevented ||
+                              event.metaKey ||
+                              event.ctrlKey ||
+                              event.altKey
+                            )
+                              return;
+                            if (event.key !== " " && /^.$/u.test(event.key))
+                              composerEditorRef.current?.focusAtEnd();
+                          }}
                           onClick={() => {
                             const accepted = promptSuggestionToAccept(
                               offeredPromptSuggestion,
@@ -5795,7 +5808,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         <ComposerSpeechButton
                           state={speechInput.state}
                           shortcutLabel={dictationShortcutLabel}
-                          disabled={dictationDisabled}
+                          disabled={micDisabled}
                           onStart={() => void speechInput.start()}
                           onPrewarm={speechInput.prewarm}
                         />

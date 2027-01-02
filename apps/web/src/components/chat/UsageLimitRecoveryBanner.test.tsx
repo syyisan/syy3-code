@@ -6,7 +6,12 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { usageLimitRecoveryBannerItem } from "./UsageLimitRecoveryBanner";
 
 // Times follow the host locale unless the desktop bridge names one; the expectations are English.
-vi.hoisted(() => vi.stubGlobal("window", { desktopBridge: { getSystemLocale: () => "en-US" } }));
+vi.hoisted(() =>
+  vi.stubGlobal("window", {
+    addEventListener: () => {},
+    desktopBridge: { getSystemLocale: () => "en-US" },
+  }),
+);
 
 const stoppedAt = new Date(2026, 9, 20, 12, 0);
 

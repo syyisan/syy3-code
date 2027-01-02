@@ -342,6 +342,80 @@ const watchedPullRequestDetail = (input: {
   viewer: "agent-user",
 });
 
+const layerWatchSource = (
+  overrides: Partial<PullRequestService.PullRequestService["Service"]> = {},
+) =>
+  Layer.mock(PullRequestService.PullRequestService)({
+    activity: () =>
+      Effect.succeed({
+        comments: [],
+        commentCount: 0,
+        commentsTruncated: false,
+        reviewThreads: [],
+        commits: [],
+      }),
+    pollsChecks: () => Effect.succeed(false),
+    watchFingerprint: () => Effect.succeed(null),
+    invalidate: () => Effect.void,
+    changes: () => Effect.succeed(Stream.never),
+    withSharedProjectReads: (effect) => effect,
+    ...overrides,
+  });
+
+const createWatchedThread = Effect.fnUntraced(function* (name: string, reopened = false) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const threadId = ThreadId.make(`pr-wake-${name}`);
+  yield* orchestrator.dispatch({
+    type: "thread.create",
+    createdBy: "user",
+    creationSource: "web",
+    commandId: CommandId.make(`${threadId}-create`),
+    threadId,
+    projectId: ProjectId.make(`${threadId}-project`),
+    title: "Watch wake",
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: process.cwd(),
+  });
+  const key = { host: "github.com", repository: "pingdotgg/t3code", number: 7 };
+  yield* orchestrator.dispatch({
+    type: "thread.pull-request.watch",
+    commandId: CommandId.make(`${threadId}-watch`),
+    threadId,
+    ...key,
+    watching: true,
+    link: { url: "https://github.com/pingdotgg/t3code/pull/7", source: "agent" },
+  });
+  let watch = (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch;
+  assert.isDefined(watch);
+  const snapshotSyncedAt = reopened
+    ? DateTime.formatIso(yield* DateTime.now)
+    : "2026-10-02T12:00:00.000Z";
+  if (reopened) {
+    yield* orchestrator.dispatch({
+      type: "thread.pull-request-watch.sync",
+      commandId: CommandId.make(`${threadId}-end-watch`),
+      threadId,
+      ...key,
+      startedAt: watch.startedAt,
+      watch: null,
+    });
+    yield* TestClock.adjust("1 millis");
+    yield* orchestrator.dispatch({
+      type: "thread.pull-request.watch",
+      commandId: CommandId.make(`${threadId}-rewatch`),
+      threadId,
+      ...key,
+      watching: true,
+    });
+    watch = (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch;
+    assert.isDefined(watch);
+  }
+  return { threadId, key, watch, snapshotSyncedAt };
+});
+
 const seedProject = (input: {
   readonly projectId: ProjectId;
   readonly title: string;
@@ -9754,60 +9828,6 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
-  const createWatchedThread = Effect.fnUntraced(function* (name: string, reopened = false) {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const threadId = ThreadId.make(`pr-wake-${name}`);
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      createdBy: "user",
-      creationSource: "web",
-      commandId: CommandId.make(`${threadId}-create`),
-      threadId,
-      projectId: ProjectId.make(`${threadId}-project`),
-      title: "Watch wake",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: process.cwd(),
-    });
-    const key = { host: "github.com", repository: "pingdotgg/t3code", number: 7 };
-    yield* orchestrator.dispatch({
-      type: "thread.pull-request.watch",
-      commandId: CommandId.make(`${threadId}-watch`),
-      threadId,
-      ...key,
-      watching: true,
-      link: { url: "https://github.com/pingdotgg/t3code/pull/7", source: "agent" },
-    });
-    let watch = (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch;
-    assert.isDefined(watch);
-    const snapshotSyncedAt = reopened
-      ? DateTime.formatIso(yield* DateTime.now)
-      : "2026-10-02T12:00:00.000Z";
-    if (reopened) {
-      yield* orchestrator.dispatch({
-        type: "thread.pull-request-watch.sync",
-        commandId: CommandId.make(`${threadId}-end-watch`),
-        threadId,
-        ...key,
-        startedAt: watch.startedAt,
-        watch: null,
-      });
-      yield* TestClock.adjust("1 millis");
-      yield* orchestrator.dispatch({
-        type: "thread.pull-request.watch",
-        commandId: CommandId.make(`${threadId}-rewatch`),
-        threadId,
-        ...key,
-        watching: true,
-      });
-      watch = (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch;
-      assert.isDefined(watch);
-    }
-    return { threadId, key, watch, snapshotSyncedAt };
-  });
-
   it.effect.each([
     "unwatch",
     "unlink",
@@ -9833,6 +9853,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         mode === "closed notice" || mode === "closed notice unlinked and relinked";
       const deliverable =
         mode === "still watching" ||
+        mode === "new watch" ||
         mode === "closed notice" ||
         mode === "reopened" ||
         mode === "comments then newer head" ||
@@ -9921,7 +9942,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             threadId,
             ...key,
             startedAt: restarted.startedAt,
-            watch: { ...restarted, headSha: recordedWatch.headSha },
+            watch: { ...restarted, headSha: recordedWatch.headSha, checksPending: false },
           });
         }
       } else if (mode === "unlink" || mode === "closed notice unlinked and relinked") {
@@ -10236,6 +10257,20 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       assert.equal(yield* runOf("raced"), undefined);
       yield* read("bbbbbbbbbb");
       assert.equal((yield* runOf("wake"))?.status, "cancelled");
+
+      // Dropping a wake after a turn ends leaves that turn as the thread's latest.
+      yield* send("last");
+      yield* read("bbbbbbbbbb", "unseen");
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request-watch.checks-reopen",
+        commandId: CommandId.make(`${threadId}-push-again`),
+        threadId,
+      });
+      yield* end("last");
+      yield* TestClock.adjust("1 second");
+      yield* read("cccccccccc");
+      assert.equal((yield* runOf("unseen"))?.status, "cancelled");
+      assert.equal((yield* orchestrator.getThreadShell(threadId))?.status, "completed");
     }),
   );
 
@@ -17273,7 +17308,16 @@ it.layer(layerSharedApplicationDataPlaneTest)("run output after a stop", (it) =>
       yield* send("before-fresh", { type: "object" });
       yield* complete("before-fresh");
       yield* send("fresh", undefined, true);
+      // Only prompts can say so; the thread's other items, here an unreadable one, are not read.
+      const sql = yield* SqlClient.SqlClient;
+      const unreadable = TurnItemId.make("runtime-layer-owed-output-unreadable");
+      yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id, thread_id, type, status, ordinal, updated_at, payload_json)
+        VALUES (${unreadable}, ${threadId}, 'command_execution', 'completed', 1,
+          '2026-01-01T00:00:00.000Z', '{}')`;
       yield* refused("fresh");
+      yield* sql`DELETE FROM orchestration_v2_projection_turn_items
+        WHERE turn_item_id = ${unreadable}`;
     }),
   );
 
@@ -17441,6 +17485,417 @@ it.layer(layerSharedApplicationDataPlaneTest)("run output after a stop", (it) =>
       assert.include(String((rejected as { cause?: unknown }).cause), "was stopped");
       const after = yield* orchestrator.getThreadProjection(threadId);
       assert.isUndefined(after.runs[0]?.output);
+    }),
+  );
+});
+
+it.layer(Layer.fresh(layerTest))("pull request watch wakes", (it) => {
+  it.effect.each(["left on", "turned off and on"] as const)(
+    "tells a busy thread of a failed check after its turn with the watch %s",
+    (mode) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const { threadId, key } = yield* createWatchedThread(`failed-${mode.replaceAll(" ", "-")}`);
+        let status: "pending" | "failure" = "pending";
+        const reactor = yield* makePullRequestWatchReactor.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              layerWatchSource({
+                watchFingerprint: () => Effect.succeed({ status, remarks: "" }),
+                detail: () =>
+                  Effect.sync(() => ({
+                    ...watchedPullRequestDetail({
+                      projectId: ProjectId.make(`${threadId}-project`),
+                      number: key.number,
+                      at: "2026-10-02T12:00:00.000Z",
+                    }),
+                    checks: [{ name: "lint", status, description: null, url: null }],
+                  })),
+              }),
+            ),
+          ),
+        );
+        const send = (name: string) =>
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`${threadId}-${name}`),
+            threadId,
+            messageId: MessageId.make(`${threadId}-${name}`),
+            text: name,
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "queue_after_active" },
+          });
+        const lintNotices = Effect.map(
+          orchestrator.getThreadRecords(threadId, ["runs", "messages"]),
+          ({ runs, messages }) =>
+            runs
+              .filter((run) =>
+                messages.find((message) => message.id === run.userMessageId)?.text.includes("lint"),
+              )
+              .map((run) => run.status)
+              .filter((runStatus) => runStatus !== "cancelled"),
+        );
+
+        yield* send("work");
+        yield* reactor.sweep;
+        status = "failure";
+        yield* reactor.sweep;
+        assert.deepEqual(yield* lintNotices, ["queued"]);
+        yield* send("later");
+        if (mode === "turned off and on") {
+          for (const watching of [false, true]) {
+            yield* TestClock.adjust("1 millis");
+            yield* orchestrator.dispatch({
+              type: "thread.pull-request.watch",
+              commandId: CommandId.make(`${threadId}-watching-${watching}`),
+              threadId,
+              ...key,
+              watching,
+            });
+          }
+        }
+
+        const work = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        const beforeEnd = yield* eventSink.latestSequence({ threadId });
+        const now = yield* DateTime.now;
+        yield* eventSink.commitCommand({
+          commandId: CommandId.make(`${threadId}-work-end`),
+          threadId,
+          commandType: "provider-runtime.reconcile",
+          acceptedAt: now,
+          events: [
+            {
+              id: EventId.make(`${threadId}-work-end`),
+              type: "run.updated",
+              threadId,
+              runId: work.id,
+              occurredAt: now,
+              payload: { ...work, status: "completed", completedAt: now },
+            },
+          ],
+          effects: [],
+        });
+        yield* eventSink.stream({ threadId, afterSequence: beforeEnd }).pipe(
+          Stream.filter(
+            ({ event }) => event.type === "run.updated" && event.payload.status === "starting",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* reactor.sweep;
+        assert.lengthOf(yield* lintNotices, 1);
+      }),
+  );
+
+  it.effect.each(["left on", "turned off and on"] as const)(
+    "tells the agent a push got no checks after checks ran, with the watch %s",
+    (mode) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { threadId, key } = yield* createWatchedThread(
+          `no-checks-${mode.replaceAll(" ", "-")}`,
+        );
+        const detail = watchedPullRequestDetail({
+          projectId: ProjectId.make(`${threadId}-project`),
+          number: key.number,
+          at: "2026-10-02T12:00:00.000Z",
+        });
+        let pushed = false;
+        const reactor = yield* makePullRequestWatchReactor.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              layerWatchSource({
+                detail: () =>
+                  Effect.sync(() => ({
+                    ...detail,
+                    capabilities: { ...detail.capabilities, checksAlwaysReport: false },
+                    headSha: pushed ? "def5678abc" : detail.headSha,
+                    checks: pushed
+                      ? []
+                      : [{ name: "ci", status: "pending" as const, description: null, url: null }],
+                  })),
+              }),
+            ),
+          ),
+        );
+
+        yield* reactor.sweep;
+        pushed = true;
+        yield* TestClock.adjust("1 minute");
+        yield* reactor.sweep;
+        if (mode === "turned off and on") {
+          for (const watching of [false, true]) {
+            yield* TestClock.adjust("1 millis");
+            yield* orchestrator.dispatch({
+              type: "thread.pull-request.watch",
+              commandId: CommandId.make(`${threadId}-watching-${watching}`),
+              threadId,
+              ...key,
+              watching,
+            });
+          }
+        }
+        yield* TestClock.adjust("16 minutes");
+        yield* reactor.sweep;
+
+        const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
+        assert.lengthOf(
+          messages.filter((message) => message.text.includes("No checks")),
+          1,
+        );
+      }),
+  );
+
+  // regression: hosts stamp remarks to the second, which dated them before the watch
+  it.effect("wakes for a remark posted later in the second the watch started", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const millis = (yield* DateTime.now).epochMilliseconds % 1_000;
+      yield* TestClock.adjust(`${1_742 - millis} millis`);
+      const { threadId, key, watch } = yield* createWatchedThread("same-second");
+      const stamp = `${watch.startedAt.slice(0, 19)}Z`;
+      assert.isBelow(Date.parse(stamp), Date.parse(watch.startedAt));
+      // A host that keeps milliseconds shows this one was there before the watch.
+      const earlier = `${watch.startedAt.slice(0, 19)}.321Z`;
+      yield* TestClock.adjust("100 millis");
+      const projectId = ProjectId.make(`${threadId}-project`);
+      const reactor = yield* makePullRequestWatchReactor.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              detail: () =>
+                Effect.succeed(
+                  watchedPullRequestDetail({ projectId, number: key.number, at: watch.startedAt }),
+                ),
+              activity: () =>
+                Effect.succeed({
+                  comments: [
+                    { id: "same-second", body: "One more thing.", createdAt: stamp },
+                    { id: "precise", body: "Already there.", createdAt: earlier },
+                  ].map((comment) => ({
+                    ...comment,
+                    kind: "issue-comment" as const,
+                    author: { login: "reviewer", name: null, avatarUrl: null },
+                    url: null,
+                    path: null,
+                    reviewState: null,
+                  })),
+                  commentCount: 2,
+                  commentsTruncated: false,
+                  reviewThreads: [],
+                  commits: [],
+                }),
+            }),
+          ),
+        ),
+      );
+      yield* reactor.sweep;
+      const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make(`${threadId}-stop`),
+        threadId,
+        ...key,
+        watching: false,
+      });
+      assert.deepEqual(
+        messages.map((message) => message.notification?.summary),
+        ["#7: new comments"],
+      );
+      assert.include(messages[0]?.text, "One more thing.");
+      assert.notInclude(messages[0]?.text, "Already there.");
+    }),
+  );
+
+  // regression: one slow host held the wakes of every other thread until the pass ended
+  it.effect("wakes a thread while another thread's pull request is still being read", () =>
+    Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const merged = yield* createWatchedThread("read-merged");
+      const slow = yield* createWatchedThread("read-slow");
+      const slowRead = yield* Deferred.make<void>();
+      const reactor = yield* makePullRequestWatchReactor.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              detail: ({ projectId, number }) => {
+                const detail = watchedPullRequestDetail({
+                  projectId,
+                  number,
+                  at: "2026-10-02T12:00:00.000Z",
+                });
+                return projectId === `${slow.threadId}-project`
+                  ? Deferred.succeed(slowRead, undefined).pipe(
+                      Effect.andThen(Effect.sleep("5 minutes")),
+                      Effect.as(detail),
+                    )
+                  : Effect.succeed({ ...detail, state: "merged" as const });
+              },
+            }),
+          ),
+        ),
+      );
+      const wakes = Effect.map(
+        orchestrator.getThreadRecords(merged.threadId, ["messages"]),
+        ({ messages }) => messages.flatMap((message) => message.notification?.summary ?? []),
+      );
+      const afterSequence = yield* orchestrator.getThreadEventSequence(merged.threadId);
+      const sweep = yield* Effect.forkChild(reactor.sweep);
+      yield* Deferred.await(slowRead);
+      // The clock stands still, so the slow read cannot end before the wake is stored.
+      yield* eventSink.stream({ threadId: merged.threadId, afterSequence }).pipe(
+        Stream.filter(({ event }) => event.type === "run.created"),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.timeout("10 seconds"),
+        TestClock.withLive,
+      );
+      assert.deepEqual(yield* wakes, ["#7: merged, stopped watching"]);
+      assert.isUndefined(sweep.pollUnsafe());
+      yield* TestClock.adjust("5 minutes");
+      yield* Fiber.join(sweep);
+    }),
+  );
+
+  it.effect("wakes a thread once for all its pull requests, after the slowest read", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, key } = yield* createWatchedThread("read-both");
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make(`${threadId}-watch-second`),
+        threadId,
+        ...key,
+        number: 8,
+        watching: true,
+        link: { url: "https://github.com/pingdotgg/t3code/pull/8", source: "agent" },
+      });
+      const reactor = yield* makePullRequestWatchReactor.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              detail: ({ projectId, number }) =>
+                Effect.succeed({
+                  ...watchedPullRequestDetail({
+                    projectId,
+                    number,
+                    at: "2026-10-02T12:00:00.000Z",
+                  }),
+                  state: "merged" as const,
+                }).pipe(Effect.delay(number === 8 ? "5 minutes" : 0)),
+            }),
+          ),
+        ),
+      );
+      const sweep = yield* Effect.forkChild(reactor.sweep);
+      yield* TestClock.adjust("6 minutes");
+      yield* Fiber.join(sweep);
+
+      const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
+      const wakes = messages.filter((message) => message.notification !== undefined);
+      assert.lengthOf(wakes, 1);
+      assert.include(wakes[0]?.text ?? "", "/pull/7");
+      assert.include(wakes[0]?.text ?? "", "/pull/8");
+    }),
+  );
+
+  // regression: the sidebar showed a merge or close minutes before its watch woke the thread
+  it.effect("wakes a thread once when the pull request sync saves its merged and closed PRs", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, key, snapshotSyncedAt } = yield* createWatchedThread("synced-end");
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make(`${threadId}-watch-second`),
+        threadId,
+        ...key,
+        number: 8,
+        watching: true,
+        link: { url: "https://github.com/pingdotgg/t3code/pull/8", source: "agent" },
+      });
+      const states = [
+        [7, "merged"],
+        [8, "closed"],
+      ] as const;
+      const baselineRead = yield* Deferred.make<void>();
+      const endReads = yield* Queue.unbounded<number>();
+      let ended = false;
+      const reactor = yield* makePullRequestWatchReactor.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              detail: ({ projectId, number }) =>
+                Effect.gen(function* () {
+                  const detail = watchedPullRequestDetail({
+                    projectId,
+                    number,
+                    at: snapshotSyncedAt,
+                  });
+                  if (!ended) return detail;
+                  yield* Queue.offer(endReads, number);
+                  return { ...detail, state: new Map(states).get(number as 7 | 8)! };
+                }),
+              changes: () =>
+                Deferred.succeed(baselineRead, undefined).pipe(Effect.as(Stream.never)),
+            }),
+          ),
+        ),
+      );
+      yield* reactor.start();
+      yield* Deferred.await(baselineRead);
+      // Lets the reactor subscribe; it reads only events from then on.
+      yield* TestClock.adjust(0);
+      ended = true;
+      for (const [number, state] of states) {
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request-link.sync",
+          commandId: CommandId.make(`${threadId}-snapshot-${number}`),
+          threadId,
+          ...key,
+          number,
+          snapshot: {
+            state,
+            title: "Watched pull request",
+            headBranch: "feature",
+            baseBranch: "main",
+            isDraft: false,
+            updatedAt: null,
+            syncedAt: snapshotSyncedAt,
+          },
+          stack: null,
+        });
+      }
+      // Far short of the next sweep, so only the saved snapshots can prompt these reads.
+      for (let second = 0; second < 30 && (yield* Queue.size(endReads)) < 2; second++) {
+        yield* TestClock.adjust("1 second");
+      }
+      assert.equal(yield* Queue.size(endReads), 2);
+      yield* Queue.takeN(endReads, 2);
+      // Waits for the pass in flight, and would read again had that one not ended the watches.
+      yield* reactor.sweep;
+      assert.equal(yield* Queue.size(endReads), 0);
+      const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
+      const wakes = messages.filter((message) => message.notification !== undefined);
+      assert.lengthOf(wakes, 1);
+      assert.include(wakes[0]?.text ?? "", "/pull/7");
+      assert.include(wakes[0]?.text ?? "", "/pull/8");
     }),
   );
 });

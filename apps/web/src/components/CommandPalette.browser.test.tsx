@@ -9,6 +9,7 @@ import { dispatchCommandPalette, useCommandPaletteStore } from "../commandPalett
 import { LAST_USED_PROJECT_STORAGE_KEY } from "../hooks/useHandleNewThread";
 import { removeLocalStorageItem } from "../hooks/useLocalStorage";
 import { makeThreadFixture } from "../test-fixtures";
+import { isMacPlatform } from "../lib/utils";
 import type { Project, Thread } from "../types";
 import type { RemoteOpenState } from "../remoteOpen";
 import { RemoteOpenSetupDialogHost } from "./chat/RemoteOpenSetup";
@@ -593,5 +594,64 @@ describe("CommandPalette open intents", () => {
 
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/local/alpha-17"));
+  });
+
+  it.each([
+    { name: "opens the typed thread", text: "alpha 7", opens: "/local/alpha-7" },
+    {
+      name: "keeps a mouse choice that still matches",
+      settled: "alpha",
+      text: "alpha 1",
+      hover: /alpha 12/,
+      opens: "/local/alpha-12",
+    },
+  ])("Enter before the rows follow the text $name", async (row) => {
+    const { settled = "", text, hover, opens } = row;
+    setup({ projects: [makeProject("server")], threads: makeSearchableThreads(20) });
+    await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+    openCommandPalette({ query: settled });
+    const oldRow = page.getByRole("option", { name: hover ?? /New thread in server/ });
+    await expect.element(oldRow).toBeVisible();
+    const oldRowElement = oldRow.element();
+
+    // One task: the browser gets no chance to render the deferred rows between the events.
+    const input = page.getByRole("combobox").element() as HTMLInputElement;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    setValue.call(input, text);
+    input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    if (hover) oldRowElement.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
+
+    await expect.element(oldRow).not.toBeInTheDocument();
+    expect(entities.handleNewThread).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe(opens));
+  });
+
+  it("a numbered shortcut before the rows follow the text picks from the new rows", async () => {
+    setup({ projects: [makeProject("Acme"), makeProject("Beta")] });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    openCommandPalette({ open: "new-thread-in" });
+    await expect.element(page.getByRole("option", { name: /Beta/ })).toBeVisible();
+
+    const input = page.getByRole("combobox").element() as HTMLInputElement;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    setValue.call(input, "Beta");
+    input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    const mac = isMacPlatform(navigator.platform);
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "1",
+        code: "Digit1",
+        ctrlKey: !mac,
+        metaKey: mac,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+
+    await vi.waitFor(() => expect(entities.handleNewThread).toHaveBeenCalledOnce());
+    expect(JSON.stringify(entities.handleNewThread.mock.calls[0])).toContain("Beta");
   });
 });

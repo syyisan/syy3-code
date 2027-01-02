@@ -107,6 +107,7 @@ import {
   hasCompactableConversation,
   hasServerAcknowledgedLocalDispatch,
   waitForRevertedMessage,
+  makeModelDisabledReason,
 } from "./ChatView.logic";
 
 const environmentId = EnvironmentId.make("environment-local");
@@ -2632,5 +2633,31 @@ describe("reconcileProjectedSubagent", () => {
     expect(reconciled?.startedAt).toBe("2026-03-29T00:00:12.000Z");
     expect(reconciled?.completedAt).toBe("2026-03-29T00:00:20.000Z");
     expect(reconciled?.result).toBeNull();
+  });
+});
+
+describe("makeModelDisabledReason", () => {
+  const codex = ProviderInstanceId.make("codex");
+  const claude = ProviderInstanceId.make("claudeAgent");
+  const context = {
+    hasStartedSession: true,
+    currentModelSelection: { instanceId: codex, model: "gpt-5" },
+  };
+  const waiting = [
+    { instanceId: claude, driver: ProviderDriverKind.make("claudeAgent"), displayName: "Work" },
+  ] as unknown as ServerProvider[];
+
+  it("says the provider waits for the worktree instead of asking for a new thread", () => {
+    const reason = makeModelDisabledReason(context, undefined, waiting);
+    const expected = "Work is available once the thread's worktree is set up.";
+    expect(reason(claude, "opus")).toBe(expected);
+    expect(reason(claude, "")).toBe(expected);
+    expect(reason(codex, "gpt-5")).toBeNull();
+  });
+
+  it("keeps the new-thread reason for models once nothing is waiting", () => {
+    const reason = makeModelDisabledReason(context);
+    expect(reason(claude, "opus")).toContain("Start a new thread to use this model.");
+    expect(reason(claude, "")).toBeNull();
   });
 });

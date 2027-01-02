@@ -189,6 +189,35 @@ describe("ElectronBrowserHost", () => {
     expect(after.every((node, index) => node.isSameNode(before[index]!))).toBe(true);
   });
 
+  it("gives up a closed tab's focus before its webview leaves the page", async () => {
+    using _state = setup();
+    const first = snapshot("tab_1", "2026-01-01T00:00:01.000Z");
+    reconcilePreviewServerSessions(threadRef, {
+      sessions: [first, snapshot("tab_2", "2026-01-01T00:00:02.000Z")],
+      serverEpoch: "server-a",
+      revision: 1,
+    });
+    await using screen = await renderHost();
+    const closing = screen.container.querySelector<HTMLElement>(
+      '[data-preview-server-tab="tab_2"]',
+    )!;
+    const connected: boolean[] = [];
+    using _blur = vi.spyOn(closing, "blur").mockImplementation(() => {
+      connected.push(closing.isConnected);
+    });
+
+    await act(async () => {
+      reconcilePreviewServerSessions(threadRef, {
+        sessions: [first],
+        serverEpoch: "server-a",
+        revision: 2,
+      });
+    });
+
+    expect(closing.isConnected).toBe(false);
+    expect(connected).toEqual([true]);
+  });
+
   it("puts the page between the controls around its slot in the tab order", async () => {
     using _state = setup();
     reconcilePreviewServerSessions(threadRef, {

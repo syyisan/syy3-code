@@ -2,7 +2,7 @@ import { getFiletypeFromFileName } from "@pierre/diffs/utils/getFiletypeFromFile
 import { msg, T, useGT, useMessages } from "gt-react";
 import type { MessageResolver } from "~/i18n/messages";
 import { useNativeFileDrag } from "../../useNativeFileDrag";
-import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
+import { resolveLiteralFilePath } from "@t3tools/shared/fileLinks";
 import { documentChipKindForFileName } from "~/pierre-icons";
 import { isSvgAttachment } from "@t3tools/shared/image";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
@@ -137,8 +137,10 @@ function UserMessageMentionChip(props: {
   const ctx = use(TimelineRowCtx);
   // The shared tooltip draws its label outside the thread, so the thread is read here.
   const metadataThreadRef = use(FileMetadataThreadContext);
-  const nativeDrag = useNativeFileDrag(ctx.activeThreadEnvironmentId, () =>
-    resolvePathLinkTarget(props.record.path, ctx.workspaceRoot ?? ""),
+  const nativeDrag = useNativeFileDrag(
+    ctx.activeThreadEnvironmentId,
+    () => resolveLiteralFilePath(props.record.path, ctx.workspaceRoot ?? ""),
+    { mayEndInPosition: true },
   );
   return (
     <SharedTooltipTrigger

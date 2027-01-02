@@ -5,6 +5,8 @@ import {
   EnvironmentId,
   type LocalApi,
   ProjectId,
+  ProviderInstanceId,
+  RunId,
   type ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
@@ -68,6 +70,14 @@ const thread = (
   }),
   ...overrides,
 });
+const runningRuntime: EnvironmentThreadShell["runtime"] = {
+  status: "running",
+  activeRunId: RunId.make("run-active"),
+  providerInstanceId: ProviderInstanceId.make("codex"),
+  providerName: null,
+  lastError: null,
+  updatedAt: "2026-01-01T00:05:00.000Z",
+};
 const grouped = { group: { id: "group-1", name: "Batch" } } as Partial<EnvironmentThreadShell>;
 const keyOf = (shell: EnvironmentThreadShell) =>
   scopedThreadKey(scopeThreadRef(shell.environmentId, shell.id));
@@ -215,14 +225,38 @@ it("ends a rename when its row leaves the list, and does not reopen it with the 
   const input = sidebar.screen.getByRole("textbox", { name: "Thread title" });
   await userEvent.fill(input, "Draft");
 
-  const settled = { settledOverride: "settled", settledAt: "2026-01-02T00:00:00.000Z" } as const;
-  await sidebar.update([{ ...renamed, ...settled }, shown]);
+  await sidebar.update([{ ...renamed, archivedAt: "2026-01-02T00:00:00.000Z" }, shown]);
   await expect.element(input).not.toBeInTheDocument();
 
   await sidebar.update([{ ...renamed, title: "Newer title" }, shown]);
   await expect.element(sidebar.screen.getByText("Newer title").first()).toBeInTheDocument();
   await expect.element(input).not.toBeInTheDocument();
   expect(sidebar.command).not.toHaveBeenCalled();
+});
+
+it.each([
+  { move: "starts working", change: { runtime: runningRuntime } },
+  {
+    move: "is settled",
+    change: { settledOverride: "settled", settledAt: "2026-01-03T00:00:00.000Z" } as const,
+  },
+])("keeps a rename open when its thread $move into a collapsed shelf", async ({ change }) => {
+  const renamed = thread("Old title");
+  await using sidebar = await mountSidebar([renamed, shown]);
+  await act(() =>
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: true }),
+  );
+  await userEvent.dblClick(sidebar.screen.getByText("Old title").first());
+  const input = sidebar.screen.getByRole("textbox", { name: "Thread title" });
+  await userEvent.fill(input, "Draft");
+
+  await sidebar.update([{ ...renamed, ...change }, shown]);
+  await expect.element(input).toHaveFocus();
+  await userEvent.keyboard("!");
+  await expect.element(input).toHaveValue("Draft!");
+
+  await userEvent.keyboard("{Escape}");
+  await vi.waitFor(() => expect(sidebar.row(renamed)).toBeNull());
 });
 
 it("keeps the typed title when a rename's row moves to another section", async () => {

@@ -1,4 +1,5 @@
 import * as NodeEvents from "node:events";
+import * as NodeNet from "node:net";
 import * as NodeVM from "node:vm";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Playwright download mocks perform real file operations outside the Effect runtime.
 import * as NodeFSP from "node:fs/promises";
@@ -1468,6 +1469,49 @@ it.effect("a desktop page that loaded before the server attached reports its loa
         url: "https://example.com/loaded",
         title: "test page",
       });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a desktop page that never finishes loading still reports what it shows", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const events = yield* manager.subscribeEvents;
+      desktopRendersNext = true;
+      desktopSetup = async () => {
+        desktopConnections[0]!.context.page.waitForLoadState.mockReturnValueOnce(
+          new Promise(() => {}),
+        );
+      };
+      desktopPageUrl = "https://example.com/loaded";
+      const opened = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation: "open",
+        input: { reuseExistingTab: false, show: false },
+      });
+      const statuses: unknown[] = [];
+      yield* PubSub.take(events).pipe(
+        Effect.tap((event) =>
+          Effect.sync(() => {
+            if (event.type === "navigated" && event.tabId === opened.tabId)
+              statuses.push(event.snapshot.navStatus);
+          }),
+        ),
+        Effect.forever,
+        Effect.forkScoped,
+      );
+
+      yield* Effect.promise(() =>
+        vi.waitFor(() =>
+          expect(statuses).toContainEqual({
+            _tag: "Success",
+            url: "https://example.com/loaded",
+            title: "test page",
+          }),
+        ),
+      );
     }),
   ).pipe(Effect.provide(layer)),
 );
@@ -3255,6 +3299,48 @@ it.effect.each(["agent", "client", "all", "concurrent"] as const)(
     ).pipe(Effect.provide(layer)),
 );
 
+it.effect("closing a desktop tab does not wait for a page that closed without its report", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      desktopRendersNext = true;
+      const opened = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation: "open",
+        input: { reuseExistingTab: false, open: false },
+      });
+      const page = desktopConnections[0]!.context.page;
+      page.beforeUnload = "listen";
+      page.unloadGate = Promise.withResolvers<void>();
+      const graceEnded = vi.fn();
+      const { setTimeout: startTimer } = globalThis;
+      using _timers = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+        run: () => void,
+        delay?: number,
+      ) =>
+        startTimer(() => {
+          if (delay === 5_000) graceEnded();
+          run();
+        }, delay)) as typeof setTimeout);
+      const closing = yield* manager
+        .close({
+          threadId: testThread.threadId,
+          tabId: PreviewTabId.make(opened.tabId!),
+        })
+        .pipe(Effect.forkScoped);
+      yield* Effect.promise(() => page.pagehideWatched.promise);
+      page.pagehideBinding = null;
+
+      page.unloadGate.resolve();
+
+      yield* Fiber.join(closing);
+      expect(page.isClosed()).toBe(true);
+      expect(graceEnded).not.toHaveBeenCalled();
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("closing a tab with an unsaved-changes guard still closes it", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -4909,11 +4995,20 @@ it.live("a desktop tab's first snapshot lists what its page logged and requested
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const profile = yield* fs.makeTempDirectoryScoped();
+      // Chromium can write DevToolsActivePort after Playwright's launch resolves, so the port is chosen here.
+      const port = yield* Effect.promise(async () => {
+        const reserved = NodeNet.createServer().listen(0, "127.0.0.1");
+        await new Promise<void>((resolve) => reserved.once("listening", () => resolve()));
+        const { port } = reserved.address() as NodeNet.AddressInfo;
+        reserved.close();
+        await new Promise<void>((resolve) => reserved.once("close", () => resolve()));
+        return port;
+      });
       const desktop = yield* Effect.acquireRelease(
         Effect.promise(() =>
           chromium.launchPersistentContext(profile, {
             headless: true,
-            args: ["--remote-debugging-port=0"],
+            args: [`--remote-debugging-port=${port}`],
           }),
         ),
         (context) => Effect.promise(() => context.close()),
@@ -4929,7 +5024,6 @@ it.live("a desktop tab's first snapshot lists what its page logged and requested
             : route.fulfill({ status: 404 }),
         ),
       );
-      const [port] = (yield* fs.readFileString(`${profile}/DevToolsActivePort`)).split("\n");
       // The desktop loads the page itself, before the server connects to it.
       realDesktopPage = async () => {
         await desktop.pages()[0]!.goto(url, { waitUntil: "networkidle" });

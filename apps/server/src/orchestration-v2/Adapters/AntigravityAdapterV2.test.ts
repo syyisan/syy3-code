@@ -9,6 +9,7 @@ import {
   ChatFileAttachment,
   EnvironmentId,
   MessageId,
+  type ModelSelection,
   NodeId,
   type OrchestrationV2TurnItem,
   ProjectId,
@@ -55,6 +56,7 @@ import { type AcpAdapterV2Flavor, makeAcpAdapterV2 } from "@t3tools/provider-acp
 import { makeAntigravityAcpRuntime } from "../../provider/acp/AntigravityAcpSupport.ts";
 import { normalizeAntigravitySessionUpdate } from "../../provider/acp/AntigravityProtocol.ts";
 import { ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE } from "../../provider/antigravityAuthSupport.ts";
+import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerConfig from "../../config.ts";
@@ -75,7 +77,7 @@ import {
   makeAntigravityAdapterV2,
 } from "./AntigravityAdapterV2.ts";
 
-const flavor = makeAntigravityAcpAdapterFlavor({
+const flavorOptions: Parameters<typeof makeAntigravityAcpAdapterFlavor>[0] = {
   instanceId: ProviderInstanceId.make("antigravity-test"),
   random: undefined as never,
   fileSystem: undefined as never,
@@ -85,7 +87,8 @@ const flavor = makeAntigravityAcpAdapterFlavor({
   makeRuntime: () => Effect.die("not spawned in this test"),
   withProcess: (_stop, task) => task,
   defaultModel: Effect.undefined,
-});
+};
+const flavor = makeAntigravityAcpAdapterFlavor(flavorOptions);
 
 function permissionRequest(
   toolCallId: string,
@@ -99,6 +102,77 @@ function permissionRequest(
 }
 
 describe("AntigravityAdapterV2 flavor", () => {
+  // regression: agy keeps the session's level when only the model is set
+  it.effect("runs at the catalog's default thinking level when the thread picked none", () =>
+    Effect.gen(function* () {
+      const levels = ["medium", "high"];
+      let level = "high";
+      const writes: Array<unknown> = [];
+      const runtime = {
+        getConfigOptions: Effect.sync(() => [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            type: "select" as const,
+            currentValue: "gemini-test-low",
+            options: [{ value: "gemini-test-low", name: "Gemini Test Low" }],
+          },
+          {
+            id: "thought_level",
+            name: "Thinking",
+            category: "thought_level",
+            type: "select" as const,
+            currentValue: level,
+            options: levels.map((value) => ({ value, name: value })),
+          },
+        ]),
+        setConfigOption: (id: string, value: string) =>
+          Effect.sync(() => {
+            if (id !== "thought_level") return;
+            writes.push(value);
+            level = value;
+          }),
+      } as unknown as AcpSessionRuntime.AcpSessionRuntime["Service"];
+      const { applyModelSelection } = makeAntigravityAcpAdapterFlavor({
+        ...flavorOptions,
+        models: Effect.succeed([
+          {
+            slug: "gemini-test-low",
+            name: "Gemini Test Low",
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "thought_level",
+                  label: "Thinking",
+                  type: "select",
+                  role: "reasoning",
+                  currentValue: "medium",
+                  options: levels.map((id) => ({ id, label: id })),
+                },
+              ],
+            },
+          },
+        ]),
+      });
+      const apply = (options?: ModelSelection["options"]) =>
+        applyModelSelection!({
+          runtime,
+          startResult: undefined as never,
+          modelSelection: {
+            instanceId: flavorOptions.instanceId,
+            model: "gemini-test-low",
+            ...(options === undefined ? {} : { options }),
+          },
+        });
+      yield* apply();
+      yield* apply([{ id: "thought_level", value: "high" }]);
+      yield* apply();
+      assert.deepEqual(writes, ["medium", "high", "medium"]);
+    }),
+  );
+
   it("keeps an idle session open for 30 minutes so agy is not reopened", () => {
     assert.equal(flavor.idleTimeoutMs, 30 * 60_000);
   });
@@ -2609,7 +2683,10 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   const prompts: Array<{
     readonly prompt: ReadonlyArray<EffectAcpSchema.ContentBlock>;
     readonly released: Deferred.Deferred<void> | undefined;
+    readonly claimSend: (() => boolean) | undefined;
   }> = [];
+  let sentSteers = 0;
+  const cancelled = yield* Deferred.make<void>();
   const steered = yield* Deferred.make<void>();
   const releaseSteer = yield* Deferred.make<void>();
   let terminate: AntigravityAdapterV2RuntimeInput["onTermination"];
@@ -2654,7 +2731,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
           ...runtime,
           cancel: Effect.sync(() => {
             cancels += 1;
-          }),
+          }).pipe(Effect.andThen(Deferred.succeed(cancelled, undefined)), Effect.asVoid),
           handleSessionUpdate: (handler) =>
             Effect.sync(() => {
               sessionUpdate = handler;
@@ -2665,11 +2742,23 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
             }).pipe(Effect.andThen(runtime.handleRequestPermission(handler))),
           prompt: (payload, promptOptions) =>
             Effect.gen(function* () {
-              prompts.push({ prompt: payload.prompt, released: promptOptions?.released });
+              prompts.push({
+                prompt: payload.prompt,
+                released: promptOptions?.released,
+                claimSend: promptOptions?.claimSend,
+              });
               if (prompts.length > 1 && options?.steerDispatchGate !== undefined) {
                 yield* Deferred.succeed(options.steerDispatchGate.reached, undefined);
                 yield* Deferred.await(options.steerDispatchGate.release);
               }
+              if (promptOptions?.claimSend?.() === false) {
+                return yield* new EffectAcpErrors.AcpTransportError({
+                  method: "session/prompt",
+                  detail: "The prompt was withdrawn before it was sent.",
+                  cause: undefined,
+                });
+              }
+              if (prompts.length > 1) sentSteers += 1;
               if (promptOptions?.dispatched !== undefined) {
                 yield* Deferred.succeed(promptOptions.dispatched, undefined);
               }
@@ -2924,6 +3013,9 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
         ? Effect.die("the adapter must handle permission requests")
         : requestPermission(...args),
     cancels: () => cancels,
+    cancelled: Deferred.await(cancelled),
+    /** Steers that reached the agent; `prompts` also lists those still waiting to go out. */
+    sentSteers: () => sentSteers,
     spawns: () => spawns,
     prompts,
     releaseSteer: Deferred.succeed(releaseSteer, undefined),
@@ -2961,6 +3053,24 @@ const writeAntigravityStep = (
     step.type === 15
       ? Buffer.concat([Buffer.from([0xa2, 0x01, planner.length]), planner])
       : Buffer.from(step.text);
+  insertAntigravityStep(databasePath, index, step.type, step.status ?? 3, payload);
+};
+
+/** agy 1.6.4's `run_command` step: metadata{4: tool call{1: id}}. */
+const writeAntigravityCommandStep = (databasePath: string, index: number, toolCallId: string) => {
+  const field = (number: number, body: Uint8Array) =>
+    Buffer.concat([Buffer.from([(number << 3) | 2, body.length]), body]);
+  const payload = field(5, field(4, field(1, Buffer.from(toolCallId))));
+  insertAntigravityStep(databasePath, index, 132, 6, payload);
+};
+
+const insertAntigravityStep = (
+  databasePath: string,
+  index: number,
+  type: number,
+  status: number,
+  payload: Uint8Array,
+) => {
   const database = new NodeSqlite.DatabaseSync(databasePath);
   try {
     database.exec(
@@ -2968,7 +3078,7 @@ const writeAntigravityStep = (
     );
     database
       .prepare("INSERT INTO steps VALUES (?, ?, ?, ?, ?)")
-      .run(index, step.type, step.status ?? 3, 0, payload);
+      .run(index, type, status, 0, payload);
   } finally {
     database.close();
   }
@@ -3981,53 +4091,103 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
-  it.effect("rejects a steer that has yet to dispatch when the silent turn times out", () =>
-    Effect.gen(function* () {
-      const steerDispatchGate = {
-        reached: yield* Deferred.make<void>(),
-        release: yield* Deferred.make<void>(),
-      };
-      const opened = yield* openSessionWithRunningCommand(
-        {},
-        undefined,
-        { agentVersion: "1.5.11", holdsFirstPrompt: true },
-        { initialToolCalls: [], steerDispatchGate },
-      );
-      yield* opened.startTurn(1, false);
-      const began = yield* opened.until(
-        (event) =>
-          event.type === "turn_item.updated" && event.turnItem.type === "assistant_message",
-      );
-      const running = began.find((event) => event.type === "provider_turn.updated");
-      if (running === undefined) throw new Error("Missing provider turn");
-      const terminal = yield* opened.throughTerminal.pipe(
-        Effect.forkScoped({ startImmediately: true }),
-      );
+  /** A steer waits to go out one minute before the silent turn times out. */
+  const steerBeforeDeadline = Effect.gen(function* () {
+    const steerDispatchGate = {
+      reached: yield* Deferred.make<void>(),
+      release: yield* Deferred.make<void>(),
+    };
+    const opened = yield* openSessionWithRunningCommand(
+      {},
+      undefined,
+      { agentVersion: "1.5.11", holdsFirstPrompt: true },
+      { initialToolCalls: [], steerDispatchGate },
+    );
+    yield* opened.startTurn(1, false);
+    const began = yield* opened.until(
+      (event) => event.type === "turn_item.updated" && event.turnItem.type === "assistant_message",
+    );
+    const running = began.find((event) => event.type === "provider_turn.updated");
+    if (running === undefined) throw new Error("Missing provider turn");
+    const terminal = yield* opened.throughTerminal.pipe(
+      Effect.forkScoped({ startImmediately: true }),
+    );
 
-      yield* TestClock.adjust("14 minutes");
-      const steer = yield* opened.session
-        .steerTurn({
-          threadId: opened.threadId,
-          runId: RunId.make("run-antigravity-wake-1"),
-          providerThread: opened.providerThread,
-          providerTurnId: running.providerTurn.id,
-          message: {
-            createdBy: "user",
-            creationSource: "web",
-            messageId: MessageId.make("check-in-before-deadline"),
-            text: "Are you still working?",
-            attachments: [],
-          },
-        })
-        .pipe(Effect.exit, Effect.forkScoped({ startImmediately: true }));
-      yield* Deferred.await(steerDispatchGate.reached);
+    yield* TestClock.adjust("14 minutes");
+    const steer = yield* opened.session
+      .steerTurn({
+        threadId: opened.threadId,
+        runId: RunId.make("run-antigravity-wake-1"),
+        providerThread: opened.providerThread,
+        providerTurnId: running.providerTurn.id,
+        message: {
+          createdBy: "user",
+          creationSource: "web",
+          messageId: MessageId.make("check-in-before-deadline"),
+          text: "Are you still working?",
+          attachments: [],
+        },
+      })
+      .pipe(Effect.forkScoped({ startImmediately: true }));
+    yield* Deferred.await(steerDispatchGate.reached);
+    return {
+      opened,
+      steer,
+      terminal,
+      release: steerDispatchGate.release,
+      providerTurnId: running.providerTurn.id,
+    };
+  });
+
+  // regression: the steer failed instead of being declined, so the server dropped the message
+  it.effect("declines a steer that has yet to dispatch when the silent turn times out", () =>
+    Effect.gen(function* () {
+      const { steer, terminal, opened } = yield* steerBeforeDeadline;
 
       yield* TestClock.adjust("1 minute");
       assert.isDefined(terminal.pollUnsafe());
       const failed = (yield* Fiber.join(terminal)).at(-1);
       assert.equal(failed?.type === "turn.terminal" && failed.status, "failed");
       assert.isDefined(steer.pollUnsafe(), "a steer awaiting dispatch should end with the turn");
-      assert.isTrue(Exit.isFailure(yield* Fiber.join(steer)));
+      const declined = yield* Fiber.join(steer).pipe(Effect.flip);
+      assert.equal(declined._tag, "ProviderAdapterSteerDeclinedError");
+      // The server resends the declined message, so this prompt must not go out as well.
+      assert.isFalse(opened.prompts.at(-1)?.claimSend?.());
+      assert.equal(opened.sentSteers(), 0);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("neither sends nor hands back a steer still waiting to go out at Stop", () =>
+    Effect.gen(function* () {
+      const { opened, steer, terminal, release, providerTurnId } = yield* steerBeforeDeadline;
+      const stop = yield* opened.session
+        .interruptTurn({
+          providerThread: opened.providerThread,
+          providerTurnId,
+          requestRuntimeRestart: true,
+        })
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* opened.cancelled;
+      // The steer's turn to go out comes after the cancel. The clock stands still, so Stop
+      // cannot end by giving up.
+      yield* Deferred.succeed(release, undefined);
+      const stopped = yield* Fiber.join(steer).pipe(Effect.flip);
+      assert.equal(opened.sentSteers(), 0);
+      assert.notEqual(stopped._tag, "ProviderAdapterSteerDeclinedError");
+      yield* Fiber.join(stop);
+      const ended = (yield* Fiber.join(terminal)).at(-1);
+      assert.equal(ended?.type === "turn.terminal" && ended.status, "interrupted");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("counts a steer as taken when it went out just before the turn ended", () =>
+    Effect.gen(function* () {
+      const { opened, steer, terminal } = yield* steerBeforeDeadline;
+      assert.isTrue(opened.prompts.at(-1)?.claimSend?.());
+      yield* TestClock.adjust("1 minute");
+      const failed = (yield* Fiber.join(terminal)).at(-1);
+      assert.equal(failed?.type === "turn.terminal" && failed.status, "failed");
+      yield* Fiber.join(steer);
     }).pipe(Effect.provide(layerSession)),
   );
 
@@ -4237,6 +4397,188 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         "a reported, killed subagent must leave running before the steered prompt settles",
       );
       yield* opened.releaseSteer;
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  // regression: a stalled prompt's blank answer counted as a completed turn
+  it.effect.each([
+    { label: "fails a stalled blank reply", afterT3Tool: false },
+    { label: "completes a stalled blank reply after a T3 tool", afterT3Tool: true },
+  ])("$label", ({ afterT3Tool }) =>
+    Effect.gen(function* () {
+      const opened = yield* openSessionWithRunningCommand(
+        {},
+        undefined,
+        { agentVersion: "1.6.5", holdsFirstPrompt: true },
+        {
+          initialToolCalls: afterT3Tool
+            ? [
+                {
+                  sessionUpdate: "tool_call",
+                  toolCallId: "t3-tool",
+                  kind: "other",
+                  title: "Run mcp_t3-code_watch_pull_request",
+                  status: "completed",
+                  rawInput: { ServerName: "t3-code", ToolName: "watch_pull_request" },
+                },
+              ]
+            : [],
+          hasPendingReply: () => Effect.succeed(false),
+          flavorOverrides: {
+            unsettledReplyVerifyGrace: "10 seconds",
+            watchPromptOutcome: () =>
+              Effect.succeed(() =>
+                Effect.succeed({
+                  blankReply: true,
+                  failure: makeProviderFailure({
+                    class: "provider_error",
+                    message: "No answer.",
+                    retryable: true,
+                  }),
+                  threadDisposition: "reusable",
+                } as const),
+              ),
+          },
+        },
+      );
+      yield* opened.startTurn(1, false);
+      yield* opened.until(
+        (event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "assistant_message",
+      );
+      const terminal = yield* opened.throughTerminal.pipe(
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      // The last update of the prompt schedules the check.
+      yield* opened.send(opened.usage);
+      yield* TestClock.adjust("10 seconds");
+      const ended = (yield* Fiber.join(terminal)).at(-1);
+      assert.equal(
+        ended?.type === "turn.terminal" && ended.status,
+        afterT3Tool ? "completed" : "failed",
+      );
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  // Step order recorded from agy 1.6.5: a steer becomes user input only once agy takes it.
+  it.effect.each([
+    { label: "keeps a launch notice unread through the old step's own tool call", read: false },
+    { label: "reports a launch notice answered in one reply after a tool", read: true },
+  ])("$label", ({ read }) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profileDirectory = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-antigravity-notice-",
+      });
+      const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
+      yield* fileSystem.makeDirectory(conversations, { recursive: true });
+      const appendStep = (type: number, payload: string) => {
+        const database = new NodeSqlite.DatabaseSync(path.join(conversations, "mock-session-1.db"));
+        try {
+          database.exec(
+            "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)",
+          );
+          database
+            .prepare("INSERT INTO steps (step_type, status, step_payload) VALUES (?, 3, ?)")
+            .run(type, Buffer.from(payload));
+        } finally {
+          database.close();
+        }
+      };
+      appendStep(14, "prompt 1");
+      const reply = (text: string) =>
+        ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } }) as const;
+      const agy = yield* openSessionWithRunningCommand(
+        {},
+        undefined,
+        { agentVersion: "1.6.5", holdsFirstPrompt: true },
+        {
+          profileDirectory,
+          initialToolCalls: [reply("Running the tests.")],
+          skipInitialReply: true,
+          skipInitialUsage: true,
+          hasPendingReply: () => Effect.succeed(false),
+        },
+      );
+      assert.isTrue(agy.session.reportsSteerAcceptance);
+      const notice = "The thread you launched ended.";
+      const messageId = MessageId.make("launch-completed");
+      yield* agy.startTurn(1, false);
+      const seen = yield* agy.until(
+        (event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "assistant_message",
+      );
+      const running = seen.find((event) => event.type === "provider_turn.updated");
+      if (running === undefined) throw new Error("Missing provider turn");
+      const providerTurnId = running.providerTurn.id;
+      const tool = (status: "in_progress" | "completed") =>
+        ({
+          sessionUpdate: status === "completed" ? "tool_call_update" : "tool_call",
+          toolCallId: "call_tests",
+          kind: "execute",
+          title: "vp test",
+          status,
+          rawInput: { CommandLine: "vp test" },
+        }) as const;
+      const steer = agy.session.steerTurn({
+        threadId: agy.threadId,
+        runId: RunId.make("run-antigravity-wake-1"),
+        providerThread: agy.providerThread,
+        providerTurnId,
+        requeuedIfUnread: true,
+        message: {
+          createdBy: "agent",
+          creationSource: "server",
+          messageId,
+          text: notice,
+          attachments: [],
+        },
+      });
+
+      if (!read) yield* steer;
+      appendStep(15, "Running the tests.");
+      yield* agy.send(agy.usage);
+      yield* agy.send(tool("in_progress"));
+      seen.push(
+        ...(yield* agy.until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_tests",
+        )),
+      );
+      if (read) {
+        yield* steer;
+        yield* agy.send(tool("completed"));
+        appendStep(14, notice);
+        appendStep(15, "The launched thread is done.");
+        yield* agy.send(reply("The launched thread is done."));
+        yield* agy.send(agy.usage);
+        // Reported while the turn runs, not only when it settles.
+        seen.push(
+          ...(yield* agy.until(
+            (event) => event.type === "steer.updated" && event.status === "completed",
+          )),
+        );
+        yield* agy.releaseSteer;
+      } else {
+        const stop = yield* agy.session
+          .interruptTurn({
+            providerThread: agy.providerThread,
+            providerTurnId,
+            requestRuntimeRestart: true,
+          })
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* agy.releaseSteer;
+        yield* Fiber.join(stop);
+      }
+      seen.push(...(yield* agy.until((event) => event.type === "turn.terminal")));
+      assert.deepEqual(
+        seen.flatMap((event) =>
+          event.type === "steer.updated" ? [[event.messageId, event.status] as const] : [],
+        ),
+        read ? [[messageId, "completed"]] : [],
+      );
     }).pipe(Effect.provide(layerSession)),
   );
 
@@ -10154,6 +10496,64 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
         assert.deepEqual(cleared?.pendingBackgroundTasks, []);
         assert.equal(cleared?.status, "active", "the later turn still runs");
       }).pipe(Effect.provide(layerSession)),
+  );
+
+  // regression: a later turn could not wait on a command an earlier turn left running
+  it.effect.each([
+    { last: "waits again on", awaited: true },
+    { last: "releases", awaited: false },
+  ])("from a later turn, $last only the released command it names", ({ awaited }) =>
+    Effect.gen(function* () {
+      const endFollowUp = yield* Deferred.make<void>();
+      const agy = yield* openDetachedCommand(
+        () =>
+          ({ send }) =>
+            send({
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "On it." },
+            }).pipe(
+              Effect.andThen(Deferred.await(endFollowUp)),
+              Effect.as({ stopReason: "end_turn" as const }),
+            ),
+      );
+      // The post-settle hold passes in silence, so the command is no longer awaited.
+      yield* TestClock.adjust("3 hours");
+      assert.deepEqual((yield* agy.threads).at(-1)?.pendingBackgroundTasks, []);
+      // agy names a command's task after the step that started it.
+      writeAntigravityCommandStep(agy.databasePath, 1, "call_finished");
+      writeAntigravityCommandStep(agy.databasePath, 2, agy.command.toolCallId);
+
+      yield* agy.startTurn(2, false);
+      yield* agy.until((event) => JSON.stringify(event).includes("On it."));
+      const wait = (taskIds: ReadonlyArray<string>, awaited: boolean) =>
+        agy.session.awaitBackgroundTasks!({
+          providerThread: agy.providerThread,
+          taskIds,
+          awaited,
+        }).pipe(Effect.map(({ matched }) => matched));
+      assert.deepEqual(yield* wait(["task-1"], true), []);
+      assert.deepEqual(yield* wait(["other-session/task-2"], true), []);
+      assert.deepEqual(yield* wait(["mock-session-1/task-1", "mock-session-1/task-2"], true), [
+        "mock-session-1/task-2",
+      ]);
+      assert.deepEqual(yield* wait(["task-1"], false), []);
+      if (!awaited) assert.deepEqual(yield* wait(["task-2"], false), ["task-2"]);
+      yield* Deferred.succeed(endFollowUp, undefined);
+      yield* agy.send(agy.usage);
+      yield* TestClock.adjust("11 seconds");
+      const events = yield* agy.throughTerminal;
+      const terminal = events.at(-1);
+      assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+      const thread = events.findLast((event) => event.type === "provider_thread.updated");
+      assert.deepEqual(
+        thread?.type === "provider_thread.updated" &&
+          (thread.providerThread.pendingBackgroundTasks ?? []).map(({ taskId, awaited }) => ({
+            taskId,
+            awaited,
+          })),
+        awaited ? [{ taskId: agy.command.toolCallId, awaited: true }] : [],
+      );
+    }).pipe(Effect.provide(layerSession)),
   );
 
   // regression: a restarted agent left its earlier turn's command running forever

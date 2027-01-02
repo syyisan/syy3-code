@@ -1,3 +1,6 @@
+import * as NodeV8 from "node:v8";
+import * as NodeVM from "node:vm";
+
 import {
   serializeAssistantCitation,
   expandAssistantCitationsForProvider,
@@ -2760,6 +2763,81 @@ effectIt.effect("leaves a managed worktree folder without .git that holds user f
     expect(harness.createWorktree).not.toHaveBeenCalled();
     expect(yield* fileSystem.readFileString(path.join(worktreePath, "notes.md"))).toBe("keep me");
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+NodeV8.setFlagsFromString("--expose-gc");
+const collectGarbage = NodeVM.runInNewContext("gc") as () => void;
+
+effectIt.effect("a started turn lets go of earlier handoffs and asks for only its own roster", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({ text: "Continue", failReadsAfterRunning: true });
+    // The store keeps the tasks it knows of on each provider thread write.
+    const write = harness.writeIfRunCurrent.getMockImplementation()!;
+    harness.writeIfRunCurrent.mockImplementation((input) =>
+      write(input).pipe(
+        Effect.map((written) => ({
+          ...written,
+          storedEvents: written.storedEvents.map((stored) =>
+            stored.event.type === "provider-thread.updated"
+              ? {
+                  ...stored,
+                  event: {
+                    ...stored.event,
+                    payload: {
+                      ...stored.event.payload,
+                      pendingBackgroundTasks: [{ taskId: "watcher", kind: "command" as const }],
+                    },
+                  },
+                }
+              : stored,
+          ),
+        })),
+      ),
+    );
+    const read = harness.getTurnStartContext.getMockImplementation()!;
+    const loaded: Array<WeakRef<object>> = [];
+    harness.getTurnStartContext.mockImplementation((...args) =>
+      read(...args).pipe(
+        Effect.map((context) => {
+          const handoff = {
+            id: ContextHandoffId.make("handoff:earlier"),
+            transferId: null,
+            threadId: context.thread.id,
+            targetRunId: RunId.make("run:earlier"),
+            fromProviderThreadIds: [],
+            toProviderThreadId: ProviderThreadId.make("provider-thread:elsewhere"),
+            coveredRunOrdinals: { from: 1, to: 1 },
+            strategy: "full_thread_summary" as const,
+            status: "ready" as const,
+            summaryMessageId: null,
+            summaryText: "Earlier work",
+            delivery: { nativeThreadId: "native:earlier", status: "inline" as const, itemIds: [] },
+            createdByProviderInstanceId: null,
+            createdAt: context.thread.createdAt,
+            updatedAt: context.thread.createdAt,
+          };
+          loaded.push(new WeakRef(handoff));
+          return { ...context, contextHandoffs: [handoff] };
+        }),
+      ),
+    );
+
+    yield* harness.start;
+
+    // Event consumers keep the launch's callbacks for as long as the session lives.
+    const launch = harness.startRootRun.mock.calls[0]![0];
+    harness.getTurnStartContext.mockClear();
+    yield* Effect.yieldNow;
+    collectGarbage();
+    expect(loaded).not.toHaveLength(0);
+    expect(loaded.map((handoff) => handoff.deref())).toEqual(loaded.map(() => undefined));
+
+    harness.getThreadRecords.mockClear();
+    yield* launch.loadPendingBackgroundTasks!();
+    expect(harness.getThreadRecords.mock.calls).toEqual([
+      [launch.appThread.id, ["providerThreads"], { providerThreadIds: [launch.providerThread.id] }],
+    ]);
+  }),
 );
 
 effectIt.effect.each<{ async: boolean; exitCode: number | null; clearFails?: boolean }>([

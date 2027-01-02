@@ -3272,7 +3272,13 @@ it("shows and accepts a suggested prompt on touch-only iPad and collapsed phone 
   // At iPad width with no fine pointer, the expanded composer shows and accepts the suggestion.
   await page.viewport(820, 1180);
   await expect.element(page.getByText(/Check the touch composer tests/)).toBeVisible();
-  await page.getByRole("button", { name: "Use suggested prompt" }).click();
+  const hint = page.getByRole("button", { name: "Use suggested prompt" });
+  // A screen reader can focus the hint from browse mode; a letter typed there starts the draft.
+  hint.element().focus();
+  await userEvent.keyboard("h");
+  await vi.waitFor(() => expect(editor.element().textContent).toBe("h"));
+  await userEvent.keyboard("{Backspace}");
+  await hint.click();
   await expect.element(editor).toHaveTextContent("Check the touch composer tests");
 });
 
@@ -3500,7 +3506,33 @@ vi.mock(import("~/components/ChatView.logic"), async (original) => {
 it("a tool call's start and finish reach the timeline without rendering the chat screen", async () => {
   const history = threadWithHistory("tools", 1);
   const run = { ...history.runs[0]!, status: "running" as const, completedAt: null };
-  const thread = { ...history, runs: [run] };
+  const thread = {
+    ...history,
+    runs: [run],
+    pullRequests: [
+      {
+        host: "github.com",
+        repository: "example/repo",
+        number: 1,
+        url: "https://github.com/example/repo/pull/1",
+        source: "manual" as const,
+        linkedAt: "2026-01-01T00:00:00.000Z",
+        snapshot: null,
+        stack: null,
+        watch: {
+          startedAt: "2026-01-01T00:00:00.000Z",
+          headSha: null,
+          failedChecks: [],
+          passed: false,
+          passedChecks: [],
+          remarksThrough: "2026-01-01T00:00:00.000Z",
+          remarkIds: [],
+          conflicting: false,
+          wakes: 0,
+        },
+      },
+    ],
+  };
   using _environment = installFakeEnvironment([thread]);
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
@@ -3514,6 +3546,7 @@ it("a tool call's start and finish reach the timeline without rendering the chat
   // AppRoot brings its own router.
   await using _app = await render(<AppRoot router={router} />, { router: false });
   await expect.element(page.getByRole("button", { name: "Stop generation" })).toBeVisible();
+  await expect.element(page.getByText(/Watching pull request #1/)).toBeVisible();
   const command = (id: string, ordinal: number, status: "running" | "completed") =>
     pushThreadEvent({
       id: EventId.make(`event-${id}-${status}`),
@@ -3828,6 +3861,38 @@ async function renderIdleThread(name: string, prompt: string) {
     },
   };
 }
+
+it("offers Cite after a touch long press and follows selection handle changes", async () => {
+  await page.viewport(1100, 780);
+  await using _app = await renderIdleThread("touch-selection", "");
+  const answer = page.getByText("Answer 0 for touch-selection.");
+  await expect.element(answer).toBeVisible();
+  const reply = answer.element();
+  const selection = window.getSelection()!;
+  const touch = { pointerType: "touch", isPrimary: true, bubbles: true, cancelable: true };
+  reply.dispatchEvent(new PointerEvent("pointerdown", touch));
+  selection.setBaseAndExtent(reply.firstChild!, 0, reply.firstChild!, 6);
+  const menu = new PointerEvent("contextmenu", touch);
+  reply.dispatchEvent(menu);
+  reply.dispatchEvent(new PointerEvent("pointercancel", touch));
+  // Android Chrome shows its Copy bar only when the page leaves this event alone.
+  expect(menu.defaultPrevented).toBe(false);
+  const cite = page.getByRole("button", { name: "Cite selection in composer" });
+  await expect.element(cite).toBeVisible();
+
+  // Chromium moves the selection handles without delivering mouseup.
+  const changed = new Promise<void>((resolve) => {
+    document.addEventListener("selectionchange", () => resolve(), { once: true });
+  });
+  selection.extend(reply.firstChild!, 12);
+  await changed;
+  // Android Chrome sends another contextmenu when the handle is let go.
+  reply.dispatchEvent(new PointerEvent("contextmenu", { bubbles: true, cancelable: true }));
+  await expect.element(cite).toBeVisible();
+  await userEvent.click(cite);
+  await expect.element(page.getByLabelText("Comment on selected text")).toHaveFocus();
+  await expect.element(page.getByText("Answer 0 for", { exact: true })).toBeVisible();
+});
 
 it.each([
   { caret: "in an empty prompt", prompt: "", back: 0, expected: "Continue!" },

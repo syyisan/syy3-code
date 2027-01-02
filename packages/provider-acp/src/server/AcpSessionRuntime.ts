@@ -92,6 +92,8 @@ export type AcpSessionRuntimeEvent =
     };
 
 const defaultSessionLoadTimeout = Duration.seconds(90);
+// Updates extend the deadline, so an agent that never answers could otherwise hold the load forever.
+const SESSION_LOAD_MAX_WAIT = Duration.minutes(30);
 // A live child that never answers the handshake would otherwise hold the start open forever.
 const startupRequestTimeout = Duration.seconds(90);
 const defaultSessionLoadReplayIdleGap = Duration.seconds(2);
@@ -1232,12 +1234,14 @@ export class AcpSessionRuntime extends Context.Service<
     /**
      * options.dispatched settles when cancel can target this prompt. options.released lets the
      * next prompt go out while this one's response is still held; it still resolves this call.
+     * options.claimSend runs right before the prompt goes out; returning false keeps it unsent.
      */
     readonly prompt: (
       payload: Omit<EffectAcpSchema.PromptRequest, "sessionId">,
       options?: {
         readonly dispatched?: Deferred.Deferred<void>;
         readonly released?: Deferred.Deferred<void>;
+        readonly claimSend?: () => boolean;
       },
     ) => Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>;
     readonly cancel: Effect.Effect<void, EffectAcpErrors.AcpError>;
@@ -1842,6 +1846,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
 
   const acpContext = yield* Layer.build(
     EffectAcpClient.layerChildProcess(child, {
+      rawNotifications: false,
       ...(options.transformStdout ? { transformStdout: options.transformStdout } : {}),
       ...(options.transformSessionUpdate
         ? { transformSessionUpdate: options.transformSessionUpdate }
@@ -2283,12 +2288,14 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           // from the last replayed update, not from the request.
           const replayWentQuiet = Effect.gen(function* () {
             let lastUpdateAtNanos = yield* Clock.monotonicTimeNanos;
+            const latestEnd = lastUpdateAtNanos + Duration.toNanosUnsafe(SESSION_LOAD_MAX_WAIT);
             while (true) {
               const gate = yield* Ref.get(sessionLoadGateRef);
               if (Option.isSome(gate) && gate.value.sessionId === loadPayload.sessionId) {
                 lastUpdateAtNanos = gate.value.lastUpdateAtNanos;
               }
-              const quietUntil = lastUpdateAtNanos + Duration.toNanosUnsafe(sessionLoadTimeout);
+              const quietAt = lastUpdateAtNanos + Duration.toNanosUnsafe(sessionLoadTimeout);
+              const quietUntil = quietAt < latestEnd ? quietAt : latestEnd;
               const now = yield* Clock.monotonicTimeNanos;
               if (now >= quietUntil) return;
               yield* Effect.sleep(Duration.nanos(quietUntil - now));
@@ -3066,6 +3073,13 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             promptDispatchSemaphore.withPermit(
               Effect.gen(function* () {
                 const started = yield* getStartedState;
+                if (promptOptions?.claimSend?.() === false) {
+                  return yield* new EffectAcpErrors.AcpTransportError({
+                    method: "session/prompt",
+                    detail: "The prompt was withdrawn before it was sent.",
+                    cause: undefined,
+                  });
+                }
                 yield* closeActiveAssistantSegment({ queue: eventQueue, assistantSegmentRef });
                 yield* Ref.set(assistantUpdatesOpenRef, true);
                 const requestPayload = {

@@ -27,6 +27,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -35,6 +36,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as Scheduler from "effect/Scheduler";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -55,10 +57,12 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import {
   makeMessage,
+  makeProviderThread,
   makeRun,
   makeThread,
   makeTurnItem,
   messageUpdatedEvent,
+  providerThreadUpdatedEvent,
   runEvent,
   TEST_PROVIDER_DRIVER,
   TEST_PROVIDER_INSTANCE_ID,
@@ -197,6 +201,12 @@ it("drops the thread a client says it acted for", () => {
     }
   }
 });
+
+// Keeps the service's shared reads open until the test ends.
+const buildService = <E, R>(
+  layer: Layer.Layer<ThreadManagementService.ThreadManagementService, E, R>,
+) =>
+  Layer.build(layer).pipe(Effect.map(Context.get(ThreadManagementService.ThreadManagementService)));
 
 const delegatedWaitState: Orchestrator.OrchestratorV2["Service"]["delegatedWaitState"] = (
   _threadId,
@@ -758,9 +768,7 @@ it.effect("waitForThread follows a restart continuation instead of the cut run",
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(layerReceiptsTest),
     );
-    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
-      Effect.provide(layerTest),
-    );
+    const service = yield* buildService(layerTest);
     const { queries, trace } = traceSqlRouting();
     const fiber = yield* trace(
       service.waitForThread({ projectId, threadId, runId, timeoutMs: 60 * 60 * 1_000 }),
@@ -881,9 +889,7 @@ it.effect("waitForThread can wait past an ended run for the thread's delegated w
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(layerReceiptsTest),
     );
-    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
-      Effect.provide(layerTest),
-    );
+    const service = yield* buildService(layerTest);
     // Without the option, the ended run is the answer, as before.
     expect(
       yield* service.waitForThread({ projectId, threadId, runId, timeoutMs: 60 * 60 * 1_000 }),
@@ -915,6 +921,182 @@ it.effect("waitForThread can wait past an ended run for the thread's delegated w
       resultRun: { id: wakeRunId, status: "completed" },
     });
   }),
+);
+
+it.effect(
+  "waits for one thread's delegated work share a read, never one begun before they asked",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:thread-management:shared-wait");
+      const threadId = ThreadId.make("thread:thread-management:shared-wait");
+      const runId = RunId.make("run:thread-management:shared-wait");
+      const ended = DateTime.makeUnsafe(1_000);
+      const run = {
+        id: runId,
+        ordinal: 1,
+        status: "completed",
+        startedAt: ended,
+        completedAt: ended,
+      };
+      const sawRunning = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      let subagents = [{ status: "running" }];
+      let workReads = 0;
+      const layerTest = ThreadManagementService.layer.pipe(
+        Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+        Layer.provide(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            getThreadEventSequence: () => Effect.succeed(0),
+            restartContinuationPending: () => Effect.succeed(false),
+            delegatedWaitState,
+            recoveredQuestionPending: () => Effect.succeed(false),
+            delegatedTaskResultPending: () => Effect.succeed(false),
+            streamStoredEventsFrom: () => Stream.never,
+            getThreadRecords: (_threadId, fields) =>
+              Effect.gen(function* () {
+                const records = {
+                  thread: { id: threadId, projectId, deletedAt: null },
+                  runs: [run],
+                  messages: [],
+                  subagents,
+                  providerThreads: [],
+                } as unknown as OrchestrationV2ThreadProjection;
+                if (!fields.some((field) => field === "subagents")) return records;
+                workReads += 1;
+                if (workReads === 1) {
+                  yield* Deferred.succeed(sawRunning, undefined);
+                  yield* Deferred.await(release);
+                }
+                return records;
+              }),
+          }),
+        ),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(layerReceiptsTest),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadManagementService.ThreadManagementService;
+        const wait = service.waitForThread({
+          projectId,
+          threadId,
+          runId,
+          timeoutMs: 60_000,
+          untilDelegatedWorkSettled: true,
+        });
+        const early = yield* wait.pipe(Effect.forkChild);
+        yield* Deferred.await(sawRunning);
+        subagents = [{ status: "completed" }];
+        // No later event would wake this wait, so it must not decide from the held read.
+        const late = yield* wait.pipe(
+          Effect.provideService(Scheduler.MaxOpsBeforeYield, Number.POSITIVE_INFINITY),
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* Deferred.succeed(release, undefined);
+        expect(yield* Fiber.join(late)).toMatchObject({
+          timedOut: false,
+          resultRun: { id: runId },
+        });
+        yield* Fiber.interrupt(early);
+
+        workReads = 1;
+        yield* Effect.all([wait, wait], { concurrency: "unbounded" }).pipe(
+          Effect.provideService(Scheduler.MaxOpsBeforeYield, Number.POSITIVE_INFINITY),
+        );
+        expect(workReads).toBe(2);
+      }).pipe(Effect.provide(layerTest));
+    }),
+);
+
+it.effect.each(["first", "final"] as const)(
+  "a wait's %s check times out behind another wait's stalled read without disturbing it",
+  (check) =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:thread-management:stalled-read");
+      const threadId = ThreadId.make("thread:thread-management:stalled-read");
+      const runId = RunId.make("run:thread-management:stalled-read");
+      const ended = DateTime.makeUnsafe(1_000);
+      const run = {
+        id: runId,
+        ordinal: 1,
+        status: "completed",
+        startedAt: ended,
+        completedAt: ended,
+      };
+      const firstRead = yield* Deferred.make<void>();
+      const stalled = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const stalledRead = check === "first" ? 1 : 2;
+      let subagents = [{ status: "running" }];
+      let workReads = 0;
+      let interruptedReads = 0;
+      const layerTest = ThreadManagementService.layer.pipe(
+        Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+        Layer.provide(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            getThreadEventSequence: () => Effect.succeed(0),
+            restartContinuationPending: () => Effect.succeed(false),
+            delegatedWaitState,
+            recoveredQuestionPending: () => Effect.succeed(false),
+            delegatedTaskResultPending: () => Effect.succeed(false),
+            streamStoredEventsFrom: () => Stream.never,
+            getThreadRecords: (_threadId, fields) =>
+              Effect.gen(function* () {
+                if (fields.some((field) => field === "subagents")) {
+                  workReads += 1;
+                  yield* Deferred.succeed(firstRead, undefined);
+                  if (workReads === stalledRead) {
+                    yield* Deferred.succeed(stalled, undefined);
+                    yield* Deferred.await(release).pipe(
+                      Effect.onInterrupt(() => Effect.sync(() => void (interruptedReads += 1))),
+                    );
+                  }
+                }
+                return {
+                  thread: { id: threadId, projectId, deletedAt: null },
+                  runs: [run],
+                  messages: [],
+                  subagents,
+                  providerThreads: [],
+                } as unknown as OrchestrationV2ThreadProjection;
+              }),
+          }),
+        ),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(layerReceiptsTest),
+      );
+      const service = yield* buildService(layerTest);
+      const wait = (timeoutMs: number) =>
+        service
+          .waitForThread({ projectId, threadId, runId, timeoutMs, untilDelegatedWorkSettled: true })
+          .pipe(Effect.forkChild);
+
+      let limited: Effect.Success<ReturnType<typeof wait>> | undefined;
+      if (check === "final") {
+        limited = yield* wait(1_000);
+        yield* Deferred.await(firstRead);
+        // Lets the first check end before the other wait takes the shared read.
+        yield* TestClock.adjust("10 millis");
+      }
+      const stalledWait = yield* wait(60_000);
+      yield* Deferred.await(stalled);
+      limited ??= yield* wait(10);
+      const queued = yield* wait(60_000);
+      yield* TestClock.adjust("2 seconds");
+      expect(yield* Fiber.join(limited)).toEqual({ threadId, run, timedOut: true });
+      expect([workReads, interruptedReads]).toEqual([stalledRead, 0]);
+
+      subagents = [{ status: "completed" }];
+      yield* Deferred.succeed(release, undefined);
+      for (const other of [stalledWait, queued]) {
+        expect(yield* Fiber.join(other)).toMatchObject({
+          timedOut: false,
+          resultRun: { id: runId },
+        });
+      }
+      expect(interruptedReads).toBe(0);
+      // A free read still decides, however little time is left.
+      expect(yield* Fiber.join(yield* wait(0))).toMatchObject({ timedOut: false });
+    }),
 );
 
 it.effect("a run's delegated work does not include a message queued behind it", () =>
@@ -976,9 +1158,7 @@ it.effect("a run's delegated work does not include a message queued behind it", 
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(layerReceiptsTest),
     );
-    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
-      Effect.provide(layerTest),
-    );
+    const service = yield* buildService(layerTest);
     const wait = {
       projectId,
       threadId,
@@ -1068,9 +1248,7 @@ it.effect.each(["run.created", "thread.settled"] as const)(
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(layerReceiptsTest),
       );
-      const service = yield* ThreadManagementService.ThreadManagementService.pipe(
-        Effect.provide(layerTest),
-      );
+      const service = yield* buildService(layerTest);
       const fiber = yield* service
         .waitForThread({
           projectId,
@@ -1141,9 +1319,7 @@ it.effect("a run's delegated work excludes an earlier run's tasks, not a later r
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(layerReceiptsTest),
     );
-    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
-      Effect.provide(layerTest),
-    );
+    const service = yield* buildService(layerTest);
     const wait = {
       projectId,
       threadId,
@@ -1235,9 +1411,7 @@ it.effect("a run's delegated work follows its task results into later runs, not 
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(layerReceiptsTest),
     );
-    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
-      Effect.provide(layerTest),
-    );
+    const service = yield* buildService(layerTest);
     const wait = {
       projectId,
       threadId,
@@ -1321,9 +1495,7 @@ it.effect(
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(layerReceiptsTest),
       );
-      const service = yield* ThreadManagementService.ThreadManagementService.pipe(
-        Effect.provide(layerTest),
-      );
+      const service = yield* buildService(layerTest);
       const wait = { projectId, threadId, runId, timeoutMs: 60 * 60 * 1_000 };
       // Without the option the ended turn is the answer, as before.
       expect(yield* service.waitForThread(wait)).toMatchObject({ timedOut: false });
@@ -1414,9 +1586,7 @@ it.effect("waitForThread settles delegated work on a thread rolled back past its
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(layerReceiptsTest),
     );
-    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
-      Effect.provide(layerTest),
-    );
+    const service = yield* buildService(layerTest);
     const fiber = yield* service
       .waitForThread({
         projectId,
@@ -1466,9 +1636,7 @@ it.effect("waitForThread waits for output only from a run that was asked for one
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(layerReceiptsTest),
     );
-    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
-      Effect.provide(layerTest),
-    );
+    const service = yield* buildService(layerTest);
     const wait = (runId: RunId) =>
       service
         .waitForThread({ projectId, threadId, runId, timeoutMs: 60_000, untilOutput: true })
@@ -1522,9 +1690,7 @@ it.effect("waitForThread returns the cut run once its continuation is declined",
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(layerReceiptsTest),
     );
-    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
-      Effect.provide(layerTest),
-    );
+    const service = yield* buildService(layerTest);
     const fiber = yield* service
       .waitForThread({ projectId, threadId, runId, timeoutMs: 60 * 60 * 1_000 })
       .pipe(Effect.forkChild);
@@ -1607,9 +1773,7 @@ it.effect.each(["run", "delegated work", "delegated work beside a send"] as cons
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(layerReceiptsTest),
       );
-      const service = yield* ThreadManagementService.ThreadManagementService.pipe(
-        Effect.provide(layerTest),
-      );
+      const service = yield* buildService(layerTest);
       const result = yield* service.waitForThread({
         projectId,
         threadId,
@@ -2914,9 +3078,7 @@ it.effect("waitForThread follows a restart of the turn a promoted message joined
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(layerReceiptsTest),
     );
-    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
-      Effect.provide(layerTest),
-    );
+    const service = yield* buildService(layerTest);
     const waited = yield* service.waitForThread({
       projectId,
       threadId,
@@ -2991,9 +3153,7 @@ it.effect("waitForThread holds for a later kept run's continuation beside an unr
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(layerReceiptsTest),
     );
-    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
-      Effect.provide(layerTest),
-    );
+    const service = yield* buildService(layerTest);
     const fiber = yield* service
       .waitForThread({
         projectId,
@@ -3048,9 +3208,7 @@ it.effect("waitForThread keeps waiting on a recovered question until its run is 
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(layerReceiptsTest),
     );
-    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
-      Effect.provide(layerTest),
-    );
+    const service = yield* buildService(layerTest);
     const fiber = yield* service
       .waitForThread({
         projectId,
@@ -3117,9 +3275,7 @@ it.effect.each(["already known", "new to the caller"] as const)(
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(layerReceiptsTest),
       );
-      const service = yield* ThreadManagementService.ThreadManagementService.pipe(
-        Effect.provide(layerTest),
-      );
+      const service = yield* buildService(layerTest);
       const outcome = yield* Effect.raceFirst(
         service
           .waitForThread({
@@ -3206,9 +3362,7 @@ it.effect("waitForThread on a cut run waits for the answer to its question", () 
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(layerReceiptsTest),
     );
-    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
-      Effect.provide(layerTest),
-    );
+    const service = yield* buildService(layerTest);
     const fiber = yield* service
       .waitForThread({
         projectId,
@@ -3297,9 +3451,7 @@ it.effect.each(["cut while waiting", "one blocker after another"] as const)(
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(layerReceiptsTest),
       );
-      const service = yield* ThreadManagementService.ThreadManagementService.pipe(
-        Effect.provide(layerTest),
-      );
+      const service = yield* buildService(layerTest);
       const fiber = yield* service
         .waitForThread({
           projectId,
@@ -3565,9 +3717,7 @@ it.effect.each([
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(layerReceiptsTest),
     );
-    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
-      Effect.provide(layerTest),
-    );
+    const service = yield* buildService(layerTest);
     const fiber = yield* service
       .closeAfterRun({ action: "settle", projectId, threadId, runId })
       .pipe(Effect.forkChild);
@@ -3695,9 +3845,7 @@ it.effect.each(["steer", "promoted_queued_to_steer"] as const)(
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(layerReceiptsTest),
       );
-      const service = yield* ThreadManagementService.ThreadManagementService.pipe(
-        Effect.provide(layerTest),
-      );
+      const service = yield* buildService(layerTest);
       yield* service.closeAfterRun({ action: "settle", projectId, threadId, runId });
       expect(dispatched).toEqual([]);
     }),
@@ -4151,4 +4299,188 @@ it.effect(
         ["finishing", 1],
       ]);
     }).pipe(Effect.provide(layerStopHistory)),
+);
+
+it.effect("waiting on the latest run of a long thread reads only its newest runs", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:long-wait");
+    const thread = makeThread(threadId, now);
+    const ended = (ordinal: number) =>
+      makeRun(threadId, RunId.make(`run:${ordinal}`), now, {
+        ordinal,
+        status: "completed",
+        startedAt: now,
+        completedAt: now,
+      });
+    const target = makeRun(threadId, RunId.make("run:target"), now, {
+      ordinal: 41,
+      status: "running",
+      startedAt: now,
+    });
+    const created = (run: OrchestrationV2Run) => runEvent(`created:${run.id}`, "run.created", run);
+    const numbered = (from: number) => Array.from({ length: 40 }, (_, index) => from + index);
+    yield* sink.write({
+      events: [
+        threadCreatedEvent("created", thread),
+        ...numbered(1).map((ordinal) => created(ended(ordinal))),
+        created(target),
+      ],
+    });
+    const read = orchestrator.getThreadRecords;
+    const firstRead = yield* Deferred.make<void>();
+    const reads = vi
+      .spyOn(orchestrator, "getThreadRecords")
+      .mockImplementation((...args) =>
+        read(...args).pipe(Effect.tap(() => Deferred.succeed(firstRead, undefined))),
+      );
+    yield* Effect.addFinalizer(() => Effect.sync(() => reads.mockRestore()));
+    const waiter = yield* threads
+      .waitForThread({ threadId, projectId: thread.projectId, timeoutMs: 60_000 })
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(firstRead);
+    expect(waiter.pollUnsafe()).toBeUndefined();
+    const runReads = reads.mock.calls.filter(([, fields]) => fields.includes("runs"));
+    expect(runReads).not.toHaveLength(0);
+    for (const [, , filter] of runReads) expect(filter?.latestRunLimit).toBeDefined();
+
+    // More runs than one read returns now follow the one this wait is about.
+    yield* sink.write({ events: numbered(42).map((ordinal) => created(ended(ordinal))) });
+    yield* sink.write({
+      events: [
+        runEvent("target-ended", "run.updated", {
+          ...target,
+          status: "completed",
+          completedAt: now,
+        }),
+      ],
+    });
+    expect(yield* Fiber.join(waiter)).toMatchObject({
+      timedOut: false,
+      run: { id: target.id, status: "completed" },
+    });
+    expect(
+      yield* threads.waitForThread({ threadId, projectId: thread.projectId, timeoutMs: 1_000 }),
+    ).toMatchObject({ timedOut: false, run: { id: "run:81" } });
+  }).pipe(Effect.scoped, Effect.provide(layerPromotedWait)),
+);
+
+it.effect("interruptThread reports a named run that finishes between its two reads", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:interrupt-race");
+    const thread = makeThread(threadId, now);
+    const run = makeRun(threadId, RunId.make("run:named"), now, {
+      status: "running",
+      startedAt: now,
+    });
+    yield* sink.write({
+      events: [threadCreatedEvent("created", thread), runEvent("running", "run.created", run)],
+    });
+    const finish = sink.write({
+      events: [runEvent("ended", "run.updated", { ...run, status: "completed", completedAt: now })],
+    });
+    const read = orchestrator.getThreadRecords;
+    const finishFirst = vi
+      .spyOn(orchestrator, "getThreadRecords")
+      .mockImplementationOnce((...args) =>
+        read(...args).pipe(Effect.tap(() => finish.pipe(Effect.orDie))),
+      );
+    yield* Effect.addFinalizer(() => Effect.sync(() => finishFirst.mockRestore()));
+
+    const named = {
+      projectId: thread.projectId,
+      threadId,
+      commandId: CommandId.make("interrupt"),
+    };
+    expect(yield* threads.interruptThread({ ...named, runId: run.id })).toMatchObject({
+      type: "already_terminal",
+      run: { id: run.id, status: "completed" },
+    });
+    expect(yield* threads.interruptThread(named)).toEqual({ type: "no_active_run" });
+  }).pipe(Effect.scoped, Effect.provide(layerPromotedWait)),
+);
+
+it.effect("a background wait does not read the provider threads of the thread's subagents", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:coordinator");
+    const providerThread = makeProviderThread(
+      threadId,
+      ProviderThreadId.make("provider-thread:coordinator"),
+      now,
+      { providerSessionId: ProviderSessionId.make("session:coordinator") },
+    );
+    const childThreadId = ThreadId.make("thread:finished-child");
+    const childProviderThread = makeProviderThread(
+      childThreadId,
+      ProviderThreadId.make("provider-thread:finished-child"),
+      now,
+    );
+    yield* sink.write({
+      events: [
+        threadCreatedEvent(
+          "coordinator",
+          makeThread(threadId, now, { activeProviderThreadId: providerThread.id }),
+        ),
+        providerThreadUpdatedEvent("coordinator-provider-thread", providerThread),
+        threadCreatedEvent("child", makeThread(childThreadId, now)),
+        providerThreadUpdatedEvent("child-provider-thread", childProviderThread),
+        {
+          id: EventId.make("task"),
+          type: "subagent.updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: NodeId.make("task"),
+            threadId,
+            runId: null,
+            parentNodeId: NodeId.make("parent-node"),
+            origin: "app_owned",
+            createdBy: "agent",
+            driver: TEST_PROVIDER_DRIVER,
+            providerInstanceId: TEST_PROVIDER_INSTANCE_ID,
+            providerThreadId: childProviderThread.id,
+            childThreadId,
+            nativeTaskRef: null,
+            prompt: "Do child work",
+            title: null,
+            model: null,
+            status: "completed",
+            result: "Done",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          },
+        },
+      ],
+    });
+    const open = vi.spyOn(sessions, "get").mockReturnValue(
+      Effect.succeedSome({
+        awaitBackgroundTasks: ({ taskIds }: { readonly taskIds: ReadonlyArray<string> }) =>
+          Effect.succeed({ matched: taskIds }),
+      } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime),
+    );
+    yield* Effect.addFinalizer(() => Effect.sync(() => open.mockRestore()));
+    // Reading this provider thread fails.
+    yield* sql`UPDATE orchestration_v2_projection_provider_threads
+      SET payload_json = '{"obsolete":true}' WHERE provider_thread_id = ${childProviderThread.id}`;
+
+    expect(
+      yield* threads.awaitBackgroundTasks({ threadId, taskIds: ["build"], awaited: true }),
+    ).toMatchObject({ matched: ["build"], unmatched: [] });
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(Layer.merge(layerPromotedWait, SqlitePersistence.layerMemory)),
+  ),
 );
