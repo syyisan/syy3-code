@@ -16,6 +16,7 @@ import { vi } from "vite-plus/test";
 
 import { TEST_FORMATS } from "./usageTestFormats.ts";
 import {
+  isSameInode,
   listTranscriptFiles,
   physicalSourceIdOf,
   readPhysicalSourceId,
@@ -46,6 +47,24 @@ function claudeLine(id: number, outputTokens: number): string {
     },
   })}\n`;
 }
+
+it("tells apart inodes a double would round together", () => {
+  assert.isTrue(isSameInode("66:9007199254740993:1785578400", 9007199254740993n));
+  assert.isFalse(isSameInode("66:9007199254740992", 9007199254740993n));
+});
+
+it("lists files with the exact inode and the modified time a plain stat reports", async () => {
+  const path = NodePath.join(dir, "session.jsonl");
+  await NodeFSP.writeFile(path, claudeLine(1, 7));
+  for (const mtime of [1_785_578_400.123456, 1_785_578_400, 0.5]) {
+    await NodeFSP.utimes(path, mtime, mtime);
+    const { mtimeMs } = await NodeFSP.stat(path);
+    const { ino } = await NodeFSP.stat(path, { bigint: true });
+    assert.deepEqual((await listTranscriptFiles([dir], 0)).files, [
+      { path, size: claudeLine(1, 7).length, mtimeMs, inode: ino },
+    ]);
+  }
+});
 
 function codexMetaLine(): string {
   return `${JSON.stringify({

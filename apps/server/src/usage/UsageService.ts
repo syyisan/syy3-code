@@ -568,7 +568,7 @@ export const make = Effect.gen(function* () {
     filePath: string,
     size: number,
     mtimeMs: number,
-    inode: number,
+    inode: bigint,
     provider: UsageProviderKind,
     format: TranscriptUsageFormat<unknown>,
     scan: { readonly reads: Set<Promise<unknown>>; readonly signal: AbortSignal },
