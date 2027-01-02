@@ -4878,6 +4878,14 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || !gitAtLeast(
       const linked = path.join(yield* makeTmpDir(), "linked\ncheckout");
       yield* git(cwd, ["worktree", "add", "--detach", linked]);
       assert.deepEqual(yield* driver.listWorktreePaths(cwd), [cwd, linked]);
+      assert.strictEqual(yield* driver.findWorktreePath(cwd, linked), linked);
+      const fileSystem = yield* FileSystem.FileSystem;
+      const outside = yield* makeTmpDir();
+      const alias = path.join(outside, "alias");
+      yield* fileSystem.symlink(linked, alias);
+      assert.strictEqual(yield* driver.findWorktreePath(cwd, alias), linked);
+      assert.isNull(yield* driver.findWorktreePath(cwd, outside));
+      assert.isNull(yield* driver.findWorktreePath(cwd, path.join(outside, "missing")));
     }).pipe(Effect.provide(layerTest), Effect.scoped),
 );
 
@@ -16407,6 +16415,53 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           );
           assert.equal(yield* git(cwd, ["ls-files", "--unmerged"]), unmerged);
         }),
+    );
+
+    it.effect("checks resolved conflicts for leftover markers in one read", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const files = Array.from({ length: 6 }, (_, index) => `file-${index}.txt`);
+        const writeAll = (contents: string) =>
+          Effect.forEach(files, (file) => writeTextFile(cwd, file, contents), { discard: true });
+        yield* writeAll("base\n");
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["commit", "-m", "Add files"]);
+        yield* writeAll("stashed\n");
+        yield* git(cwd, ["stash"]);
+        yield* writeAll("committed\n");
+        yield* git(cwd, ["commit", "-am", "Change files"]);
+        yield* git(cwd, ["stash", "pop"]).pipe(Effect.ignore);
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        let markerReads = 0;
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make((command) => {
+              if (ChildProcess.isStandardCommand(command) && command.args.includes("--ours"))
+                markerReads += 1;
+              return delegate.spawn(command);
+            }),
+          ),
+        );
+
+        // An opening and a closing marker in two files make no conflict, and one file names itself.
+        yield* writeAll("resolved\n");
+        yield* writeTextFile(cwd, files[0]!, "<<<<<<< heading\n");
+        yield* writeTextFile(cwd, files[1]!, ">>>>>>> quote\n");
+        yield* writeTextFile(cwd, files[2]!, "<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n");
+        const refused = yield* driver.commit(cwd, "Commit", "", { stage: {} }).pipe(Effect.flip);
+        assert.equal(
+          refused.detail,
+          `Cannot commit with unresolved merge conflicts in ${files[2]}. Resolve them, then commit.`,
+        );
+
+        yield* writeAll("resolved\n");
+        markerReads = 0;
+        yield* driver.commit(cwd, "Commit", "", { stage: {} });
+        assert.equal(markerReads, 1);
+        assert.equal(yield* git(cwd, ["ls-files", "--unmerged"]), "");
+      }),
     );
 
     it.effect("keeps other files conflicted through a selected-file commit", () =>
