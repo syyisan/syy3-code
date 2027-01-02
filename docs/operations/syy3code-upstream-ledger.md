@@ -391,6 +391,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1166 停止・アーカイブ・完了の記録](upstream-ledger/syy3-1166-stop-2.md)
 - [#1171 GitHub・GitLab・Forgejo・Bitbucket の 1 本目](upstream-ledger/syy3-1171-forge-a.md)
 - [#1171 GitHub・GitLab・Forgejo・Bitbucket の 2 本目](upstream-ledger/syy3-1171-forge-b.md)
+- [#1171 GitHub・GitLab・Forgejo・Bitbucket の 3 本目](upstream-ledger/syy3-1171-forge-c.md)
 - [#1166 ワークフローと予約タスク](upstream-ledger/syy3-1166-workflows.md)
 - [#1166 ワークフローと予約タスクの残り](upstream-ledger/syy3-1166-workflows-rc7.md)
 - [#1175 組 2: `@`・`$`・`/` のメニューと、モデル名の表示](upstream-ledger/syy3-1175-menus.md)
