@@ -377,6 +377,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1168 Claude のアダプター](upstream-ledger/syy3-1168-claude.md)
 - [#1168 Claude の接続と性能、#1172 コマンド出力](upstream-ledger/syy3-1168-claude-rc7.md)
 - [#1169 Antigravity と ACP 共通の不具合](upstream-ledger/syy3-1169-antigravity.md)
+- [#1169 OpenCode・Cursor・Pi・Kiro の不具合 1 本目](upstream-ledger/syy3-1169-other.md)
 - [#1163 画面クラッシュと入力・設定の消失を防ぐ](upstream-ledger/syy3-1163.md)
 - [#1296 接続と移動](upstream-ledger/syy3-1296-connection.md)
 - [#1166 履歴の引き継ぎ、待ち行列、添付](upstream-ledger/syy3-1166-history-runs.md)
