@@ -11857,6 +11857,169 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
+  it.effect.each([
+    { read: "throws", failure: Effect.die(new Error("database is locked")) },
+    {
+      read: "returns an error",
+      failure: Effect.fail(
+        new ProjectionStore.ProjectionStoreReadError({
+          threadId: ThreadId.make("failed-setup-queue"),
+        }),
+      ),
+    },
+  ])("messages wait after a failed worktree setup when a queue read $read", ({ failure }) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("failed-setup-queue");
+      const projectId = ProjectId.make("failed-setup-queue-project");
+      yield* seedProject({
+        projectId,
+        title: "Project",
+        workspaceRoot: process.cwd(),
+        defaultModelSelection: modelSelection,
+        createdAt: DateTime.formatIso(yield* DateTime.now),
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("first"),
+        threadId,
+        projectId,
+        title: "Work",
+        createdBy: "user",
+        creationSource: "web",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        initialMessage: {
+          messageId: MessageId.make("first"),
+          text: "First",
+          attachments: [],
+          workspaceStrategy: { type: "worktree", baseRef: "main" },
+        },
+      });
+      const send = (key: string, type: "queue_after_active" | "start_immediately") =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(key),
+          threadId,
+          messageId: MessageId.make(key),
+          text: key,
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          dispatchMode: { type },
+          deliveryIntent: "auto",
+        });
+      yield* send("second", "queue_after_active");
+      yield* send("third", "queue_after_active");
+      const { runs } = yield* orchestrator.getThreadProjection(threadId);
+      // One read fails as the queue should be held.
+      const readAttempted = yield* Deferred.make<void>();
+      vi.spyOn(projections, "canStartQueuedRun").mockImplementationOnce(() =>
+        Deferred.succeed(readAttempted, undefined).pipe(Effect.andThen(failure)),
+      );
+      yield* orchestrator.dispatch({
+        type: "prepared-run.fail",
+        commandId: CommandId.make("setup-failed"),
+        threadId,
+        runId: runs[0]!.id,
+        failure: {
+          class: "provider_error",
+          message: "git worktree add failed",
+          code: null,
+          retryable: null,
+        },
+      });
+      yield* Deferred.await(readAttempted);
+      const eventSink = yield* EventSink.EventSinkV2;
+      yield* orchestrator.dispatch({
+        type: "queued-run.cancel",
+        commandId: CommandId.make("remove-second"),
+        threadId,
+        runId: runs[1]!.id,
+      });
+      // The removal reaction either holds the last waiting message or starts it.
+      yield* eventSink.stream({ threadId, afterSequence: 0, eventType: "run.updated" }).pipe(
+        Stream.filter(
+          (stored) =>
+            stored.event.type === "run.updated" &&
+            stored.event.payload.id === runs[2]!.id &&
+            (stored.event.payload.queueHeld === true || stored.event.payload.status !== "queued"),
+        ),
+        Stream.runHead,
+      );
+      yield* send("fourth", "start_immediately");
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.isNull(after.thread.worktreePath);
+      assert.isTrue(after.runs.slice(2).every(({ queueHeld }) => queueHeld === true));
+      assert.deepEqual(
+        after.runs.map(({ status }) => status),
+        ["failed", "cancelled", "queued", "queued"],
+      );
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
+  it.effect.each([
+    { away: "24 hours", name: "within a day of the reset", resumes: true },
+    { away: "3 days", name: "days after the reset", resumes: false },
+  ] as const)("a thread unarchived $name keeps its armed auto-resume: $resumes", (row) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const events = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make("unarchive-limited");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("unarchive-limited:create"),
+        threadId,
+        projectId: ProjectId.make("unarchive-limited"),
+        title: "Limited",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+      });
+      const now = yield* DateTime.now;
+      const limitRecovery = {
+        runId: RunId.make("unarchive-limited:run"),
+        resetAt: DateTime.formatIso(DateTime.add(now, { hours: 1 })),
+        autoResume: true,
+        snooze: false,
+      };
+      const { thread } = yield* orchestrator.getThreadProjection(threadId);
+      yield* events.write({
+        events: [
+          {
+            id: EventId.make("unarchive-limited:armed"),
+            type: "thread.metadata-updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...thread, limitRecovery },
+          },
+        ],
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("unarchive-limited:archive"),
+        threadId,
+      });
+      yield* TestClock.adjust(row.away);
+      yield* orchestrator.dispatch({
+        type: "thread.unarchive",
+        commandId: CommandId.make("unarchive-limited:unarchive"),
+        threadId,
+      });
+      const after = (yield* orchestrator.getThreadProjection(threadId)).thread;
+      assert.isNull(after.archivedAt);
+      assert.deepEqual(after.limitRecovery, { ...limitRecovery, autoResume: row.resumes });
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
   it.effect.each([false, true])(
     "promotes only one queued run after each terminal run (notification: %s)",
     (automatic) =>
