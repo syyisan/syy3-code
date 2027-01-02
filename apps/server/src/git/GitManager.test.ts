@@ -4962,11 +4962,24 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
   );
 
   it.effect.each([
-    { initialBranch: "main", expectedBranch: "feature/initial-commit" },
-    { initialBranch: "feature/initial-commit", expectedBranch: "feature/initial-commit-2" },
+    {
+      initialBranch: "main",
+      commitMessage: "Initial commit",
+      expectedBranch: "feature/initial-commit",
+    },
+    {
+      initialBranch: "feature/initial-commit",
+      commitMessage: "Initial commit",
+      expectedBranch: "feature/initial-commit-2",
+    },
+    {
+      initialBranch: "main",
+      commitMessage: "Fix apps/web crash",
+      expectedBranch: "feature/fix-apps-web-crash",
+    },
   ])(
-    "creates a feature branch and initial commit from unborn $initialBranch",
-    ({ initialBranch, expectedBranch }) =>
+    "creates $expectedBranch and commits $commitMessage from unborn $initialBranch",
+    ({ initialBranch, commitMessage, expectedBranch }) =>
       Effect.gen(function* () {
         const repoDir = yield* makeTempDir("t3code-git-manager-");
         yield* runGit(repoDir, ["init", "-b", initialBranch]);
@@ -4981,7 +4994,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           cwd: repoDir,
           action: "commit",
           featureBranch: true,
-          commitMessage: "Initial commit",
+          commitMessage,
         });
 
         expect(result.branch).toEqual({ status: "created", name: expectedBranch });
@@ -4990,7 +5003,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           expectedBranch,
         );
         expect((yield* runGit(repoDir, ["log", "-1", "--format=%s"])).stdout.trim()).toBe(
-          "Initial commit",
+          commitMessage,
         );
         expect((yield* runGit(repoDir, ["branch", "--list", initialBranch])).stdout.trim()).toBe(
           "",
@@ -7510,6 +7523,37 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       expect(created(viaFork.providerCalls)).toEqual([
         { baseRefName: "main", headSelector: "octocat:topic" },
       ]);
+    }),
+  );
+
+  it.effect("compares a pull request with its local base branch, not a tag of that name", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const originDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", originDir]);
+      yield* runGit(repoDir, ["tag", "main"]);
+      yield* runGit(repoDir, ["commit", "--allow-empty", "-m", "Base commit"]);
+      yield* runGit(repoDir, ["checkout", "-b", "feature/work"]);
+      yield* runGit(repoDir, ["commit", "--allow-empty", "-m", "Feature commit"]);
+      yield* runGit(repoDir, ["config", "branch.feature/work.gh-merge-base", "main"]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "feature/work"]);
+
+      const generatedInputs: TextGeneration.PrContentGenerationInput[] = [];
+      const { manager } = yield* makeManager({
+        providerScenario: { prListSequence: [[], []] },
+        textGeneration: {
+          generatePrContent: (input) => {
+            generatedInputs.push(input);
+            return Effect.succeed({ title: "Feature PR", body: "Feature body" });
+          },
+        },
+      });
+      yield* runStackedAction(manager, { cwd: repoDir, action: "create_pr" });
+
+      expect(generatedInputs).toHaveLength(1);
+      expect(generatedInputs[0]!.commitSummary).toContain("Feature commit");
+      expect(generatedInputs[0]!.commitSummary).not.toContain("Base commit");
     }),
   );
 

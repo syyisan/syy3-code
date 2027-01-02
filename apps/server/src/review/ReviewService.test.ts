@@ -92,6 +92,8 @@ function layer(input: {
     Layer.provide(
       Layer.mock(GitVcsDriver.GitVcsDriver)({
         listWorktreePaths: () => Effect.succeed([...(input.gitWorktrees ?? [])]),
+        findWorktreePath: (_cwd, worktree) =>
+          Effect.succeed(input.gitWorktrees?.find((registered) => registered === worktree) ?? null),
       }),
     ),
     Layer.provide(

@@ -665,6 +665,36 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
       }),
     );
 
+    it.effect("searches the new folder after another one takes its place", () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const parent = yield* makeTempDir();
+        const cwd = path.join(parent, "workspace");
+        yield* writeTextFile(cwd, "report-old.txt", "shared words\n");
+        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+        const read = Effect.gen(function* () {
+          const names = yield* searchWorkspaceEntries({ cwd, query: "report", limit: 10 });
+          const contents = yield* workspaceEntries.searchContents({
+            cwd,
+            query: "shared words",
+            limit: 10,
+            caseSensitive: false,
+            wholeWord: false,
+            useRegex: false,
+          });
+          return [names.entries.map((entry) => entry.path), contents.matches.map((m) => m.path)];
+        });
+        expect(yield* read).toEqual([["report-old.txt"], ["report-old.txt"]]);
+
+        // The first folder stays, so the new one cannot reuse its identity.
+        yield* fileSystem.rename(cwd, path.join(parent, "moved"));
+        yield* writeTextFile(cwd, "report-new.txt", "shared words\n");
+
+        expect(yield* read).toEqual([["report-new.txt"], ["report-new.txt"]]);
+      }),
+    );
+
     it.effect("matches glob metacharacters in the query literally", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTempDir({ prefix: "t3code-workspace-brackets-" });
