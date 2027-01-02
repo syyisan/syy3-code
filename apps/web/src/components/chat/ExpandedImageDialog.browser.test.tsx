@@ -264,6 +264,95 @@ describe("ExpandedImageDialog", () => {
     await expect.element(page.getByRole("button", { name: "Add to chat" })).not.toBeInTheDocument();
   });
 
+  it("adds the next picture to the chat while the first is still being added", async () => {
+    const onAttachFile = vi.fn(() => new Promise<void>(() => {}));
+    const images = ["one.png", "two.png"].map((name) => ({ src: PIXEL, name }));
+    await using screen = await render(
+      <ExpandedImageDialog
+        preview={{ images, index: 0 }}
+        onClose={() => {}}
+        onAttachFile={onAttachFile}
+      />,
+      // The dialog renders no links and reads no route.
+      { router: false },
+    );
+    const add = screen.getByRole("button", { name: "Add to chat" });
+    await userEvent.click(add);
+    await expect.element(add).toHaveAttribute("aria-disabled", "true");
+    await userEvent.keyboard("{ArrowRight}");
+    await expect.element(screen.getByText("two.png (2/2)")).toBeVisible();
+    await expect.element(add).toHaveAttribute("aria-disabled", "false");
+    await expect.element(add).toHaveFocus();
+    await userEvent.click(add);
+    expect(onAttachFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the zoomed place when a drawing is cancelled", async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1600;
+    canvas.height = 1200;
+    const src = canvas.toDataURL();
+    const file = new File([await (await fetch(src)).blob()], "large.png", { type: "image/png" });
+    const edit = { file, name: "large.png", mimeType: "image/png", save: async () => null };
+    await using screen = await render(
+      <ExpandedImageDialog
+        preview={{ images: [{ src, name: "large.png", mimeType: "image/png", edit }], index: 0 }}
+        onClose={() => {}}
+      />,
+      // The dialog renders no links and reads no route.
+      { router: false },
+    );
+    const viewport = screen.getByRole("region", { name: "large.png, zoomable image" });
+    const image = screen.getByRole("img", { name: "large.png" }).element() as HTMLElement;
+    await vi.waitFor(() => expect(image.style.width).not.toBe(""));
+    await userEvent.keyboard("{Control>}");
+    await userEvent.wheel(viewport, { delta: { y: -100 } });
+    await userEvent.keyboard("{/Control}");
+    viewport.element().scrollTo({ left: 120, top: 30 });
+    const place = () => [viewport.element().scrollLeft, viewport.element().scrollTop];
+    expect(place()).toEqual([120, 30]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Draw on image" }));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel drawing" }));
+    await expect.element(screen.getByRole("button", { name: "Done" })).not.toBeInTheDocument();
+    await vi.waitFor(() => expect(place()).toEqual([120, 30]));
+  });
+
+  it("arrow keys pick a drawing color without leaving the picture", async () => {
+    const file = new File([await (await fetch(PIXEL)).blob()], "one.png", { type: "image/png" });
+    const edit = { file, name: "one.png", mimeType: "image/png", save: async () => null };
+    await using screen = await render(
+      <ExpandedImageDialog
+        preview={{
+          images: [
+            { src: PIXEL, name: "one.png", mimeType: "image/png", edit },
+            { src: PIXEL, name: "two.png" },
+          ],
+          index: 0,
+        }}
+        onClose={() => {}}
+      />,
+      // The dialog renders no links and reads no route.
+      { router: false },
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Draw on image" }));
+    const radios = () =>
+      screen
+        .getByRole("radiogroup", { name: "Stroke color" })
+        .getByRole("radio")
+        .elements() as HTMLElement[];
+    const checked = () => radios().findIndex((radio) => radio.ariaChecked === "true");
+    radios()[checked()]!.focus();
+    const before = checked();
+    await userEvent.keyboard("{ArrowRight}");
+    const next = (before + 1) % radios().length;
+    await vi.waitFor(() => expect(checked()).toBe(next));
+    expect(document.activeElement).toBe(radios()[next]);
+    await userEvent.keyboard("{ArrowLeft}");
+    await vi.waitFor(() => expect(checked()).toBe(before));
+    await expect.element(screen.getByRole("img", { name: "Draw on one.png" })).toBeVisible();
+  });
+
   it("Escape closes a popup opened inside the dialog before the dialog", async () => {
     const onClose = vi.fn();
     await using screen = await render(

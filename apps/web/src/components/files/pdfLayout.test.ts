@@ -146,6 +146,15 @@ describe("pdfFindMatchRuns", () => {
     ]);
   });
 
+  it("finds words with soft hyphens, or a combining mark before a line-end hyphen", () => {
+    expect(pdfFindMatchRuns(["quar\u00adterly"], "quarterly")).toEqual([true]);
+    expect(pdfFindMatchRuns(["quarterly"], "quar\u00adterly")).toEqual([true]);
+    expect(pdfFindIncludes(foldPdfPageText("quar\u00adterly"), "quarterly")).toBe(true);
+    const word = "x\u0323y";
+    expect(pdfFindMatchRuns(["x\u0323-", "\n", "y"], word)).toEqual([true, false, true]);
+    expect(pdfFindIncludes(foldPdfPageText("x\u0323-\ny"), word)).toBe(true);
+  });
+
   it("drops a line-end hyphen after a letter outside the BMP", () => {
     expect(pdfFindMatchRuns(["\u{10400}-", "\n", "\u{10401}"], "\u{10400}\u{10401}")).toEqual([
       true,
