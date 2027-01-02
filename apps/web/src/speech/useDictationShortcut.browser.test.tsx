@@ -419,6 +419,27 @@ it("leaves Escape to the editor's open suggestion menu before cancelling dictati
   expect(speech.cancel).toHaveBeenCalledOnce();
 });
 
+it("does not start recording behind an open dialog, except its own voice setup", async () => {
+  const speech = actions(true);
+  await using screen = await render(
+    <>
+      <Probe speech={speech} />
+      <div role="dialog" aria-modal="true" />
+    </>,
+  );
+  press();
+  expect(speech.start).not.toHaveBeenCalled();
+
+  await screen.rerender(
+    <>
+      <Probe speech={{ ...speech, setup: { open: true } }} />
+      <div role="dialog" aria-modal="true" />
+    </>,
+  );
+  press();
+  expect(speech.start).toHaveBeenCalledOnce();
+});
+
 function SubmissionProbe({ onKeyDown }: { onKeyDown: (event: KeyboardEvent) => void }) {
   useDictationSubmissionShortcut({ enabled: true, onKeyDown });
   return (
