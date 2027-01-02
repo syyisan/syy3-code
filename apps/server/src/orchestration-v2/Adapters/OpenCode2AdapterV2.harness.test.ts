@@ -980,5 +980,29 @@ it.layer(AdapterHarness.testLayer())(
           assert.lengthOf(offers, 0);
         }),
     );
+
+    it.effect("stops waiting for a background script the agent cancelled itself", () =>
+      Effect.gen(function* () {
+        const jobID = "cm_script";
+        const { thread, session } = yield* openResumed([
+          ...promptSeq(),
+          execStart(),
+          ...toolOk(
+            "call-script",
+            "execute",
+            { code: "work()" },
+            [{ type: "text", text: "Running" }],
+            { jobID },
+          ),
+          ...toolOk("call-cancel", "cancel", { ids: [jobID] }, [
+            { type: "text", text: `Cancelled ${jobID}.` },
+          ]),
+          execOk(),
+        ]);
+        yield* thread.turn("hi");
+        assert.deepEqual(thread.currentProviderThread().pendingBackgroundTasks ?? [], []);
+        assert.isFalse(yield* session.hasPendingBackgroundWork!);
+      }),
+    );
   },
 );
