@@ -782,7 +782,12 @@ function SpreadsheetGrid(props: {
         cols: Math.max((layout.used?.right ?? 0) + 1, selection.focus.col + 1),
         rowsPerPage: Math.max(1, Math.floor((root.clientHeight - headerHeight) / 20)),
       };
-      const action = selectionKeyReducer(selection, event, limits);
+      const action = selectionKeyReducer(
+        selection,
+        // The reducer only knows the Latin letter, which Ctrl+A does not type on non-Latin layouts.
+        command && resolveEventKeys(event).has("a") ? { key: "a", ctrlKey: true } : event,
+        limits,
+      );
       if (action.type !== "move") return;
       event.preventDefault();
       const jump =

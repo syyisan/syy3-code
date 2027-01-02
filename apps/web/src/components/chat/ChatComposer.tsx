@@ -167,6 +167,7 @@ import {
   useComposerThreadDraft,
 } from "../../composerDraftStore";
 import { buildDraftThreadRouteParams, buildThreadRouteParams } from "../../threadRoutes";
+import { onDragEndInAnyWindow } from "../../threadPopoutStore";
 import { ComposerStashBadge } from "./ComposerStashBadge";
 import { ComposerStashMenu } from "./ComposerStashMenu";
 import { useComposerTriggerState } from "./useComposerTriggerState";
@@ -250,7 +251,11 @@ import {
   insertInlineContextReference,
   inlineContextReferenceReplacement,
 } from "~/lib/composerContextReferences";
-import { endsWithDividerOrClosedCodeBlock } from "../../composer-rich-text-doc";
+import {
+  endsWithDividerOrClosedCodeBlock,
+  richTextAppendBoundary,
+} from "../../composer-rich-text-doc";
+import { hasNewApproval } from "@t3tools/client-runtime/state/thread-requests";
 import {
   attachmentContextRecord,
   copyableAttachmentContextRecord,
@@ -1738,11 +1743,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const addComposerFilesToDraft = (
     files: ComposerFileAttachment[],
-    options?: { readonly allowDuplicates?: boolean; readonly addition?: AttachmentAddition },
+    options?: {
+      readonly allowDuplicates?: boolean;
+      readonly addition?: AttachmentAddition;
+      readonly appendReference?: boolean;
+    },
   ) =>
     addComposerDraftFiles(attachmentDraftTarget, files, {
       ...options,
-      appendReference: questionAttachmentTarget === null,
+      appendReference: options?.appendReference ?? questionAttachmentTarget === null,
     });
 
   const removeComposerImageFromDraft = (imageId: string) => {
@@ -2398,7 +2407,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const dictationUnavailable =
     operateScopeDenied ||
     projectSelectionRequired ||
-    isComposerApprovalState ||
     activePendingIsResponding ||
     activePendingProgress?.activeQuestion?.allowCustomAnswer === false;
   const dictationDisabled = dictationOffline || dictationUnavailable;
@@ -2456,11 +2464,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           open: openDraftRoute,
         },
     waitForDraft: (signal) => composerEditorRef.current?.waitForComposition(signal),
+    appendBoundary:
+      settings.composerRichTextEnabled && !isLiteralPendingAnswer
+        ? richTextAppendBoundary
+        : undefined,
     readDraft: () => {
       const snapshot = readComposerSnapshot();
       return {
         text: snapshot.value,
-        selection: composerEditorRef.current?.readSelectionRange() ?? {
+        selection: composerEditorRef.current?.readSelectionRange("dictation") ?? {
           start: snapshot.expandedCursor,
           end: snapshot.expandedCursor,
         },
@@ -2552,11 +2564,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (!activePendingProgress && (noProviderAvailable || projectSelectionRequired));
   const composerSuggestionsVisible = composerMenuOpen && !speechInput.freezesEditor;
   const composerSuggestionListVisible = composerSuggestionsVisible && composerMenuItems.length > 0;
+  // While the transcription machine is offline, a press explains that, even if this thread is on it.
+  const micDisabled =
+    dictationUnavailable || (dictationOffline && !speechInput.destinationDisconnected);
   const dictationShortcutLabel = useDictationShortcut({
     keybindings,
     speech: speechInput,
     menuOpen: composerSuggestionsVisible,
-    disabled: dictationDisabled,
+    disabled: micDisabled,
     terminalOpen,
     isModelPickerOpen: modelPickerOpen.getState,
     // The chord is heard on the main window, so a pop-out's composer takes it only with focus.
@@ -2925,7 +2940,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (
       dispatchMode?: ComposerDispatchMode,
       submissionIntent?: ComposerSubmissionIntent,
-      options?: { readonly afterDictation?: boolean },
+      options?: {
+        readonly afterDictation?: boolean;
+        readonly approvalsAtSend?: ReadonlyArray<PendingApproval>;
+      },
     ) => void
   >(() => {});
   const turnActive = phase === "running" || phase === "connecting";
@@ -2961,6 +2979,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     submissionIntent?: ComposerSubmissionIntent,
     options?: {
       readonly afterDictation?: boolean;
+      readonly approvalsAtSend?: ReadonlyArray<PendingApproval>;
       readonly fromShortcut?: boolean;
       readonly ctrlEnter?: boolean;
       readonly sendsQueuedMessage?: boolean;
@@ -2985,11 +3004,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       const capturedSendContext =
         capturedDetachedSend !== null ? (composerRef.current?.getSendContext() ?? null) : null;
       const capturedSubmissionTarget = submissionTarget;
+      // The typing guard may still hide an approval, which the user has not seen.
+      const approvalsAtSend = pendingApprovals.filter(
+        (approval) => !heldRequestIds.has(approval.requestId),
+      );
       submitAfterDictation((transcribedText) => {
         const stillLive =
           composerMountedRef.current && attachmentTargetKeyRef.current === queuedOwnerKey;
         if (stillLive) {
-          submitComposerRef.current(dispatchMode, submissionIntent, { afterDictation: true });
+          submitComposerRef.current(dispatchMode, submissionIntent, {
+            afterDictation: true,
+            approvalsAtSend,
+          });
           return;
         }
         if (!capturedDetachedSend || !capturedSendContext) return;
@@ -3057,6 +3083,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }
     if (composerSendHeld) {
       event?.preventDefault();
+      return false;
+    }
+    if (
+      options?.approvalsAtSend &&
+      !activePendingProgress &&
+      !isEditingQueuedMessage &&
+      hasNewApproval(options.approvalsAtSend, pendingApprovals)
+    ) {
+      // Show the approval that held the draft, even if the typing guard still hides it.
+      onTypingGuardSend();
       return false;
     }
     // Sending now would leave a still-compressing image out of the answer, so wait for it.
@@ -4176,7 +4212,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       );
     };
     const remaining = importPastedComposerText(
-      { ...clipboard, text: paste.text },
+      {
+        ...clipboard,
+        // A removed key line can take a file's chip with it, and only question answers keep files without one.
+        text: questionAttachmentTarget
+          ? paste.text
+          : ensureInlineContextReferences(
+              paste.text,
+              clipboard.context?.records.filter((record) => record.kind === "file") ?? [],
+            ),
+      },
       importContextFragment,
     );
     if (
@@ -4643,12 +4688,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window dragend listener clears the drop highlight when a drag is cancelled without dragleave
   useEffect(() => {
     if (!isDragOverComposer) return;
-    const onWindowDragEnd = () => {
-      setIsDragOverComposer(false);
-    };
-    view.addEventListener("dragend", onWindowDragEnd);
-    return () => view.removeEventListener("dragend", onWindowDragEnd);
-  }, [isDragOverComposer, view]);
+    return onDragEndInAnyWindow(() => setIsDragOverComposer(false));
+  }, [isDragOverComposer]);
   const handleInterruptPrimaryAction = () => {
     void onInterrupt();
   };
@@ -5567,6 +5608,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           aria-label={gt("Use suggested prompt")}
                           className="pointer-events-auto relative ms-2 -top-px inline-flex cursor-pointer rounded pointer-coarse:after:absolute pointer-coarse:after:left-1/2 pointer-coarse:after:top-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 pointer-coarse:after:-translate-x-1/2 pointer-coarse:after:-translate-y-1/2 [&:hover_kbd]:text-foreground"
                           onPointerDown={(event) => event.preventDefault()}
+                          // Screen readers can focus this from browse mode. Focus moves before the browser
+                          // inserts the key, so the letter starts the draft. Space still presses the button.
+                          onKeyDown={(event) => {
+                            if (
+                              event.defaultPrevented ||
+                              event.metaKey ||
+                              event.ctrlKey ||
+                              event.altKey
+                            )
+                              return;
+                            if (event.key !== " " && /^.$/u.test(event.key))
+                              composerEditorRef.current?.focusAtEnd();
+                          }}
                           onClick={() => {
                             const accepted = promptSuggestionToAccept(
                               offeredPromptSuggestion,
@@ -5720,7 +5774,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     isPreparingWorktree={isPreparingWorktree}
                     hasSendableContent={hasMessageToSend || voiceInputActive}
                     canResume={showResumeAction}
-                    preserveComposerFocusOnPointerDown={isMobileViewport}
+                    // Blurring on press would release held approvals before the click reads them.
+                    preserveComposerFocusOnPointerDown={
+                      isMobileViewport || (voiceInputActive && heldRequestIds.size > 0)
+                    }
                     isEditingQueuedMessage={isEditingQueuedMessage}
                     onSubmitMessage={handleSubmitMessageStable}
                     onResume={onResume}
@@ -5751,7 +5808,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         <ComposerSpeechButton
                           state={speechInput.state}
                           shortcutLabel={dictationShortcutLabel}
-                          disabled={dictationDisabled}
+                          disabled={micDisabled}
                           onStart={() => void speechInput.start()}
                           onPrewarm={speechInput.prewarm}
                         />

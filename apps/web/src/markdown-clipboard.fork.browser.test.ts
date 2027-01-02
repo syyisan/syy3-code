@@ -159,3 +159,21 @@ describe("copying rendered Markdown links", () => {
     }
   });
 });
+
+it.each([
+  ["<p>Run <code>npm test</code> now</p>", 3, 1],
+  ["<p>Run <code>npm test</code></p>", 3, 0],
+])("copies inline code without backticks when a drag goes just past it: %s", (html, start, end) => {
+  const root = document.createElement("div");
+  root.innerHTML = html;
+  document.body.append(root);
+  try {
+    const paragraph = root.firstElementChild!;
+    const selection = window.getSelection()!;
+    const last = end > 0 ? paragraph.lastChild! : paragraph;
+    selection.setBaseAndExtent(paragraph.firstChild!, start, last, end || 2);
+    expect(chatMarkdownClipboardPayload(selection)?.text).toBe("npm test");
+  } finally {
+    root.remove();
+  }
+});

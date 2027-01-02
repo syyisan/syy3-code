@@ -3,6 +3,7 @@ import {
   ProviderDriverKind,
   type RunId,
   idleCompactionOf,
+  isMovedThreadId,
   isProviderAvailable,
   linkOriginIsFenced,
   MessageId,
@@ -75,6 +76,7 @@ import {
   isOrchestrationV2WorkActive,
   latestProviderTurnForAttempt,
   resolveProjectProviderInstanceEnabled,
+  SECRET_FILE_NOTE,
   SECRET_REQUEST_UNSAVED_NOTE,
   type ServerSettings as ServerSettingsValues,
 } from "@t3tools/contracts";
@@ -953,12 +955,6 @@ function directAppOwnedChildTasks(
   target: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
   returnedRunIds: ReadonlySet<RunId | null>,
 ): ReadonlyArray<OrchestrationV2Subagent> {
-  if (
-    target.thread.lineage.parentThreadId !== parent.thread.id ||
-    target.thread.lineage.relationshipToParent !== "subagent"
-  ) {
-    return [];
-  }
   const original = parent.subagents.find(
     (task) =>
       task.origin === "app_owned" &&
@@ -1008,23 +1004,14 @@ function taskResultTransfer(
 }
 
 function pageIncludesTerminalTaskResult(input: {
-  readonly parentThreadId: ThreadId;
   readonly items: ReadonlyArray<OrchestratorMcpThreadTimelineItem>;
-  readonly task: OrchestrationV2Subagent;
+  readonly run: OrchestrationV2Run;
   readonly target: Pick<
     OrchestrationV2ThreadProjection,
-    "thread" | "runs" | "contextTransfers" | "messages" | "turnItems" | "providerTurns"
+    "thread" | "runs" | "messages" | "turnItems" | "providerTurns"
   >;
 }): boolean {
-  const transfer = taskResultTransfer(input.parentThreadId, input.target, input.task);
-  if (transfer === undefined) return false;
-  const run =
-    transfer.sourcePoint.runId === undefined
-      ? delegatedTaskRun(input.target, input.task)
-      : input.target.runs.find((run) => run.id === transfer.sourcePoint.runId);
-  if (run === undefined || !isTerminalTaskStatus(taskStatusForRun(run))) return false;
-
-  const result = subagentResultForRun(input.target, run);
+  const result = subagentResultForRun(input.target, input.run);
   if (result.messageId === null && result.turnItemId === null) return false;
 
   const onPage = (matches: (item: OrchestratorMcpThreadTimelineItem) => boolean) =>
@@ -1036,7 +1023,7 @@ function pageIncludesTerminalTaskResult(input: {
         !item.textTruncated,
     );
   // The result ends with the stop reason, so the page shows it only when it has both.
-  const notice = subagentStopNotice(input.target, run);
+  const notice = subagentStopNotice(input.target, input.run);
   return (
     onPage(
       (item) =>
@@ -2146,7 +2133,10 @@ const make = Effect.gen(function* () {
         threadManagement,
         scope,
         threadId,
-        `Thread ${threadId} is no longer available.`,
+        // Handoff sources of every version match this exact text when an import never landed.
+        scope.client?.linked === true && isMovedThreadId(threadId)
+          ? `Thread ${threadId} is no longer available.`
+          : `Thread ${threadId} was not found.`,
       );
     }
     const input = { projectId: shell.projectId, threadId: shell.id };
@@ -2157,12 +2147,11 @@ const make = Effect.gen(function* () {
       shell.lineage.relationshipToParent === "subagent"
     ) {
       const target = yield* threadManagement
-        .getProjectThreadRecords(input, [
-          "runs",
-          "providerTurns",
-          "runtimeRequests",
-          "contextTransfers",
-        ])
+        .getProjectThreadRecords(
+          input,
+          ["runs", "providerTurns", "runtimeRequests", "contextTransfers"],
+          { runtimeRequestStatuses: ["pending"] },
+        )
         .pipe(Effect.mapError(threadManagementFailure));
       return { parent, target, shell, runCount: target.runs.length } as const;
     }
@@ -2615,7 +2604,12 @@ const make = Effect.gen(function* () {
           "nodes",
         ],
         // Progress reads only active or undelivered tasks under the child.
-        { messageRoles: ["user"], omitSettledLeafNodes: true, omitSettledSubagents: true },
+        {
+          messageRoles: ["user"],
+          omitSettledLeafNodes: true,
+          omitSettledSubagents: true,
+          providerThreadsWithPendingBackgroundTasksOnly: true,
+        },
       )
       .pipe(Effect.mapError(threadManagementFailure));
     const { limitedRunIds, subagents } = yield* threadManagement
@@ -3401,7 +3395,7 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
         yield* Effect.annotateCurrentSpan({ "secret_request.status": "saved_pasted" });
-        return { status: "saved" as const, file };
+        return { status: "saved" as const, file, note: SECRET_FILE_NOTE };
       }
       const runId = run.id;
       const nodeId = run.rootNodeId;
@@ -3538,7 +3532,7 @@ const make = Effect.gen(function* () {
         const saved = yield* secretRequests
           .saveToFile({ threadId, turnItemId })
           .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
-        return { status, ...saved };
+        return { status, ...saved, note: SECRET_FILE_NOTE };
       }
       const secretRef = yield* secretRequests.savedRef({ threadId: threadId, turnItemId });
       if (Option.isNone(secretRef)) {
@@ -4037,10 +4031,17 @@ const make = Effect.gen(function* () {
             ),
           );
         const stopped = yield* threadManagement
-          .getThreadRecords(childThreadId, ["runs", "messages"], { messageRoles: ["user"] })
+          .getThreadRecords(childThreadId, ["runs"], { runStatuses: ["queued"] })
+          .pipe(Effect.mapError(threadManagementFailure));
+        if (stopped.runs.length === 0) return;
+        const { messages } = yield* threadManagement
+          .getThreadRecords(childThreadId, ["messages"], {
+            messageIds: stopped.runs.map((run) => run.userMessageId),
+            messageRoles: ["user"],
+          })
           .pipe(Effect.mapError(threadManagementFailure));
         const parentMessageIds = new Set(
-          stopped.messages
+          messages
             .filter((message) => message.senderThreadId === scope.thread.threadId)
             .map((message) => message.id),
         );
@@ -4123,7 +4124,9 @@ const make = Effect.gen(function* () {
           status: cancelled ? "cancelled" : current.status,
         } satisfies OrchestratorMcpTaskCancelResult;
       }
-      const child = yield* loadThreadRecords(childThreadId, ["runs"]);
+      const child = yield* loadThreadRecords(childThreadId, ["runs"], {
+        runStatuses: [...ThreadManagementService.ACTIVE_RUN_STATUSES, "queued"],
+      });
       if (
         !current.hasPendingQuestion &&
         current.workState !== "waiting_for_children" &&
@@ -4595,7 +4598,9 @@ const make = Effect.gen(function* () {
         page.filter((row) => row.sourceThreadId === target.thread.id).map((row) => row.item.runId),
       );
       const tasks =
-        parent === undefined
+        parent === undefined ||
+        target.thread.lineage.parentThreadId !== parent.thread.id ||
+        target.thread.lineage.relationshipToParent !== "subagent"
           ? []
           : directAppOwnedChildTasks(
               {
@@ -4613,21 +4618,24 @@ const make = Effect.gen(function* () {
       if (parent !== undefined && scope.thread !== undefined && tasks.length > 0 && !readPastEnd) {
         for (const task of tasks) {
           const transfer = taskResultTransfer(parent.thread.id, target, task);
-          const resultRunId = transfer?.sourcePoint.runId ?? delegatedTaskRun(target, task)?.id;
-          const resultRunIds = resultRunId === undefined ? [] : [resultRunId];
+          if (transfer === undefined) continue;
+          const run =
+            transfer.sourcePoint.runId === undefined
+              ? delegatedTaskRun(target, task)
+              : target.runs.find((run) => run.id === transfer.sourcePoint.runId);
+          if (run === undefined || !isTerminalTaskStatus(taskStatusForRun(run))) continue;
           const resultRecords = yield* threadManagement
             .getThreadRecords(target.thread.id, ["messages", "turnItems"], {
               messageRoles: ["assistant"],
-              messageRunIds: resultRunIds,
-              turnItemRunIds: resultRunIds,
+              messageRunIds: [run.id],
+              turnItemRunIds: [run.id],
               turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
             })
             .pipe(Effect.mapError(threadManagementFailure));
           if (
             pageIncludesTerminalTaskResult({
-              parentThreadId: parent.thread.id,
               items,
-              task,
+              run,
               target: { ...target, ...resultRecords },
             })
           ) {
@@ -4806,7 +4814,11 @@ const make = Effect.gen(function* () {
           .getThreadRecords(
             input.threadId,
             ["runs", "messages", "contextTransfers", "subagents", "providerThreads"],
-            { messageRoles: ["user"], omitSettledSubagents: true },
+            {
+              messageRoles: ["user"],
+              omitSettledSubagents: true,
+              providerThreadsWithPendingBackgroundTasksOnly: true,
+            },
           )
           .pipe(Effect.mapError(threadManagementFailure));
         const { limitedRunIds } = yield* threadManagement

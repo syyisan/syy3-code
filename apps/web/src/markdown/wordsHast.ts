@@ -13,6 +13,7 @@ import { blankCodexQuestionFences } from "@t3tools/shared/codexQuestionBlocks";
 import type { ReferenceAutolink } from "@t3tools/client-runtime/source-control-clients";
 import { expandGithubEmojiAliases } from "@t3tools/client-runtime/pull-request-markdown";
 import { resolveChangeRequestMediaUrl } from "@t3tools/client-runtime/pull-request-references";
+import { markdownWithWholeDisplayMath, mayContainMath } from "@t3tools/shared/markdownDisplayMath";
 import { expandIndentedCodeTabs } from "@t3tools/shared/markdownListIndentation";
 import {
   GITHUB_ALERT_MARKER,
@@ -46,7 +47,10 @@ export interface MarkdownExtensions {
   readonly userMessage?: boolean;
   /** Spaces typed at the start of a line show, as the composer showed them (keepLeadingWhitespace). */
   readonly leadingWhitespace?: boolean;
-  /** A saved file's Markdown, which must not load URLs or act: links, images and HTML are text. */
+  /**
+   * A saved file's Markdown, which must not load URLs or act: links, images and HTML are text.
+   * Pictures saved in the file (`attachment:name`) load no URL and stay images.
+   */
   readonly inert?: boolean;
   /** The whole message flattened to one line of text and math, or `fallback` when empty. */
   readonly preview?: {
@@ -498,10 +502,11 @@ function hasRawHeading(source: string, options: RenderOptions): boolean {
  */
 function parse(markdown: string, options: RenderOptions): Root {
   const offsetOf = utf16Offsets(markdown);
+  const whole = options.texDelimiters ? markdownWithWholeDisplayMath(markdown, false) : markdown;
   const render = (escapeHtml?: true) =>
     tokenize(
       decoder.decode(
-        renderToHtml(markdown, {
+        renderToHtml(whole, {
           ...options,
           ...(escapeHtml ? { escapeHtml } : {}),
           sourcePositions: true,
@@ -518,7 +523,7 @@ function parse(markdown: string, options: RenderOptions): Root {
       const rawBreakTag = `<br data-t3-raw-br-${Math.random().toString(36).slice(2)} />`;
       const probed = tokenize(
         decoder.decode(
-          renderToHtml(markdown.replaceAll("<br />", rawBreakTag), {
+          renderToHtml(whole.replaceAll("<br />", rawBreakTag), {
             ...options,
             sourcePositions: true,
           }),
@@ -538,7 +543,7 @@ function parse(markdown: string, options: RenderOptions): Root {
     const probed = blockquotes(
       tokenize(
         decoder.decode(
-          renderToHtml(markdown.replace(WRITTEN_ALERT_MARKER, "[\uE000"), {
+          renderToHtml(whole.replace(WRITTEN_ALERT_MARKER, "[\uE000"), {
             ...options,
             sourcePositions: true,
           }),
@@ -1088,6 +1093,8 @@ function transform(node: Root | Element, walk: Walk, inLink: boolean, inCode: bo
       const page = walk.options.extensions.changeRequest ?? walk.options.extensions.mediaPage;
       const src = page ? resolveChangeRequestMediaUrl(props.src, page) : props.src;
       props.src = windowsPath(src) ?? normalizeUri(src);
+      // Sanitizing drops the scheme from `src`.
+      if (walk.options.extensions.inert && src.startsWith("attachment:")) props.dataLocalSrc = src;
     } else if (tagName === "code" && isElement(node, "pre")) {
       if (props.dataMeta !== undefined) {
         props.dataCodeMeta = props.dataMeta;
@@ -1807,7 +1814,10 @@ function flattenPreview(tree: Root, preview: NonNullable<MarkdownExtensions["pre
   };
 }
 
-/** Links become their text, images their alt text, inline code plain text, Mermaid plain code. */
+/**
+ * Links become their text, images their alt text unless the file holds them, inline code plain
+ * text, Mermaid plain code.
+ */
 function makeInert(node: Root | Element) {
   const children = node.children as ElementContent[];
   let expanded: ReturnType<typeof expandChildren> | undefined;
@@ -1821,6 +1831,7 @@ function makeInert(node: Root | Element) {
       continue;
     }
     if (child.tagName === "img") {
+      if (String(child.properties.dataLocalSrc ?? "").startsWith("attachment:")) continue;
       children[index] = { type: "text", value: String(child.properties.alt ?? "") };
       continue;
     }
@@ -1830,7 +1841,9 @@ function makeInert(node: Root | Element) {
     }
     if (
       child.tagName === "code" &&
-      String(child.properties.className ?? "").includes("language-mermaid")
+      [child.properties.className]
+        .flat()
+        .some((name) => String(name).toLowerCase() === "language-mermaid")
     ) {
       child.properties.className = ["language-text"];
     }
@@ -2079,9 +2092,36 @@ export function markdownTree(
   });
 }
 
+const SVG_POSITION = /<svg [^>]*?data-sourcepos="(\d+)-(\d+)"/g;
+// Raw HTML can hide a formula in an open quote or comment, or write its own `<svg>`.
+const RAW_HTML = /<[a-z/!?]/i;
+// `parse` turns formulas in a file link's label back into text.
+const DOLLAR_LINK = /<a [^>]*?href="[^"]*(?:\$|%24)/;
+
 /** The formulas Words reads in `text`, as source offsets, for editors that keep math as source. */
 export function markdownMathRanges(text: string): Array<{ start: number; end: number }> {
-  if (!/[$\\]|(?:(?<!`)`{3,}|(?<!~)~{3,})[ \t]*math\b/.test(text)) return [];
+  // Most drafts hold none of these, and one scan settles that.
+  if (!/[$\\`~]/.test(text)) return [];
+  // Words also reads a `$` formula across a line that ends in a backslash.
+  if (!mayContainMath(text) && !(text.includes("$") && /\\[\r\n]/.test(text))) return [];
+  const options: RenderOptions = { math: true, texDelimiters: true };
+  if (!RAW_HTML.test(text)) {
+    // The composer asks on every key press, and most of the HTML is glyph paths.
+    const html = decoder.decode(
+      renderToHtml(markdownWithWholeDisplayMath(text, false), {
+        ...options,
+        sourcePositions: true,
+      }),
+    );
+    if (!html.includes("<svg")) return [];
+    if (!DOLLAR_LINK.test(html)) {
+      const offsetOf = utf16Offsets(text);
+      return Array.from(html.matchAll(SVG_POSITION), (match) => ({
+        start: offsetOf(Number(match[1])),
+        end: offsetOf(Number(match[2])),
+      }));
+    }
+  }
   const ranges: Array<{ start: number; end: number }> = [];
   const visit = (node: Root | Element) => {
     for (const child of node.children) {
@@ -2095,7 +2135,7 @@ export function markdownMathRanges(text: string): Array<{ start: number; end: nu
       visit(child);
     }
   };
-  visit(parse(text, { math: true, texDelimiters: true }));
+  visit(parse(text, options));
   return ranges;
 }
 

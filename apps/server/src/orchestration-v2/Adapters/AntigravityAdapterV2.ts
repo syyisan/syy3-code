@@ -4,6 +4,7 @@ import {
   ProviderInstanceId,
   type OrchestrationV2ProviderCapabilities,
   type ProviderSetupError,
+  type ServerProviderModel,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { SelfInvocation } from "@t3tools/shared/nodeRuntime";
@@ -31,6 +32,7 @@ import {
   antigravityRuntimeModeForSessionMode,
   antigravitySteersWithPrompt,
   applyAntigravityAcpModelSelection,
+  applyAntigravityThinkingLevel,
   buildAntigravityPrompt,
   type AntigravityAcpRuntimeInput,
   waitForAntigravityProfileMcpServers,
@@ -39,6 +41,8 @@ import {
   ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
   antigravitySubagentLaunches,
   describeAntigravitySubagentLaunches,
+  makeAntigravitySubagentTranscriptBatch,
+  readAntigravityBackgroundTaskToolCallId,
   readAntigravityChildrenAtWork,
   readAntigravityDetachedChildrenAtWork,
   readAntigravityExecutedModel,
@@ -48,7 +52,10 @@ import {
 import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
 import { readAntigravityPreEditFile } from "../../provider/acp/AntigravityEditLocation.ts";
 import { antigravitySessionBelongsToOtherWorkspace } from "../../provider/acp/AntigravitySessionFiles.ts";
-import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
+import {
+  antigravitySteerWasRead,
+  watchAntigravityPromptOutcome,
+} from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
   antigravityChildToolSessionId,
@@ -136,6 +143,8 @@ export interface AntigravityAdapterV2Options {
   >;
   readonly withProcess: AntigravityAuth["withProcess"];
   readonly defaultModel: Effect.Effect<string | undefined>;
+  /** The catalog the picker shows, for the thinking level a thread runs at when none is picked. */
+  readonly models?: Effect.Effect<ReadonlyArray<ServerProviderModel>>;
   readonly supportsNativeGoals?: Effect.Effect<boolean>;
   readonly onSessionStarted?: (
     started: AcpSessionRuntime.AcpSessionRuntimeStartResult,
@@ -444,6 +453,14 @@ export function makeAntigravityAcpAdapterFlavor(
     ),
   );
 
+  const wrapSubagentTranscriptReader =
+    (
+      profileDir: string,
+      reader: typeof readAntigravitySubagentTranscript,
+    ): NonNullable<AcpAdapterV2Flavor["readSubagentTranscript"]> =>
+    ({ sessionId, ...input }) =>
+      reader({ ...input, profileDirectory: profileDir, rootSessionId: sessionId });
+
   return {
     driver: ANTIGRAVITY_PROVIDER,
     // Not checked whether the agent reads the project's own settings, or can be told not to.
@@ -504,13 +521,20 @@ export function makeAntigravityAcpAdapterFlavor(
       modelSelection,
     }) {
       const defaultModel = yield* options.defaultModel;
-      return yield* applyAntigravityAcpModelSelection({
+      const appliedModel = yield* applyAntigravityAcpModelSelection({
         runtime,
         model:
           modelSelection.model === ANTIGRAVITY_DEFAULT_MODEL ? undefined : modelSelection.model,
         defaultModel,
         mapError: (cause) => cause,
       });
+      yield* applyAntigravityThinkingLevel({
+        runtime,
+        modelSelection,
+        appliedModel,
+        models: yield* options.models ?? Effect.succeed([]),
+      });
+      return appliedModel;
     }),
     sessionModeForPolicy: (policy) => antigravityPermissionMode(policy.runtimeMode),
     runtimeModeForSessionMode: antigravityRuntimeModeForSessionMode,
@@ -563,10 +587,13 @@ export function makeAntigravityAcpAdapterFlavor(
     ...(profileDirectory === undefined
       ? {}
       : {
+          backgroundTaskToolCallId: (sessionId, taskId) =>
+            readAntigravityBackgroundTaskToolCallId({ profileDirectory, sessionId, taskId }),
           // Verify silent prompts shortly after usage_update closes a reply instead of waiting 15m.
           unsettledReplyVerifyGrace: "10 seconds",
           watchPromptOutcome: (sessionId, turnStart) =>
             watchAntigravityPromptOutcome(profileDirectory, sessionId, turnStart),
+          steerWasRead: antigravitySteerWasRead,
           subagentsOutlivingPrompt: ({
             sessionId,
             nativeTaskIds,
@@ -585,27 +612,20 @@ export function makeAntigravityAcpAdapterFlavor(
           toolMayChangeOutlivingSubagents: antigravityToolMayChangeOutlivingSubagents,
           outlivingSubagentsAtWork: ({ sessionId }) =>
             readAntigravityDetachedChildrenAtWork({ profileDirectory, rootSessionId: sessionId }),
-          readSubagentTranscript: ({
-            sessionId,
-            nativeTaskId,
-            childSessionId,
-            launch,
-            siblings,
-            finalize,
-          }) =>
-            readAntigravitySubagentTranscript({
+          readSubagentTranscript: wrapSubagentTranscriptReader(
+            profileDirectory,
+            readAntigravitySubagentTranscript,
+          ),
+          makeSubagentTranscriptBatch: () =>
+            wrapSubagentTranscriptReader(
               profileDirectory,
-              rootSessionId: sessionId,
-              nativeTaskId,
-              childSessionId,
-              launch,
-              siblings,
-              finalize,
-            }),
-          hasPendingReply: (sessionId: string) =>
+              makeAntigravitySubagentTranscriptBatch(),
+            ),
+          hasPendingReply: (sessionId, promptSentAt) =>
             readAntigravityPendingReply({
               profileDirectory,
               sessionId,
+              promptSentAt,
             }),
           executedModel: (sessionId: string) =>
             readAntigravityExecutedModel({ profileDirectory, sessionId }),

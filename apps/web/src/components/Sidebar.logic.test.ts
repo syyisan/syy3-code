@@ -42,6 +42,7 @@ import {
   resolveSidebarFolderDot,
   sidebarFolderExpansionKeys,
   threadGroupDestinations,
+  threadGroupSnoozeTargets,
   withoutRemovedCheckout,
   resolveAdjacentThreadId,
 } from "./Sidebar.logic";
@@ -2286,4 +2287,27 @@ describe("resolveAdjacentThreadId", () => {
     expect(resolveAdjacentThreadId({ ...input, threadIds: ["a"] })).toBeNull();
     expect(resolveAdjacentThreadId({ ...input, threadIds: [] })).toBeNull();
   });
+});
+
+it("snoozes only the group's members that are awake when a time is picked", () => {
+  const now = "2026-06-02T00:00:00.000Z";
+  const member = (id: string, snoozedUntil: string | null, groupId = "group") => ({
+    id,
+    group: { id: groupId },
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    snoozedUntil,
+    snoozedAt: snoozedUntil && "2026-06-01T00:00:00.000Z",
+  });
+  const targets = threadGroupSnoozeTargets(
+    [
+      member("awake", null),
+      member("expired", now),
+      member("snoozed-elsewhere", "2026-06-03T00:00:00.000Z"),
+      member("moved-out", null, "other"),
+      null,
+    ],
+    { groupId: "group", now },
+  );
+  expect(targets.map((thread) => thread.id)).toEqual(["awake", "expired"]);
 });

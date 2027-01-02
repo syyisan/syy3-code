@@ -1378,26 +1378,43 @@ describe("workspace document previews", () => {
   });
 });
 
-describe("workspace image previews", () => {
-  it("keeps an unchanged image loaded across commands and reloads it on refresh", async () => {
+const SILENT_WAV =
+  "data:audio/wav;base64,UklGRiUAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQEAAACA#preview";
+
+describe("unchanged workspace previews", () => {
+  it.each([
+    { path: "diagram.png", selector: "img[src^='/favicon-16x16.png']", url: "/favicon-16x16.png" },
+    {
+      path: "page.html",
+      selector: "iframe:not([aria-hidden='true'])",
+      url: "data:text/html,same",
+    },
+    { path: "demo.mp4", selector: "video", url: SILENT_WAV },
+    { path: "clip.wav", selector: "audio", url: SILENT_WAV },
+  ])("keeps $path loaded across commands and reloads it on refresh", async (file) => {
     using _settings = setup();
     localStorage.setItem("t3code.fileExplorerOpen", "true");
     state.assetUrl = {
       _tag: "Success",
-      url: "/favicon-16x16.png",
+      url: file.url,
       expiresAt: Number.MAX_SAFE_INTEGER,
       fileRevision: "revision-1",
     };
-    const image = () => screen.container.querySelector("img[src^='/favicon-16x16.png']");
-    await using screen = await render(filePreview("diagram.png", "mutation-1"));
-    await vi.waitFor(() => expect(image()).not.toBeNull(), { timeout: 5_000 });
-    const loaded = image();
+    const preview = () => screen.container.querySelector(file.selector);
+    await using screen = await render(filePreview(file.path, "mutation-1"));
+    await vi.waitFor(() => expect(preview()).not.toBeNull(), { timeout: 5_000 });
+    const loaded = preview();
+    const loadedSrc = loaded?.getAttribute("src");
 
-    await screen.rerender(filePreview("diagram.png", "mutation-2"));
-    expect(image(), "an unchanged image was remounted").toBe(loaded);
+    await screen.rerender(filePreview(file.path, "mutation-2"));
+    expect(preview(), "an unchanged preview was remounted").toBe(loaded);
+    expect(preview()?.getAttribute("src")).toBe(loadedSrc);
 
     await userEvent.click(screen.getByRole("button", { name: "Refresh workspace files" }));
-    await vi.waitFor(() => expect(image()).not.toBe(loaded));
+    await vi.waitFor(() => {
+      expect(preview()).not.toBeNull();
+      expect(preview()?.getAttribute("src")).not.toBe(loadedSrc);
+    });
   });
 });
 
@@ -1486,8 +1503,9 @@ describe("open file in preview browser", () => {
 it("saves every file selected in the explorer and carries on past one that fails", async () => {
   using _settings = setup();
   localStorage.setItem("t3code.fileExplorerOpen", "true");
-  state.file = { relativePath: "a.txt", contents: "a\n", byteLength: 2, truncated: false };
-  await using screen = await render(filePreview("a.txt", null, null));
+  const relativePath = "report:12-15";
+  state.file = { relativePath, contents: "a\n", byteLength: 2, truncated: false };
+  await using screen = await render(filePreview(relativePath));
   const realFetch = globalThis.fetch;
   using _fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
@@ -1501,14 +1519,18 @@ it("saves every file selected in the explorer and carries on past one that fails
     saved.push(this.download);
   });
 
-  await expect.element(screen.getByRole("button", { name: "Save file" })).toBeVisible();
+  // A single file uses the preview path, even when its name looks like a line range.
+  await userEvent.click(screen.getByRole("button", { name: "Save file" }));
+  await vi.waitFor(() => expect(saved).toHaveLength(1));
+  expect(_fetch).toHaveBeenCalledWith(expect.stringMatching(/\/workspace\/report:12-15$/));
+  expect(saved).toEqual([relativePath]);
   await userEvent.click(screen.getByRole("button", { name: "Select three files" }));
   const save = screen.getByRole("button", { name: "Save 3 files" });
   await userEvent.dblClick(save);
   await vi.waitFor(() => expect(saved).toContain("c.txt"));
   await expect.element(save).not.toHaveAttribute("aria-disabled");
   // The second click lands while the first batch is still saving.
-  expect(saved).toEqual(["b.txt", "c.txt"]);
+  expect(saved).toEqual([relativePath, "b.txt", "c.txt"]);
 });
 
 describe("document preview header", () => {
@@ -2292,6 +2314,31 @@ it("draws a notebook's saved SVG and shows its text when it cannot be drawn", as
   expect(images).toHaveLength(1);
   await vi.waitFor(() => expect(images[0]!.naturalWidth).toBe(40));
   expect(screen.container.textContent).not.toContain("Drawn label");
+});
+
+it("shows the pictures pasted into a notebook's Markdown cell and loads no other image", async () => {
+  const canvas = document.createElement("canvas");
+  canvas.width = 40;
+  canvas.height = 20;
+  const pasted = canvas.toDataURL("image/png");
+  const cells = [
+    {
+      kind: "markdown" as const,
+      source:
+        "![plot](attachment:my%20plot.png) ![lost](attachment:lost.png) ![web](https://example.com/web.png)",
+      images: new Map([["my plot.png", pasted]]),
+      outputs: [],
+    },
+    { kind: "markdown" as const, source: "![alone](attachment:alone.png)", outputs: [] },
+  ];
+  await using screen = await render(
+    <NotebookPreview notebook={{ type: "notebook", language: "python", cells }} />,
+  );
+  await expect.element(screen.getByAltText("plot")).toHaveAttribute("src", pasted);
+  expect(screen.container.querySelectorAll("img")).toHaveLength(1);
+  for (const missing of ["lost", "web", "alone"]) {
+    expect(screen.container.textContent).toContain(missing);
+  }
 });
 
 it("selects only notebook content on Cmd/Ctrl+A", async () => {

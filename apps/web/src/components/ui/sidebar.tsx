@@ -17,7 +17,12 @@ import {
   SheetTitle,
 } from "~/components/ui/sheet";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import {
+  Tooltip,
+  TooltipPopup,
+  TooltipScrollDismissArea,
+  TooltipTrigger,
+} from "~/components/ui/tooltip";
 import { useResizeDrag } from "~/hooks/useResizeDrag";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { useClientSettings } from "~/hooks/useSettings";
@@ -126,6 +131,15 @@ function useSidebarVisibility() {
 function useMobileSidebarSheetMounted() {
   const context = React.use(SidebarContext);
   return context !== null && context.isMobile && context.mobileSheetMounted;
+}
+
+/** Closes the mobile sidebar sheet when `open` turns true, so it cannot hide what just opened. */
+function useCloseMobileSidebarOnOpen(open: boolean) {
+  const setOpenMobile = React.use(SidebarMobileContext)?.setOpenMobile;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- shortcuts, menus and agents all open panels through stores, so no single handler sees every open
+  React.useEffect(() => {
+    if (open) setOpenMobile?.(false);
+  }, [open, setOpenMobile]);
 }
 
 // The `max-md` breakpoint, also read when a shortcut fires.
@@ -377,6 +391,7 @@ function Sidebar({
           {/* Children stay mounted while closed so their window shortcuts, like thread jumps, keep working. */}
           <SheetPopup
             keepMounted
+            layer="navigation"
             {...(panelAnimationsActive ? {} : { transitionDurationMs: 0 })}
             className={cn(
               "w-(--sidebar-width) max-w-none bg-sidebar surface-grain p-0 text-sidebar-foreground",
@@ -854,6 +869,7 @@ function SidebarContent({
         // Rows provide keyboard access; exclude the viewport from tab order to flatten VoiceOver's WebKit
         // interaction boundary.
         viewportTabIndex={-1}
+        render={<TooltipScrollDismissArea />}
         className="h-auto min-h-0 flex-1 [&>[data-slot=scroll-area-viewport]]:[--fade-size:0.75rem]"
       >
         {/* overflow-x-clip: touch hit areas (Button's 44px ::after) at the right edge must not give the list a sideways scroll. */}
@@ -1059,6 +1075,7 @@ export {
   SidebarProvider,
   SidebarRail,
   SidebarTrigger,
+  useCloseMobileSidebarOnOpen,
   useMobileSidebarSheetMounted,
   useSidebar,
   useSidebarMobile,

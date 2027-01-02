@@ -44,6 +44,7 @@ import { resolveWorkGroupScrollAnchor } from "@t3tools/client-runtime/work-log/s
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
 import { flushSync } from "react-dom";
 import { observeResize } from "~/lib/observeResize";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import { preserveReadingPosition } from "~/lib/preserveReadingPosition";
 import { useStableCallback } from "~/hooks/useStableCallback";
 
@@ -107,6 +108,7 @@ import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setu
 import { resolveCitationPhase, type CitedHistory } from "./citationProcedure";
 import {
   resolveTimelineIsAtEnd,
+  timelineEndBandCoversScrollRange,
   resolveTimelineMinimapHasPersistentGutter,
   resolveTimelineMinimapCurrentIndex,
   isTimelineMinimapTurnVisible,
@@ -391,11 +393,42 @@ export interface TimelineTurnNavigation {
 export function MessagesTimeline(props: MessagesTimelineProps) {
   const find = useContext(ThreadFindTimelineContext);
   const findOpen = find?.findOpen ?? props.findOpen;
+  const liveFollowEnabled = !findOpen && props.liveFollowEnabled;
+  // Entries that replace a syncing copy as the sync ends are its catch-up, not live growth: a
+  // followed end follows them instantly, as it does while syncing, until the list has laid them
+  // out.
+  const ownerWindow = useOwnerWindow();
+  const syncing = props.syncing === true;
+  const listKey = props.displayThreadKey ?? props.routeThreadKey;
+  const entries = props.timelineEntries;
+  const [syncingCopy, setSyncingCopy] = useState(() => (syncing ? { listKey, entries } : null));
+  const [catchingUp, setCatchingUp] = useState(false);
+  if (
+    syncing
+      ? syncingCopy?.listKey !== listKey || syncingCopy.entries !== entries
+      : syncingCopy !== null
+  ) {
+    setSyncingCopy(syncing ? { listKey, entries } : null);
+    const caughtUp =
+      !syncing &&
+      syncingCopy?.listKey === listKey &&
+      syncingCopy.entries !== entries &&
+      props.isWorking &&
+      liveFollowEnabled;
+    if (caughtUp !== catchingUp) setCatchingUp(caughtUp);
+  }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- LegendList lays the catch-up rows out in its layout effects and reports nothing when their total size is unchanged; the next frame sees them laid out
+  useLayoutEffect(() => {
+    if (!catchingUp) return;
+    const frame = ownerWindow.requestAnimationFrame(() => setCatchingUp(false));
+    return () => ownerWindow.cancelAnimationFrame(frame);
+  }, [catchingUp, ownerWindow]);
   return (
     <ConversationTimeline
       {...props}
       {...find}
-      liveFollowEnabled={!findOpen && props.liveFollowEnabled}
+      liveFollowEnabled={liveFollowEnabled}
+      catchingUp={catchingUp}
     />
   );
 }
@@ -413,6 +446,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onReplyToResponse,
   isWorking,
   syncing = false,
+  catchingUp = false,
   runlessWorkActive = false,
   activeTurnStartedAt = null,
   providerStartingLabel = null,
@@ -482,7 +516,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   emptyPlaceholderInset,
   topFadeEnabled = false,
   historyControls,
-}: MessagesTimelineProps) {
+}: MessagesTimelineProps & { readonly catchingUp?: boolean }) {
   const windowsHost = useAtomValue(
     serverEnvironment.configValueAtom(activeThreadEnvironmentId),
     (config) => config?.environment.platform.os === "windows",
@@ -969,9 +1003,18 @@ const ConversationTimeline = memo(function ConversationTimeline({
       onAnchorSizeChanged(anchorMessageId, size);
     }
   };
+  // Rows that are not loaded may hold the thread's first message, so a message sent below them is
+  // a follow-up. Remembered per message: loading that history later must not pin it after all.
+  const [followUpAnchorId, setFollowUpAnchorId] = useState<MessageId | null>(null);
+  const anchorIsFollowUp =
+    anchorMessageId !== null &&
+    (followUpAnchorId === anchorMessageId || historyControls?.hasMoreHistory === true);
+  if (anchorIsFollowUp && followUpAnchorId !== anchorMessageId) {
+    setFollowUpAnchorId(anchorMessageId);
+  }
   const anchoredEndSpaceConfig = resolveChatListAnchoredEndSpace(
     rows,
-    anchorMessageId,
+    anchorIsFollowUp ? null : anchorMessageId,
     (row) => (row.kind === "message" && row.message.role === "user" ? row.message.id : null),
     { anchorOffset: CHAT_TIMELINE_ANCHOR_OFFSET },
   );
@@ -1197,6 +1240,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const canReadPosition = () =>
     !restoringThreadPosition && listRef.current?.getState?.().data === rows;
   const reportIsAtEnd = () => {
+    const state = listRef.current?.getState?.();
+    // A thread left scrolled up can reopen on an old copy too short to scroll. Its end is not
+    // one the reader reached, so it must not re-arm follow or replace the remembered position.
+    if (syncing && !liveFollowEnabled && state && timelineEndBandCoversScrollRange(state)) return;
     const isAtEnd = rememberPosition(liveFollowEnabled && !anchoredEndSpace);
     if (isAtEnd !== undefined && !citationPositioning) onIsAtEndChange(isAtEnd);
   };
@@ -1333,7 +1380,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
           !syncing &&
           !prefersReducedMotion &&
           settlingListIdentity === null &&
-          !insetSettling
+          !insetSettling &&
+          !catchingUp
         ? TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH
         : TIMELINE_MAINTAIN_SCROLL_AT_END;
   // Legend animates every end pin of an animated list and queues resize pins behind a running

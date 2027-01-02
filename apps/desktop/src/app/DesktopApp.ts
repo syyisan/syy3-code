@@ -567,12 +567,15 @@ const scopedProgram = Effect.scoped(
     yield* Effect.annotateLogsScoped({ scope: "desktop", runId });
     yield* Effect.annotateCurrentSpan({ scope: "desktop", runId });
 
+    const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
     const shutdown = yield* DesktopShutdown.DesktopShutdown;
     const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
+    const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
 
     yield* Effect.addFinalizer(() =>
       // Quit can outrun layer finalizers; stop pooled backends here so they receive SIGTERM before OS teardown.
       stopAllPoolInstances().pipe(
+        Effect.ensuring(serverExposure.disableRetiredTailscaleServe),
         Effect.ensuring(rendererHistory.shutdown),
         Effect.ensuring(shutdown.markComplete),
         Effect.withSpan("desktop.app.shutdown"),
@@ -580,6 +583,8 @@ const scopedProgram = Effect.scoped(
     );
 
     yield* startup;
+    // Until here a signal interrupts startup, which could not observe a shutdown request.
+    yield* lifecycle.takeOverSignals(yield* DesktopUpdates.DesktopUpdates);
     yield* shutdown.awaitRequest;
   }),
 );

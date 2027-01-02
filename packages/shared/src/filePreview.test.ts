@@ -109,6 +109,30 @@ describe("workspace file previews", () => {
     expect(filePreviewKind({ name, mimeType: "application/zip" })).toBe("archive");
   });
   it.each([
+    ["report.DOCM", "docx", "application/vnd.ms-word.document.macroenabled.12"],
+    [
+      "letter.dotx",
+      "docx",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+    ],
+    ["letter.dotm", "docx", "application/vnd.ms-word.template.macroenabled.12"],
+    ["budget.xlsm", "xlsx", "application/vnd.ms-excel.sheet.macroenabled.12"],
+    ["budget.xltx", "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.template"],
+    ["budget.xltm", "xlsx", "application/vnd.ms-excel.template.macroenabled.12"],
+    ["deck.pptm", "pptx", "application/vnd.ms-powerpoint.presentation.macroenabled.12"],
+    ["deck.ppsx", "pptx", "application/vnd.openxmlformats-officedocument.presentationml.slideshow"],
+    ["deck.ppsm", "pptx", "application/vnd.ms-powerpoint.slideshow.macroenabled.12"],
+    ["deck.potx", "pptx", "application/vnd.openxmlformats-officedocument.presentationml.template"],
+    ["deck.potm", "pptx", "application/vnd.ms-powerpoint.template.macroenabled.12"],
+  ])("opens %s in the %s viewer", (name, kind, mimeType) => {
+    for (const mime of ["", "application/octet-stream", mimeType]) {
+      expect(filePreviewKind({ name, mimeType: mime })).toBe(kind);
+    }
+    expect(filePreviewKind({ name: "download", mimeType })).toBe(kind);
+    expect(isWorkspacePreviewEntryPath(name)).toBe(true);
+    expect(hostPreviewMimeTypeFromExtension(name.slice(name.lastIndexOf(".")))).toBe(mimeType);
+  });
+  it.each([
     ["photo.JFIF", "image/jpeg"],
     ["spinner.apng", "image/apng"],
   ])("previews %s as an image", (path, mimeType) => {
@@ -129,7 +153,7 @@ describe("workspace file previews", () => {
     "report.docx#notes.txt",
     "report.xlsx?download=1",
     "slides%2Epptx",
-    "report.docm",
+    "report.doc",
     "guide.epub?download=1",
     "analysis.ipynb#notes.txt",
     "report.odt.ts",
@@ -148,6 +172,9 @@ describe("workspace file previews", () => {
 
   it("serves audio in place from the host like video and browser documents", () => {
     expect(hostPreviewMimeTypeFromExtension(".m4a")).toBe("audio/mp4");
+    expect(hostPreviewMimeTypeFromExtension(".m4b")).toBe("audio/mp4");
+    expect(hostPreviewMimeTypeFromExtension(".m4r")).toBe("audio/mp4");
+    expect(hostPreviewMimeTypeFromExtension(".wave")).toBe("audio/wav");
     expect(hostPreviewMimeTypeFromExtension(".weba")).toBe("audio/webm");
     expect(hostPreviewMimeTypeFromExtension(".mp4")).toBe("video/mp4");
     expect(hostPreviewMimeTypeFromExtension(".txt")).toBeNull();
@@ -322,8 +349,17 @@ describe("attachment preview classification", () => {
     ["CHANGELOG", "", "text"],
     ["App.tsx", "application/x-tiled-tsx", "text"],
     ["guide.mdx", "application/x-genesis-32x-rom", "markdown"],
+    ["guide", "text/mdx", "markdown"],
     ["game.32x", "application/x-genesis-32x-rom", "text"],
     ["download", "text/rtf", "rtf"],
+    ["notes.rtf", "application/msword", "rtf"],
+    ["notes.doc", "application/msword", "text"],
+    ["mix.m3u", "audio/x-mpegurl", "text"],
+    ["mix.m3u", "audio/mpegurl", "text"],
+    ["live.m3u8", "audio/x-mpegurl", "audio"],
+    ["take.wave", "", "audio"],
+    ["book.m4b", "application/octet-stream", "audio"],
+    ["ring.m4r", "", "audio"],
     ["analysis.IPYNB", "application/json", "ipynb"],
     ["clip.weba", "", "audio"],
     ["report.CSV", "application/vnd.ms-excel", "text"],

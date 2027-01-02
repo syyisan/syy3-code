@@ -50,6 +50,7 @@ describe("inlineCodeFilePathCandidate", () => {
     ["src/a.ts#L12C5-L14C2", "src/a.ts#L12C5-L14C2"],
     [String.raw`C:\My Files\a.ts#L10`, String.raw`C:\My Files\a.ts#L10`],
     [String.raw`C:\My Files\a.ts#section`, null],
+    ["src/http.ts:42–64", "src/http.ts:42–64"],
     ["origin/main", null],
     ["z-ai/glm-5.3", null],
     ["share/man/ls.1", "share/man/ls.1"],
@@ -702,6 +703,10 @@ describe("absoluteFilePathMatches", () => {
         (match) => match.path,
       ),
     ).toEqual(["/tmp/c.md"]);
+  });
+
+  it("skips a file URL with an encoded drive colon on a host that cannot open drives", () => {
+    expect(absoluteFilePathMatches("see file:///C%3A/repo/a.ts:7 now", false)).toEqual([]);
   });
 
   it("keeps a file URL's escapes and quotes a plain path's percent signs", () => {

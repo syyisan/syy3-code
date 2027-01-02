@@ -724,7 +724,8 @@ const make = Effect.gen(function* () {
         ["ls-files", "-v", "--stage", "-z", "--full-name"],
         (record) => {
           // A copied index must not let assume-unchanged or skip-worktree hide edits.
-          if (record[0] !== "H") flagged = true;
+          // Skipped entries alone are rebuilt one by one, so they do not need a fresh index.
+          if (record[0] !== "H" && record[0] !== "S") flagged = true;
           const entry = record.slice(2);
           const tab = entry.indexOf("\t");
           if (tab === -1) return;
@@ -801,6 +802,30 @@ const make = Effect.gen(function* () {
           staged.push({ entryPath: record, info: `${after} ${sha}\t${record}` });
         },
       ).pipe(Effect.as(staged));
+    });
+
+  /** The quoted paths of files staged as no longer tracked. Gitlinks are checked separately. */
+  const listStagedRemovals = (repoRoot: string, tipTree: string, indexTree: string) =>
+    Effect.suspend(() => {
+      const removed = new Set<string>();
+      return streamRecords(
+        repoRoot,
+        [
+          "-c",
+          "core.quotePath=true",
+          "diff-tree",
+          "-r",
+          "--raw",
+          "--no-renames",
+          "--diff-filter=D",
+          tipTree,
+          indexTree,
+        ],
+        (record) => {
+          if (!record.startsWith(":160000 ")) removed.add(record.slice(record.indexOf("\t") + 1));
+        },
+        { separator: "\n" },
+      ).pipe(Effect.as(removed));
     });
 
   const readGitmodules = Effect.fn("HandoffGit.readGitmodules")(function* (
@@ -1536,7 +1561,17 @@ const make = Effect.gen(function* () {
     const { topLevel, tip, indexPath } = input;
     const forceAddedPathsFile = `${indexPath}-force-added`;
     return yield* Effect.gen(function* () {
-      const env = { ...input.env, GIT_INDEX_FILE: indexPath, ...IDENTITY };
+      // Writes to the private index can expire the shared index the real one still needs, and a
+      // sparse one can carry the skip bit over to files whose deletion is staged.
+      const env = withGitConfigs(
+        { ...input.env, GIT_INDEX_FILE: indexPath, ...IDENTITY },
+        [
+          ["core.splitIndex", "false"],
+          ["splitIndex.sharedIndexExpire", "never"],
+          ["index.sparse", "false"],
+        ],
+        hostPlatform,
+      );
       const tipTree = yield* out(topLevel, ["rev-parse", `${tip}^{tree}`]);
       const userIndex = yield* outPath(topLevel, [
         "rev-parse",
@@ -1609,6 +1644,27 @@ const make = Effect.gen(function* () {
               env,
               stdin: `${stagedModes.map(({ info }) => info).join("\0")}\0`,
             });
+      // `add --all` applies ignore rules only to untracked paths, and HEAD's entry makes a path
+      // tracked. Files that are not ignored keep their entry, and with it their executable bit.
+      const seedIgnoredRemovals = Effect.gen(function* () {
+        if (indexTree === tipTree) return;
+        const removed = yield* listStagedRemovals(topLevel, tipTree, indexTree);
+        if (removed.size === 0) return;
+        const ignored: Array<string> = [];
+        yield* listQuoted(
+          topLevel,
+          ["--cached", "--ignored", "--exclude-standard"],
+          (quoted) => {
+            if (removed.has(quoted)) ignored.push(`0 ${"0".repeat(tip.length)}\t${quoted}\n`);
+          },
+          env,
+        );
+        if (ignored.length === 0) return;
+        yield* git(topLevel, [...NO_HOOKS_ARGS, "update-index", "--index-info"], {
+          env,
+          stdin: ignored.join(""),
+        });
+      });
       const sparse = yield* git(
         topLevel,
         ["config", "--type=bool", "--get", "core.sparseCheckout"],
@@ -1661,13 +1717,16 @@ const make = Effect.gen(function* () {
         // Keep unchanged entries' stat cache so add need not clean every large LFS asset.
         // Preserve Git's racy-file check even if copying or read-tree advanced the timestamp.
         yield* git(topLevel, [...NO_HOOKS_ARGS, "read-tree", "--reset", tip], { env });
+        yield* seedIgnoredRemovals;
         yield* seedStagedModes;
+        yield* seedLeftOut;
         const seconds = (mtime.getTime() - 1) / 1000;
         yield* fileSystem
           .utimes(indexPath, seconds, seconds)
           .pipe(Effect.mapError((cause) => new HandoffGitStepError({ step: "index", cause })));
       } else {
         yield* git(topLevel, [...NO_HOOKS_ARGS, "read-tree", tip], { env });
+        yield* seedIgnoredRemovals;
         yield* seedStagedModes;
         yield* seedLeftOut;
       }
@@ -1690,10 +1749,15 @@ const make = Effect.gen(function* () {
       // A directory now at a force-added path would pull in every ignored file beneath it.
       // A link is carried as itself, so it is not followed.
       const onDisk = yield* Effect.filter(forceAdded, (entry) =>
-        fileSystem.lstat(path.join(topLevel, entry)).pipe(
-          Effect.map((info) => info.type !== "Directory"),
-          Effect.orElseSucceed(() => false),
-        ),
+        Effect.gen(function* () {
+          // Git refuses a path that leads through a link.
+          let parent = topLevel;
+          for (const segment of entry.split("/").slice(0, -1)) {
+            parent = path.join(parent, segment);
+            if ((yield* fileSystem.lstat(parent)).type !== "Directory") return false;
+          }
+          return (yield* fileSystem.lstat(path.join(topLevel, entry))).type !== "Directory";
+        }).pipe(Effect.orElseSucceed(() => false)),
       );
       if (onDisk.length > 0) {
         yield* fileSystem
@@ -2507,25 +2571,53 @@ const make = Effect.gen(function* () {
       }
       // The bundle builds on commits the sender's base remote has; fetch them if missing.
       // This checkout may not track the branch yet, so try its other remotes after that one.
-      if (!(yield* ok(repoRoot, ["bundle", "verify", input.bundlePath]))) {
+      const base = yield* git(repoRoot, ["bundle", "verify", input.bundlePath], {
+        allowNonZeroExit: true,
+      });
+      if (base.exitCode !== 0) {
+        const missing = Array.from(
+          base.stderr.matchAll(/^error: ([0-9a-f]{64}|[0-9a-f]{40})(?:\s|$)/gm),
+          (match) => match[1],
+        );
         const remotes = (yield* out(repoRoot, ["remote"]))
           .split(/\r?\n/)
           .filter((name) => name !== "");
-        const preferred = [yield* readConfiguredRemote(repoRoot, input.branch), "origin"];
-        const candidates = [
-          ...new Set([...preferred.filter((name) => name !== null), ...remotes]),
-        ].filter((name) => remotes.includes(name));
+        const preferred = [
+          ...new Set([yield* readConfiguredRemote(repoRoot, input.branch), "origin"]),
+        ]
+          .filter((name) => name !== null)
+          .filter((name) => remotes.includes(name));
+        const others = remotes.filter((name) => !preferred.includes(name)).map((name) => [name]);
+        // The missing commits alone are a small fetch, and a remote still serves them after
+        // their branch is deleted. Some servers refuse ids, so the whole remote comes next.
+        const attempts = [preferred, ...others].flatMap((names) => [
+          ...(missing.length === 0 ? [] : names.map((name) => ({ name, missing }))),
+          ...names.map((name) => ({ name, missing: null })),
+        ]);
+        const silent = new Set<string>();
         let verified = false;
-        for (const name of candidates) {
+        for (const { name, missing } of attempts) {
+          if (silent.has(name)) continue;
           yield* git(
             repoRoot,
-            [...NO_HOOKS_ARGS, "fetch", "--quiet", "--no-recurse-submodules", name],
-            { allowNonZeroExit: true, env: noHooksEnv },
+            [
+              ...NO_HOOKS_ARGS,
+              "fetch",
+              "--quiet",
+              "--no-recurse-submodules",
+              ...(missing === null ? [] : ["--no-tags", "--stdin"]),
+              name,
+            ],
+            {
+              allowNonZeroExit: true,
+              env: noHooksEnv,
+              ...(missing === null ? {} : { stdin: `${missing.join("\n")}\n` }),
+            },
           ).pipe(
             // A remote that stops answering should not keep the others from being tried.
             Effect.catchIf(
               (error) => isTimeoutError(error.cause),
-              () => Effect.void,
+              () => Effect.sync(() => silent.add(name)),
             ),
           );
           verified = yield* ok(repoRoot, ["bundle", "verify", input.bundlePath]);

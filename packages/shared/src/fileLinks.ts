@@ -8,10 +8,11 @@ import {
   stripSlashPrefixedWindowsDrive,
 } from "./path.ts";
 
-const POSITION_SUFFIX_CAPTURE_PATTERN = /:(\d+)(?::(\d+)|-(\d+))?$/;
+// Agents also write a range with an en dash (`:42–64`), the way `fileLinkLabel` shows it.
+const POSITION_SUFFIX_CAPTURE_PATTERN = /:(\d+)(?::(\d+)|[-\u2013](\d+))?$/;
 
 // GitHub's selection anchors may carry columns on both ends: `#L12C5-L14C2`.
-const POSITION_HASH_PATTERN = /^#L(\d+)(?:C(\d+))?(?:-L?(\d+)(?:C\d+)?)?$/i;
+const POSITION_HASH_PATTERN = /^#L(\d+)(?:C(\d+))?(?:[-\u2013]L?(\d+)(?:C\d+)?)?$/i;
 
 /**
  * Keeps paths percent-encoded to avoid double decoding. `localhost` and `localHostname` (the
@@ -125,19 +126,32 @@ export function expandHomePath(path: string, cwd: string): string | undefined {
   return joinPath(home, path.slice(2), isWindowsAbsolutePath(home) ? "\\" : "/");
 }
 
+const LEADING_POSIX_CURRENT_DIR_PATTERN = /^(?:\.\/+)+/;
+const LEADING_WINDOWS_CURRENT_DIR_PATTERN = /^(?:\.[\\/]+)+/;
+
+function stripLeadingCurrentDir(path: string, isWindows: boolean): string {
+  return path.replace(
+    isWindows ? LEADING_WINDOWS_CURRENT_DIR_PATTERN : LEADING_POSIX_CURRENT_DIR_PATTERN,
+    "",
+  );
+}
+
+/** A file selected by name can end in a literal `:12-15` or `:05:00`. */
+export function resolveLiteralFilePath(path: string, cwd: string): string {
+  if (isAbsolutePath(path)) return path;
+  const isWindows = isWindowsAbsolutePath(cwd);
+  if (path.startsWith("~/") || (isWindows && path.startsWith("~\\"))) {
+    return expandHomePath(path, cwd) ?? path;
+  }
+  return joinPath(cwd, stripLeadingCurrentDir(path, isWindows), isWindows ? "\\" : "/");
+}
+
 export function resolvePathLinkTarget(rawPath: string, cwd: string): string {
   const position = splitFilePathPosition(rawPath);
-  const { path } = position;
-
-  let resolvedPath = path;
-  if (path.startsWith("~/") || (isWindowsAbsolutePath(cwd) && path.startsWith("~\\"))) {
-    resolvedPath = expandHomePath(path, cwd) ?? path;
-  } else if (!isAbsolutePath(path)) {
-    const separator: "/" | "\\" = isWindowsAbsolutePath(cwd) ? "\\" : "/";
-    resolvedPath = joinPath(cwd, path.replace(/^(?:\.\/)+/, ""), separator);
-  }
-
-  return formatFilePathPosition({ ...position, path: resolvedPath });
+  return formatFilePathPosition({
+    ...position,
+    path: resolveLiteralFilePath(position.path, cwd),
+  });
 }
 
 // A UNC or device share, a drive, or `/`: the part of a folder `..` cannot climb out of.
@@ -154,7 +168,7 @@ export function resolveMarkdownLinkPath(path: string, baseDir: string): string {
   if (isHostPath(path)) return path;
   const isWindows = isWindowsAbsolutePath(baseDir);
   const separator = isWindows ? "\\" : "/";
-  const joined = joinPath(baseDir, path.replace(/^(?:\.\/)+/, ""), separator);
+  const joined = joinPath(baseDir, stripLeadingCurrentDir(path, isWindows), separator);
   const root = LINK_BASE_ROOT_PATTERN.exec(baseDir)?.[0];
   if (root === undefined) return joined;
 

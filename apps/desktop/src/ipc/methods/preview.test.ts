@@ -38,6 +38,7 @@ describe("preview IPC methods", () => {
   const invokeCapture = (
     method: typeof PreviewIpc.startRecording | typeof PreviewIpc.captureScreenshot,
     manager: Partial<PreviewManager.PreviewManager["Service"]>,
+    getSettings: DesktopClientSettings.DesktopClientSettings["Service"]["get"] = Effect.succeedNone,
   ) =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -63,7 +64,7 @@ describe("preview IPC methods", () => {
           manager as PreviewManager.PreviewManager["Service"],
         ),
         Effect.provideService(DesktopClientSettings.DesktopClientSettings, {
-          get: Effect.succeedNone,
+          get: getSettings,
           set: () => Effect.void,
         }),
       ),
@@ -108,6 +109,26 @@ describe("preview IPC methods", () => {
         const failure = yield* decodeCaptureFailure(result);
         for (const phrase of guidance) expect(failure.message).toContain(phrase);
       }),
+  );
+
+  effectIt.effect("records with the default options when the settings cannot be read", () =>
+    Effect.gen(function* () {
+      const startRecording = vi.fn<PreviewManager.PreviewManager["Service"]["startRecording"]>(
+        () => Effect.void,
+      );
+      yield* invokeCapture(
+        PreviewIpc.startRecording,
+        { startRecording },
+        Effect.fail(
+          new DesktopClientSettings.DesktopClientSettingsReadError({
+            operation: "decode-document",
+            path: "/settings.json",
+            cause: new Error("broken"),
+          }),
+        ),
+      );
+      expect(startRecording).toHaveBeenCalledOnce();
+    }),
   );
 
   beforeEach(() => {

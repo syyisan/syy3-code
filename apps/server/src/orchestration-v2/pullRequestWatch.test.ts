@@ -248,7 +248,7 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(evaluatePullRequestWatch(finished.next, green, noRemarks).changes, []);
   });
 
-  it("baselines existing failures and conflicts, then reports new ones", () => {
+  it("baselines existing failures but reports an existing conflict and rebase once", () => {
     const broken = detail({
       checks: [check("lint", "failure"), check("test", "pending")],
       mergeability: "conflicting",
@@ -259,7 +259,7 @@ describe("evaluatePullRequestWatch", () => {
       broken,
       noRemarks,
     );
-    assert.deepEqual(baseline.changes, []);
+    assert.deepEqual(baseline.changes, [{ kind: "conflicting" }, { kind: "needs-rebase" }]);
     assert.deepEqual(baseline.next.failedChecks, ["lint"]);
     assert.isFalse(baseline.next.passed);
     assert.isTrue(baseline.next.conflicting);
@@ -338,6 +338,16 @@ describe("evaluatePullRequestWatch", () => {
         { kind: "checks-finished", passed: 1, failing: [check("gated", "failure")] },
       ],
     );
+    const unknown = evaluatePullRequestWatch(
+      watch({ awaitingBaseline: "all", checksUnknown: true }),
+      detail({ checks: [check("lint", "success"), { ...placeholder, status: "success" }] }),
+      noRemarks,
+    );
+    assert.deepEqual(unknown.changes, []);
+    const green = detail({ checks: [check("lint", "success")] });
+    const passed = evaluatePullRequestWatch(unknown.next, green, noRemarks);
+    assert.deepEqual(passed.changes, [{ kind: "checks-passed", count: 1, required: false }]);
+    assert.deepEqual(evaluatePullRequestWatch(passed.next, green, noRemarks).changes, []);
   });
 
   it("reports checks already awaiting approval on the first read, once", () => {
@@ -348,7 +358,7 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(evaluatePullRequestWatch(baseline.next, gated, noRemarks).changes, []);
   });
 
-  it("reports remarks after the watch started while baselining checks and conflicts", () => {
+  it("reports a conflict and new remarks on the first read while baselining checks", () => {
     const green = detail({
       checks: [check("test", "success")],
       mergeability: "conflicting",
@@ -358,10 +368,13 @@ describe("evaluatePullRequestWatch", () => {
       remark("reviewer", "2026-10-02T12:06:00Z"),
     ];
     const baseline = evaluatePullRequestWatch(watch({ awaitingBaseline: "all" }), green, comments);
-    assert.deepEqual(baseline.changes, [{ kind: "remarks", remarks: [comments[1]!] }]);
+    assert.deepEqual(baseline.changes, [
+      { kind: "remarks", remarks: [comments[1]!] },
+      { kind: "conflicting" },
+    ]);
     assert.isTrue(baseline.next.passed);
     assert.isTrue(baseline.next.conflicting);
-    assert.equal(baseline.next.wakes, 1);
+    assert.equal(baseline.next.wakes, 0);
     assert.deepEqual(evaluatePullRequestWatch(baseline.next, green, comments).changes, []);
   });
 
@@ -595,13 +608,13 @@ describe("evaluatePullRequestWatch", () => {
     const first = evaluatePullRequestWatch(watch(), detail({ checks: [test, staging] }), noRemarks);
     assert.deepEqual(first.changes, [{ kind: "checks-awaiting-approval", checks: [staging] }]);
 
-    // Older versions saved the run URL for a held job.
+    // v0.1.17 saved the bare run URL even when the first read sent no notice.
     const legacy = evaluatePullRequestWatch(
-      { ...first.next, awaitingApproval: [run(1)] },
+      watch({ headSha: first.next.headSha, awaitingApproval: [run(1)] }),
       detail({ checks: [test, staging] }),
       noRemarks,
     );
-    assert.deepEqual(legacy.changes, []);
+    assert.deepEqual(legacy.changes, first.changes);
     assert.deepEqual(legacy.next.awaitingApproval, first.next.awaitingApproval);
 
     const missed = evaluatePullRequestWatch(first.next, detail({ checks: [test] }), noRemarks);
@@ -650,6 +663,15 @@ describe("evaluatePullRequestWatch", () => {
     const gated = detail({ checks: [bot, approval] });
     const first = evaluatePullRequestWatch(watch(), gated, noRemarks);
     assert.deepEqual(first.changes, [{ kind: "checks-awaiting-approval", checks: [approval] }]);
+
+    const heldOnly = detail({ checks: [approval] });
+    const upgraded = evaluatePullRequestWatch(
+      watch({ headSha: first.next.headSha, awaitingApproval: [run(1)] }),
+      heldOnly,
+      noRemarks,
+    );
+    assert.deepEqual(upgraded.changes, first.changes);
+    assert.deepEqual(evaluatePullRequestWatch(upgraded.next, heldOnly, noRemarks).changes, []);
 
     // GitHub's approval read can answer empty while the rest of the checks read fine.
     const missing = evaluatePullRequestWatch(first.next, detail({ checks: [bot] }), noRemarks);
@@ -1250,6 +1272,55 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(evaluatePullRequestWatch(report.next, detail(), comments).changes, []);
   });
 
+  it("skips routine Vercel deployments but reports actionable edits to the same table", () => {
+    const updated =
+      '<relative-time datetime="2026-10-02T12:05:00.000Z">Oct 2, 2026 12:05pm UTC</relative-time>';
+    const deployment = (status: string, actions = "") =>
+      `| [app](https://vercel.com/app) | ![${status}](https://vercel.com/static/status/icon.svg) [${status}](https://vercel.com/app) | ${actions} | ${updated} |`;
+    const ready = deployment(
+      "Ready",
+      "[Preview](https://app.vercel.app), [v0](https://v0.app/app)",
+    );
+    const button =
+      '<a href="https://vercel.com/vercel-agent/request-review?owner=o&repo=r&pr=1" rel="noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="https://agents-vade-review.vercel.sh/request-review-dark.svg"><source media="(prefers-color-scheme: light)" srcset="https://agents-vade-review.vercel.sh/request-review-light.svg"><img src="https://agents-vade-review.vercel.sh/request-review-light.svg" alt="Request Review"></picture></a>';
+    const summary: PullRequestComment = {
+      ...remark(
+        "vercel",
+        "2026-10-02T12:05:00Z",
+        `[vc]: #metadata
+The latest updates on your projects. Learn more about [Vercel for GitHub](https://vercel.link/github-learn-more).
+
+| Project | Deployment | Actions | Updated |
+| :--- | :----- | :------ | :------ |
+${ready}
+${deployment("Skipped")}
+
+${button}`,
+      ),
+      kind: "issue-comment",
+      path: null,
+    };
+    const first = evaluatePullRequestWatch(watch(), detail(), [summary]);
+    assert.deepEqual(first.changes, []);
+    assert.equal(first.next.wakes, 0);
+    assert.equal(first.next.remarksThrough, summary.createdAt);
+
+    for (const [routine, actionable] of [
+      [ready, deployment("Error")],
+      [ready, deployment("Ready", "[v0](https://v0.app/app),[Inspect](https://vercel.com/error)")],
+      [ready, ready.replace(updated, "Action required")],
+      [button, `<a href="https://vercel.com/app">Action required</a> ${button}`],
+    ] as const) {
+      const edited = {
+        ...summary,
+        body: summary.body.replace(routine, actionable),
+        editedAt: "2026-10-02T12:06:00Z",
+      };
+      const report = evaluatePullRequestWatch(first.next, detail(), [edited]);
+      assert.deepEqual(report.changes, [{ kind: "remarks", remarks: [edited] }]);
+    }
+  });
+
   it("skips CodeRabbit review acknowledgements and wakes once for their outcome edits", () => {
     const current = `<!-- This is an auto-generated reply by CodeRabbit -->
 <details>
@@ -1299,8 +1370,9 @@ Review triggered.
   it("reports a CodeRabbit limit notice only when its failed checks are news", () => {
     const limit =
       "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n\n> [!WARNING]\n> ## Review limit reached\n";
-    const docs = "Failed checks (1 warning)\n| Docstring Coverage |";
-    const title = "Failed checks (1 warning)\n| Title check |";
+    const checks = "<!-- pre_merge_checks_walkthrough_start -->\n";
+    const docs = `${checks}Failed checks (1 warning)\n| Docstring Coverage |`;
+    const title = `${checks}Failed checks: 1 warning\n| Title check |`;
     let watching = watch();
     const wakes = [
       docs,
@@ -1322,6 +1394,29 @@ Review triggered.
       return report.changes.length;
     });
     assert.deepEqual(wakes, [1, 0, 1, 0, 1, 1]);
+  });
+
+  it("skips a CodeRabbit limit notice when only its walkthrough mentions failed checks", () => {
+    const notice = {
+      ...remark(
+        "coderabbitai[bot]",
+        "2026-10-02T12:05:00Z",
+        `<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->
+
+> [!WARNING]
+> ## Review limit reached
+>
+
+<!-- walkthrough_start -->
+The guide gains a section called Failed checks.
+<!-- walkthrough_end -->
+<!-- pre_merge_checks_walkthrough_start -->
+| Title check | Passed | The title names the Failed checks section. |
+<!-- pre_merge_checks_walkthrough_end -->`,
+      ),
+      kind: "issue-comment" as const,
+    };
+    assert.deepEqual(evaluatePullRequestWatch(watch(), detail(), [notice]).changes, []);
   });
 
   it("records Codex progress without waking the agent and reports findings and the edited result", () => {
@@ -1384,7 +1479,7 @@ Review triggered.
     const bodies = [
       codeRabbitReply("Full review triggered.", "Actions performed"),
       limitNotice,
-      `${limitNotice.padEnd(2_500)}\n<summary>❌ Failed checks (1 warning)</summary>`,
+      `${limitNotice.padEnd(2_500)}\n<!-- pre_merge_checks_walkthrough_start -->\n<summary>❌ Failed checks (1 warning)</summary>`,
       `${limitMarker}\n\n> [!IMPORTANT]\n> ## Review skipped\n> \n> Too many files!`,
       codeRabbitReply("Unable to review.", "Action not completed"),
       codeRabbitReply("Here is the answer to your question."),
@@ -1702,6 +1797,17 @@ Review triggered.
     const withoutChecks = detail({ ...host, headSha: "bbbbbbbbbb", checks: [] });
     assert.deepEqual(anHourLater(running, withoutChecks).flat(), ["no-checks"]);
     assert.deepEqual(anHourLater(watch({ headSha: "aaaaaaaaaa" }), withoutChecks).flat(), []);
+  });
+
+  it("tells an agent that holds its thread until merge that no checks reported on any host", () => {
+    const host = { capabilities: capabilities(false) };
+    assert.deepEqual(
+      anHourLater(
+        watch({ awaitingBaseline: "all", until: "merged" }),
+        detail({ ...host, checks: [] }),
+      ).flat(),
+      ["no-checks"],
+    );
   });
 });
 

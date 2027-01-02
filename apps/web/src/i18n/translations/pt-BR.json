@@ -380,6 +380,9 @@
   "fc34e41fa0315912": "{names} reagiu com o emoji de olhos",
   "0c982111ac348e9f": "Você",
   "766ea446df1695f7": "Responda à pergunta para editar as mensagens na fila",
+  "cd73fb0b7298a9f5": "Salve ou cancele a edição atual para editar outra mensagem",
+  "87cd67b2bec9d1a6": "Rascunho não salvo",
+  "ee2cdbdabaf3edca": "O armazenamento pode estar cheio. Copie seu texto antes de recarregar ou fechar o aplicativo.",
   "257dc29de5b1f1f7": "Contexto, sem código",
   "edb97296086ba31e": "{count, plural, one {{count} arquivo} other {{count} arquivos}}",
   "556df31b330166ff": "Digite um nome para esta visualização.",
@@ -1259,6 +1262,8 @@
   "857e92a89b6b6257": "{count, plural, one {Leu {count} arquivo} other {Leu {count} arquivos}}",
   "466ac7fcdb97bb76": "{count, plural, one {Alterou {count} arquivo} other {Alterou {count} arquivos}}",
   "85e7e6dd7b82b428": "{count, plural, one {Executou {count} comando} other {Executou {count} comandos}}",
+  "9369ade1ceea1f86": "{count, plural, one {Tentou alterar {count} arquivo} other {Tentou alterar {count} arquivos}}",
+  "81f9d616887d045d": "{count, plural, one {Tentou executar {count} comando} other {Tentou executar {count} comandos}}",
   "2f32bc94342dfe05": "{count, plural, one {Pesquisou na web {count} vez} other {Pesquisou na web {count} vezes}}",
   "7e912e12cb98dc12": "{count, plural, one {Pesquisou no código {count} vez} other {Pesquisou no código {count} vezes}}",
   "caf1f6469208ea0d": "{count, plural, one {Usou {count} ferramenta} other {Usou {count} ferramentas}}",
@@ -8904,6 +8909,7 @@
   "6d0078b22dd48e5e": "Só WSL",
   "35b6e498b04604fd": "Run only the WSL backend. {appName} restarts when this changes.",
   "2436c98b544eff80": "Executar só o WSL",
+  "2695f4cf80fc9919": "Em pausa. Volta a ser ativado quando o Tailscale estiver em {tailnet}.",
   "f060774ce36f44fb": "Usa o Tailscale Serve para expor este backend por uma URL HTTPS do MagicDNS.",
   "ec43c3fd73a863f3": "Ativar o Tailscale HTTPS",
   "1d87b96f13c2dfd7": "Acessível em {url}",
@@ -14907,5 +14913,8 @@
   "3fd8b34aae9fd883": "Idioma de envio",
   "b3de225d994e2f0c": "Enviado como está",
   "4515a0361e08b643": "Enviar como está",
-  "37abd69141b47560": "Enviar tradução"
+  "37abd69141b47560": "Enviar tradução",
+  "58f807c88595bd34": "Reconecte-o ou escolha outro local para transcrever nas Configurações de voz.",
+  "86826bddd9a84be6": "Configurações de voz",
+  "e3aa4ebfe05afde9": "{provider} estará disponível quando o worktree da thread estiver configurado."
 }

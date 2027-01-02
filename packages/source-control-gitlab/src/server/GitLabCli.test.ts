@@ -65,7 +65,7 @@ layer("GitLabCli.layer", (it) => {
         const glab = yield* GitLabCli.GitLabCli;
         return yield* glab.getMergeRequest({
           cwd: "/repo",
-          reference: "42",
+          reference: "#42\u00a0",
         });
       });
 

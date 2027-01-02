@@ -3,6 +3,7 @@ import {
   classifyCodexManagedError,
   isCodexRejectedAudioInput,
 } from "../provider/CodexManagedErrors.ts";
+import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
@@ -85,6 +86,7 @@ import {
   DEFAULT_HANDOFF_TOKEN_CAP,
   handoffTokenCapConfig,
   handoffBudget,
+  handoffWindow,
   attachmentTokenAllowance,
   estimateTextTokens,
   compactionSinceUsage,
@@ -116,6 +118,7 @@ import {
   makeProviderFailure,
 } from "@t3tools/provider-core/server/failure";
 import { nativeSessionLoadFailed, outcomeUnknown, refusedBeforePrompt } from "./promptDelivery.ts";
+import { SNOOZED_WAKE_NOTE } from "./pullRequestWatch.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
@@ -614,19 +617,24 @@ export const layer: Layer.Layer<
         loadPendingBackgroundTasks: (
           fallback: OrchestrationV2ProviderThread["pendingBackgroundTasks"],
         ) =>
-          projectionStore.getThreadRecords(input.threadId, ["providerThreads"]).pipe(
-            Effect.map(
-              ({ providerThreads }) =>
-                providerThreads.find((stored) => stored.id === input.providerThreadId)
-                  ?.pendingBackgroundTasks,
+          projectionStore
+            // Without the filter this also reads the provider thread of every subagent the thread ever had.
+            .getThreadRecords(input.threadId, ["providerThreads"], {
+              providerThreadIds: [input.providerThreadId],
+            })
+            .pipe(
+              Effect.map(
+                ({ providerThreads }) =>
+                  providerThreads.find((stored) => stored.id === input.providerThreadId)
+                    ?.pendingBackgroundTasks,
+              ),
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Failed to read stored background tasks before a turn start.", {
+                  threadId: input.threadId,
+                  cause,
+                }).pipe(Effect.as(fallback)),
+              ),
             ),
-            Effect.catchCause((cause) =>
-              Effect.logWarning("Failed to read stored background tasks before a turn start.", {
-                threadId: input.threadId,
-                cause,
-              }).pipe(Effect.as(fallback)),
-            ),
-          ),
         readLatestProviderTurnOrdinal: (turn: {
           readonly threadId: ThreadId;
           readonly providerThreadId: OrchestrationV2ProviderThread["id"];
@@ -1302,7 +1310,7 @@ export const layer: Layer.Layer<
       nativeFork: Effect.Success<ReturnType<typeof makeNativeFork>>,
     ) {
       const { runId, threadId } = input;
-      const projection = yield* projectionStore.getTurnStartContext(input.threadId, runId);
+      let projection = yield* projectionStore.getTurnStartContext(input.threadId, runId);
       const run = projection.runs.find((candidate) => candidate.id === runId);
       if (run === undefined) {
         return yield* new ProviderTurnStartError({ runId, cause: `Run ${runId} was not found.` });
@@ -2366,10 +2374,19 @@ export const layer: Layer.Layer<
       const skipInHandoff = (deliveredItemIds: ReadonlySet<string>) =>
         new Set([...deliveredItemIds, ...waitingItemIds]);
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
-      const userText =
+      const request =
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
           ? promptText
           : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
+      // Added here, not to the stored wake: the snooze can start or end while the wake is queued.
+      const wakeSource = providerMessage.notification?.source;
+      const userText =
+        wakeSource?.kind === "monitor" &&
+        wakeSource.pullRequest !== undefined &&
+        projection.thread.snoozedUntil != null &&
+        DateTime.formatIso(projection.thread.snoozedUntil) === INDEFINITE_SNOOZE_UNTIL
+          ? `${request}\n\n${SNOOZED_WAKE_NOTE}`
+          : request;
       // A scheduled side session can leave the last visible answer outside the conversation we resume.
       // An undelivered send stays in the retry handoff until a prompt reaches the provider.
       const followUp = resumeSource ?? run;
@@ -2636,6 +2653,7 @@ export const layer: Layer.Layer<
         // A completed /compact rewrote what came before it, so only what follows still counts.
         const nativeContextEstimate = Effect.fnUntraced(function* (
           compactedBy: OrchestrationV2Run | undefined,
+          limit: number,
         ) {
           const compactedRunIds = new Set(
             compactedBy === undefined
@@ -2656,30 +2674,34 @@ export const layer: Layer.Layer<
                     .flatMap((handoff) => handoff.delivery?.itemIds ?? []),
                 );
           return sameNativeThread
-            ? yield* projectionStore.sumTurnStartHistory(input.threadId, (item) => {
-                const acceptedNatively =
-                  item.providerThreadId === providerThread.id &&
-                  item.runId !== null &&
-                  !compactedRunIds.has(item.runId) &&
-                  (nativeInputRunIds.has(item.runId) ||
-                    (legacyInputRunIds.has(item.runId) &&
-                      !coveredItemIds.has(item.id) &&
-                      !legacyRecoveredRunIds.has(item.runId) &&
-                      !rolledBackRunIds.has(item.runId)));
-                if (
-                  item.runId === run.id ||
-                  (!acceptedNatively && !nativeHandoffItemIds.has(item.id))
-                )
-                  return 0;
-                const text =
-                  (acceptedNatively ? undefined : deliveredText.get(item.id)) ??
-                  historicalMessage(item)?.text;
-                const nativeAttachments =
-                  item.type === "user_message" && acceptedNatively
-                    ? attachmentTokenAllowance(item.attachments)
-                    : 0;
-                return (text === undefined ? 0 : estimateTextTokens(text)) + nativeAttachments;
-              })
+            ? yield* projectionStore.sumTurnStartHistory(
+                input.threadId,
+                (item) => {
+                  const acceptedNatively =
+                    item.providerThreadId === providerThread.id &&
+                    item.runId !== null &&
+                    !compactedRunIds.has(item.runId) &&
+                    (nativeInputRunIds.has(item.runId) ||
+                      (legacyInputRunIds.has(item.runId) &&
+                        !coveredItemIds.has(item.id) &&
+                        !legacyRecoveredRunIds.has(item.runId) &&
+                        !rolledBackRunIds.has(item.runId)));
+                  if (
+                    item.runId === run.id ||
+                    (!acceptedNatively && !nativeHandoffItemIds.has(item.id))
+                  )
+                    return 0;
+                  const text =
+                    (acceptedNatively ? undefined : deliveredText.get(item.id)) ??
+                    historicalMessage(item)?.text;
+                  const nativeAttachments =
+                    item.type === "user_message" && acceptedNatively
+                      ? attachmentTokenAllowance(item.attachments)
+                      : 0;
+                  return (text === undefined ? 0 : estimateTextTokens(text)) + nativeAttachments;
+                },
+                limit,
+              )
             : 0;
         });
         const modelContextWindow =
@@ -2723,7 +2745,10 @@ export const layer: Layer.Layer<
               providerThread: budgetProviderThread,
               nativeContextEstimate:
                 budgetProviderThread.contextUsage?.usedTokens === undefined
-                  ? yield* nativeContextEstimate(compactedBy)
+                  ? yield* nativeContextEstimate(
+                      compactedBy,
+                      handoffWindow({ providerThread: budgetProviderThread, modelContextWindow }),
+                    )
                   : 0,
             });
           }),
@@ -4267,7 +4292,7 @@ export const layer: Layer.Layer<
               Effect.orElseSucceed(() => alone),
             )
           : alone;
-      return runExecution.startRootRun({
+      const launch = runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,
         providerSessionId,
@@ -4344,6 +4369,15 @@ export const layer: Layer.Layer<
         modelSelection: run.modelSelection,
         runtimePolicy: resolvedRuntimePolicy,
       });
+      return launch.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            // Provider startup and its one native-session retry are done. Event consumers
+            // can outlive the turn and only need the handoffs that were actually offered.
+            projection = { ...projection, contextHandoffs: [] };
+          }),
+        ),
+      );
     });
 
     const startWithWorkspaceLease: ProviderTurnStartServiceV2Shape["start"] = Effect.fn(

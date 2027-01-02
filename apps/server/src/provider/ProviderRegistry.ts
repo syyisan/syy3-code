@@ -1010,51 +1010,59 @@ export const layer = Layer.effect(
 
     const joinRefreshAll = Effect.fnUntraced(function* (automatic: boolean) {
       const cacheGeneration = yield* Ref.get(cacheGenerationRef);
-      const claimed = yield* Ref.modify(
-        refreshAllInFlightRef,
-        (
-          inFlight,
-        ): readonly [
-          { readonly owner: boolean; readonly pass: RefreshAllPass },
-          Option.Option<RefreshAllPass>,
-        ] => {
-          if (Option.isSome(inFlight)) {
-            return [{ owner: false, pass: inFlight.value }, inFlight];
-          }
-          const pass = {
-            completion: Deferred.makeUnsafe<ReadonlyArray<ServerProvider>>(),
-            automatic,
-            cacheGeneration,
-          };
-          return [{ owner: true, pass }, Option.some(pass)];
-        },
+      // Claim and fork together: an interrupt between them would leave a pass nobody settles.
+      return yield* Effect.uninterruptibleMask((restore) =>
+        Ref.modify(
+          refreshAllInFlightRef,
+          (
+            inFlight,
+          ): readonly [
+            { readonly owner: boolean; readonly pass: RefreshAllPass },
+            Option.Option<RefreshAllPass>,
+          ] => {
+            if (Option.isSome(inFlight)) {
+              return [{ owner: false, pass: inFlight.value }, inFlight];
+            }
+            const pass = {
+              completion: Deferred.makeUnsafe<ReadonlyArray<ServerProvider>>(),
+              automatic,
+              cacheGeneration,
+            };
+            return [{ owner: true, pass }, Option.some(pass)];
+          },
+        ).pipe(
+          Effect.tap((claimed) =>
+            claimed.owner
+              ? // Detach shared passes so the first caller's interruption cannot cancel other callers' work.
+                // Syncing first keeps a refresh right after a rebuild from probing the replaced instance.
+                restore(
+                  manifestService.current.pipe(
+                    Effect.flatMap(({ updatedAt }) =>
+                      syncLiveSourcesAndContinue.pipe(
+                        Effect.andThen(Ref.get(liveSubsRef)),
+                        Effect.flatMap((instances) =>
+                          Effect.forEach(instances.values(), refreshOneSource, {
+                            concurrency: "unbounded",
+                            discard: true,
+                          }),
+                        ),
+                        Effect.andThen(Ref.get(providersRef)),
+                        Effect.tap(() => Ref.set(probedManifestUpdatedAt, updatedAt)),
+                      ),
+                    ),
+                  ),
+                ).pipe(
+                  Effect.onExit((exit) =>
+                    Ref.set(refreshAllInFlightRef, Option.none()).pipe(
+                      Effect.andThen(Deferred.done(claimed.pass.completion, exit)),
+                    ),
+                  ),
+                  Effect.forkDetach,
+                )
+              : Effect.void,
+          ),
+        ),
       );
-      if (claimed.owner) {
-        // Detach shared passes so the first caller's interruption cannot cancel other callers' work.
-        // Syncing first keeps a refresh right after a rebuild from probing the replaced instance.
-        yield* manifestService.current.pipe(
-          Effect.flatMap(({ updatedAt }) =>
-            syncLiveSourcesAndContinue.pipe(
-              Effect.andThen(Ref.get(liveSubsRef)),
-              Effect.flatMap((instances) =>
-                Effect.forEach(instances.values(), refreshOneSource, {
-                  concurrency: "unbounded",
-                  discard: true,
-                }),
-              ),
-              Effect.andThen(Ref.get(providersRef)),
-              Effect.tap(() => Ref.set(probedManifestUpdatedAt, updatedAt)),
-            ),
-          ),
-          Effect.onExit((exit) =>
-            Ref.set(refreshAllInFlightRef, Option.none()).pipe(
-              Effect.andThen(Deferred.done(claimed.pass.completion, exit)),
-            ),
-          ),
-          Effect.forkDetach,
-        );
-      }
-      return claimed;
     });
 
     const refreshAll = Effect.fn("refreshAll")(function* () {

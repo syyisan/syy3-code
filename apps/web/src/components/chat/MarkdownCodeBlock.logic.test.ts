@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { markdownTree } from "../../markdown/wordsHast";
 import {
+  extractFenceLanguage,
   extractFenceTitle,
   extractPreCodeMeta,
   isClosedCodeFence,
@@ -47,6 +48,19 @@ describe("extractPreCodeMeta", () => {
     };
     expect(extractPreCodeMeta(pre, source)).toBe("C:\\repo\\.env");
   });
+
+  it.each([
+    ['title="C:\\repo\\.env"', 'title="C:\\repo.env"'],
+    ["C:\\_work\\_temp\\.env", "C:_work_temp.env"],
+    ['title="C:\\My Files\\_notes\\.env"', 'title="C:\\My Files_notes.env"'],
+  ])("keeps the backslashes of %s", (written, parsed) => {
+    const source = ["```ini " + written, "A=1", "```"].join("\n");
+    const pre = {
+      position: { start: { line: 1, column: 1, offset: 0 }, end: { line: 3, column: 4 } },
+      children: [{ type: "element", tagName: "code", properties: { dataCodeMeta: parsed } }],
+    };
+    expect(extractPreCodeMeta(pre, source)).toBe(written);
+  });
 });
 
 describe("isClosedCodeFence", () => {
@@ -88,4 +102,12 @@ describe("isClosedCodeFence in a blockquote", () => {
   it("recognizes a genuine quoted closing fence", () => {
     expect(quotedPre([...body, "> ```"].join("\n"))).toBe(true);
   });
+});
+
+it.each([
+  ["language-Mermaid", "mermaid"],
+  ["language-Bash", "bash"],
+  ["language-GitIgnore", "ini"],
+])("reads the fence language of %s in any case", (className, language) => {
+  expect(extractFenceLanguage(className)).toBe(language);
 });

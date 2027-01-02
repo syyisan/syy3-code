@@ -32,6 +32,7 @@ import {
   flatToPm,
   markdownToFlat,
   pmToFlat,
+  richTextAppendBoundary,
   serializeEditorDoc,
   serializedMarkdownOffset,
   serializeSelection,
@@ -825,6 +826,9 @@ describe("composer rich text document model", () => {
 
   it.each([
     "```\ncode\n```",
+    "```ts\n```\nafter",
+    "```ts\n\n```",
+    "```ts\n",
     "```ts\nconst a = 1;\n```",
     "```ts\nconst a = 1;\n```\n",
     "before\n```ts\nconst a = 1;\n```\nafter",
@@ -1393,6 +1397,31 @@ describe("inline code entry", () => {
     });
   });
 
+  it("keeps a longer backtick run inside single-backtick code", () => {
+    expect(roundTrip("`a``b` tail").value).toBe("`a``b` tail");
+  });
+
+  const mention = {
+    type: "composer-mention",
+    attrs: { path: "README.md", source: "@README.md" },
+  };
+  it.each([
+    ["inside", [{ type: "text", text: "foo`bar" }], "``foo`bar``"],
+    ["at the edges", [{ type: "text", text: "`users`" }], "`` `users` ``"],
+    [
+      "after a chip",
+      [{ type: "text", text: "see " }, mention, { type: "text", text: " a`b" }],
+      "``see @README.md a`b``",
+    ],
+  ])("preserves literal backticks %s when toggling code", (_, content, expected) => {
+    const editor = editorFor();
+    editor.chain().insertContent(content).selectAll().toggleCode().run();
+    const { doc, selection } = editor.state;
+    expect(serializeEditorDoc(doc).value).toBe(expected);
+    expect(serializeSelection(doc, selection.from, selection.to)).toBe(expected);
+    expect(roundTrip(expected).value).toBe(expected);
+  });
+
   it.each(["", "prefix ", "@README.md", "a ``` "])(
     "formats a filled pair after %j, leaves following text plain, and keeps the normal input rule",
     (prefix) => {
@@ -1697,4 +1726,17 @@ describe("surroundSelectionWithMark", () => {
     const state = EditorState.create({ doc });
     expect(surroundSelectionWithMark(state, 1, doc.content.size - 1, "`")).toBeNull();
   });
+});
+
+it.each([
+  ["a rule", "Title\n---", "line"],
+  ["an open fence line", "```ts", "line"],
+  ["a closed fence", "```\ncode\n```", "line"],
+  ["text inside an open fence", "```\n---", undefined],
+  ["a bare list marker", "Steps\n1.", "space"],
+  ["bold text", "See **this**", "mark"],
+  ["a literal star", "5 *", undefined],
+  ["plain text", "# Heading", undefined],
+])("separates dictation appended after %s", (_name, text, expected) => {
+  expect(richTextAppendBoundary(text, "next words")).toBe(expected);
 });

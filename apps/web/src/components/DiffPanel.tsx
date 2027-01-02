@@ -759,12 +759,15 @@ export default function DiffPanel({
       : null;
   const renderablePatch =
     shownSections.length > 0
-      ? getRenderablePatchSections(shownSections, `diff-panel:${resolvedTheme}`)
+      ? getRenderablePatchSections(shownSections, `diff-panel:${resolvedTheme}`, {
+          source: activeCheckpointDiff.data,
+        })
       : getRenderablePatch(
           lazySource ? undefined : selectedPatch,
           `diff-panel:${resolvedTheme}`,
           {
             compactPartialHunkOffsets: isGitSelection,
+            source: toolCallSelection ? toolCallPreview : selectedPatchQuery.data,
             ...(toolCallSelection ? { ignoreWhitespace: diffIgnoreWhitespace } : {}),
           },
           messages,

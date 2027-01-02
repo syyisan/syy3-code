@@ -43,6 +43,7 @@ const mocks = vi.hoisted(() => ({
   voice: undefined as unknown as ReturnType<typeof useEnvironmentSpeechInput>,
   settings: {} as Record<string, unknown>,
   connected: new Set<string>(),
+  offline: new Set<string>(),
   voiceCapable: new Set<string>(),
   cloudVoiceCapable: new Set<string>(),
   canDictate: new Set<string>(),
@@ -115,6 +116,7 @@ vi.mock("../state/presentation", async () => {
           mocks.connected.has(environmentId)
             ? {
                 entry: { target: { label: environmentId } },
+                connection: { phase: "connected" },
                 serverConfig: {
                   environment: {
                     capabilities: {
@@ -125,7 +127,13 @@ vi.mock("../state/presentation", async () => {
                   },
                 },
               }
-            : null,
+            : mocks.offline.has(environmentId)
+              ? {
+                  entry: { target: { label: environmentId } },
+                  connection: { phase: "offline" },
+                  serverConfig: null,
+                }
+              : null,
         ),
     },
   };
@@ -273,6 +281,7 @@ function setup(options: { readonly destination?: string | null } = {}) {
   mocks.primaryEnvironmentId = "primary-env";
   mocks.connected = new Set(["primary-env", THREAD_ENV, "env-a", "env-b"]);
   mocks.voiceCapable = new Set(["primary-env", THREAD_ENV, "env-a", "env-b"]);
+  mocks.offline.clear();
   mocks.cloudVoiceCapable.clear();
   mocks.longRecordings = true;
   mocks.scopeDenied.clear();
@@ -442,18 +451,28 @@ it("locks an editable draft only once its send is queued behind dictation", asyn
 });
 
 it.each([
-  ["is disconnected", () => mocks.connected.delete("env-a")],
-  ["cannot operate", () => mocks.canDictate.delete("env-a")],
-  ["does not support transcription", () => mocks.voiceCapable.delete("env-a")],
+  [
+    "is disconnected",
+    () => {
+      mocks.connected.delete("env-a");
+      mocks.offline.add("env-a");
+    },
+    ["env-a is not connected."],
+  ],
+  ["cannot operate", () => mocks.canDictate.delete("env-a"), []],
+  ["does not support transcription", () => mocks.voiceCapable.delete("env-a"), []],
 ])(
   "does not fall back to another environment when the chosen one %s",
-  async (_, breakDestination) => {
+  async (_, breakDestination, notices) => {
     setup({ destination: "env-a" });
     breakDestination();
-    await using _screen = await render(<Probe />);
+    // A thread on the disconnected machine is offline too, and the press must still explain.
+    await using _screen = await render(<Probe startDisabled={notices.length > 0} />);
     await act(() => mocks.voice.start());
     expectNoAudioSent();
-    expect(mocks.voice.available).toBe(false);
+    // A mic that vanished with its machine left no way to learn why.
+    expect(mocks.voice.available).toBe(notices.length > 0);
+    expect(vi.mocked(toastManager.add).mock.calls.map(([toast]) => toast.title)).toEqual(notices);
   },
 );
 
@@ -1313,6 +1332,24 @@ it.each([
   await screen.getByRole("button", { name: "Retry transcription" }).click();
   await vi.waitFor(() => expect(mocks.storedDraft).toBe("dictated"));
   expect(mocks.microphoneRequests).toEqual(["env-a"]);
+});
+
+it("transcribes the kept recording even after the model went missing", async () => {
+  setup({ destination: "env-a" });
+  mocks.transcripts = [new Error("inference failed")];
+  await using screen = await render(<Probe />);
+  await act(() => mocks.voice.start());
+  await act(() => mocks.voice.stop());
+  expect(mocks.voice.state.recordingKept).toBe(true);
+  mocks.modelState = "missing-model";
+  // A reconnect reads the status again.
+  mocks.prepared.delete("env-a");
+  await screen.rerender(<Probe />);
+  await vi.waitFor(() => expect(mocks.voice.status).toMatchObject({ state: "missing-model" }));
+  await act(() => mocks.voice.start());
+  expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("dictated", expect.anything());
+  expect(mocks.microphoneRequests).toEqual(["env-a"]);
+  expect(mocks.voice.setup.open).toBe(false);
 });
 
 it("shows a quiet note for silence that clears itself", async () => {

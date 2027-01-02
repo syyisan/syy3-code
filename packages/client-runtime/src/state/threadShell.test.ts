@@ -264,6 +264,41 @@ describe("v2 thread shell lists", () => {
     }
   });
 
+  it("hides every earlier copy of a thread that moved repeatedly once its last copy is gone", () => {
+    const environmentIds = ["a", "b", "c", "d"].map((id) => EnvironmentId.make(id));
+    const [a, b, c, d] = environmentIds as [
+      EnvironmentId,
+      EnvironmentId,
+      EnvironmentId,
+      EnvironmentId,
+    ];
+    const { registry, threads, snapshotAtom, shellStateAtom } = makeHarness(environmentIds);
+    const idIn = (id: EnvironmentId) => ThreadId.make(`thread-${id}`);
+    const departedTo = (id: EnvironmentId): OrchestrationV2ThreadShell["handoff"] => ({
+      state: "departed",
+      handoffId: `handoff-${id}`,
+      environmentId: id,
+      label: id,
+      threadId: idIn(id),
+    });
+    const list = (id: EnvironmentId, shell: Partial<OrchestrationV2ThreadShell>) =>
+      registry.set(snapshotAtom(id), {
+        ...v2ShellSnapshot,
+        threads: [{ ...v2ThreadShell, id: idIn(id), ...shell }],
+      });
+    // A went offline before it heard of its move; C's older server does not send `movedFrom`.
+    list(a, {});
+    list(b, { handoff: departedTo(c), movedFrom: { environmentId: a, threadId: idIn(a) } });
+    list(c, { handoff: departedTo(d) });
+    registry.set(snapshotAtom(d), { ...v2ShellSnapshot, threads: [] });
+    registry.set(shellStateAtom(d), { status: "live", removedAt: new Map([[idIn(d), 1]]) });
+
+    expect(registry.get(threads.visibleThreadShellsAtom)).toEqual([]);
+    expect(registry.get(threads.navigationThreadShellsAtom)).toEqual([]);
+    expect(registry.get(threads.threadShellsAtom)).toHaveLength(3);
+    registry.dispose();
+  });
+
   it("updates cached point and list reads on connection loss and recovery without changing runtime", () => {
     const { registry, threads, snapshotAtom, connectionPhaseAtom } = makeHarness([
       environmentId,
@@ -733,6 +768,87 @@ describe("v2 thread shell lists", () => {
     disposeNavigation();
     disposeInputs();
     disposeParent();
+    registry.dispose();
+  });
+
+  it("keeps a finished parent in Working while its side chat works", () => {
+    const { registry, threads, snapshotAtom } = makeHarness();
+    const root = {
+      ...v2ThreadShell,
+      latestRunId: RunId.make("root-run"),
+      status: "completed" as const,
+    };
+    const other = { ...root, id: ThreadId.make("other") };
+    const sideChat = {
+      ...root,
+      id: ThreadId.make("side-chat"),
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+      latestRunId: RunId.make("side-chat-run"),
+      activeRunId: RunId.make("side-chat-run"),
+      lineage: {
+        ...root.lineage,
+        parentThreadId: root.id,
+        relationshipToParent: "fork" as const,
+        sideChat: true,
+      },
+    };
+    const finished = {
+      ...sideChat,
+      status: "completed" as const,
+      activityRunStatus: null,
+      activeRunId: null,
+    };
+    const parent = threads.quietThreadShellAtom({ environmentId, threadId: root.id });
+    registry.mount(parent);
+    registry.mount(threads.navigationThreadShellsAtom);
+    registry.mount(threads.quietThreadShellsAtom);
+    const parentWorks = (
+      parentShell: OrchestrationV2ThreadShell,
+      ...sideChats: ReadonlyArray<OrchestrationV2ThreadShell>
+    ) => {
+      registry.set(snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        threads: [parentShell, other, ...sideChats],
+      });
+      const working = isThreadWorking(registry.get(parent)!);
+      for (const list of [threads.navigationThreadShellsAtom, threads.quietThreadShellsAtom]) {
+        expect(isThreadWorking(registry.get(list)[0]!)).toBe(working);
+      }
+      return working;
+    };
+
+    expect(parentWorks(root, finished)).toBe(false);
+    const otherRow = registry.get(threads.navigationThreadShellsAtom)[1];
+    expect(parentWorks(root, sideChat)).toBe(true);
+    expect(registry.get(threads.navigationThreadShellsAtom)[1]).toBe(otherRow);
+    expect(
+      parentWorks(root, {
+        ...finished,
+        pendingBackgroundTasks: [{ taskId: "review", kind: "subagent" }],
+      }),
+    ).toBe(true);
+
+    // What needs the user still brings the parent back.
+    expect(parentWorks({ ...root, status: "failed" }, sideChat)).toBe(false);
+    expect(parentWorks({ ...root, pendingGuestMessageCount: 1 }, sideChat)).toBe(false);
+    expect(
+      parentWorks({ ...root, interactionMode: "plan", hasActionableProposedPlan: true }, sideChat),
+    ).toBe(false);
+    expect(
+      parentWorks(root, sideChat, {
+        ...sideChat,
+        id: ThreadId.make("asking-side-chat"),
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("ask"),
+          createdAt: v2Now,
+          kind: "command",
+        },
+      }),
+    ).toBe(false);
+
+    expect(parentWorks(root, sideChat)).toBe(true);
+    expect(parentWorks(root, finished)).toBe(false);
     registry.dispose();
   });
 

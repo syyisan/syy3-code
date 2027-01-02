@@ -32,6 +32,12 @@ import { base64Bytes } from "../../lib/base64";
 import { type OfficeWorkerResult, type NotebookCell } from "./officePreviewProtocol";
 import { isPreviewError, PreviewError } from "./previewFailure";
 import { officeXmlDecoder } from "./officeArchive";
+import {
+  joinNotebookText,
+  notebookAttachedImages,
+  notebookImage,
+  notebookRecord as record,
+} from "@t3tools/client-runtime/notebook-images";
 import { isSignedNumberDisplay } from "./office/sheet-cells";
 
 const TABLE_PREVIEW_MAX_ROWS = 500;
@@ -823,19 +829,9 @@ export async function openDocument(
   }
   return { type: "document", navigation: kind === "odp" ? "slide" : "page", pages: rendered };
 }
-function record(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
 const NOTEBOOK_TEXT_LIMIT = 256_000;
 function notebookText(value: unknown, limit = NOTEBOOK_TEXT_LIMIT): string {
-  const result =
-    typeof value === "string"
-      ? value
-      : Array.isArray(value)
-        ? value.filter((part) => typeof part === "string").join("")
-        : "";
+  const result = joinNotebookText(value);
   if (result.length > limit) throw new PreviewError({ code: "notebook-cell-too-large" });
   return result;
 }
@@ -950,18 +946,27 @@ export function openNotebook(bytes: ArrayBuffer): OfficeWorkerResult {
     return {
       kind: cell.cell_type === "markdown" ? "markdown" : cell.cell_type === "code" ? "code" : "raw",
       source: notebookText(cell.source),
+      images:
+        cell.cell_type === "markdown"
+          ? notebookAttachedImages(cell.attachments, base64ImageFits)
+          : undefined,
       outputs: outputs
         .map((group) => {
           if (group.kind === "stream")
             return { kind: "text" as const, text: terminalOutputPlainText(group.text) };
           const output = record(group.output);
           const data = record(output.data);
-          for (const mime of ["image/png", "image/jpeg", "image/gif", "image/webp"]) {
-            if (data[mime]) {
-              const base64 = notebookText(data[mime], 4 * 1024 * 1024).replaceAll(/\s/g, "");
-              if (base64ImageFits(base64))
-                return { kind: "image" as const, text: `data:${mime};base64,${base64}` };
-            }
+          const image = notebookImage(data, base64ImageFits, () => {
+            throw new PreviewError({ code: "notebook-cell-too-large" });
+          });
+          if (image) {
+            // This text is optional; when oversized, keep the image instead of failing the preview.
+            const raw = notebookText(data["text/plain"], Infinity);
+            return {
+              kind: "image" as const,
+              text: image,
+              fallback: raw.length > NOTEBOOK_TEXT_LIMIT ? "" : terminalOutputPlainText(raw),
+            };
           }
           const html = notebookText(data["text/html"]);
           if (html.trim() && htmlImagesFit(html)) return { kind: "html" as const, text: html };

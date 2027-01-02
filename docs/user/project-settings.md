@@ -348,5 +348,6 @@ with its configured upstream. Choose an environment to set the default or a proj
 On mobile, use **Settings → Source control & issues** to change selected environment defaults or project overrides.
 
 syy3code only pulls when it can fast-forward and the checkout has no changed files, untracked files,
-or local commits. It skips checkouts on another branch or without an upstream. If a checkout has
+or local commits. It also leaves the checkout as it is when the new commits would replace an ignored
+local file. It skips checkouts on another branch or without an upstream. If a checkout has
 local work, resolve it yourself before automatic pulls can resume.

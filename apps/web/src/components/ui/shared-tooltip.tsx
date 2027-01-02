@@ -140,6 +140,21 @@ function createPositionAnchor(anchor: HTMLElement) {
   };
 }
 
+/** Whether the wheel over `target` belongs to a scroll area inside the popup. */
+function scrollsInside(popup: HTMLElement, target: EventTarget) {
+  let node = target instanceof Element ? target : null;
+  while (node && popup.contains(node)) {
+    if (
+      node.scrollHeight > node.clientHeight &&
+      /^(auto|scroll)$/.test(getComputedStyle(node).overflowY)
+    ) {
+      return true;
+    }
+    node = node.parentElement;
+  }
+  return false;
+}
+
 const SharedTooltipContext = createContext<SharedTooltipApi | null>(null);
 
 /** Hover delay, in ms, for the shared tooltip's triggers inside; keyboard focus always opens at once. */
@@ -433,7 +448,12 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
             collisionAvoidance={state.collisionAvoidance}
             variant={state.variant ?? "default"}
             instantPosition={state.instant}
-            className={cn(isHoverable(state) && "pointer-events-auto", state.className)}
+            className={cn(isHoverable(state) && "data-open:pointer-events-auto", state.className)}
+            onWheel={(event) => {
+              // The popup is portaled, so the wheel cannot chain to the list under it.
+              if (event.ctrlKey || scrollsInside(event.currentTarget, event.target)) return;
+              api.dismiss(state.anchor);
+            }}
             dir={state.dir}
             interactive={state.interactive ?? false}
             onContextMenu={state.onContextMenu}

@@ -6,12 +6,14 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 
 import { render } from "../../../test/render";
+import { shouldRefocusComposerOnWindowFocus } from "../ChatView.logic";
 import { ComposerBanner } from "./ComposerBanner";
 import {
   ComposerBannerStack,
   NoticeText,
   type ComposerBannerStackItem,
 } from "./ComposerBannerStack";
+import { shouldTypeToFocusComposer } from "./composerFocusRedirect";
 
 function notice(title: string, group?: ComposerBannerStackItem["group"]): ComposerBannerStackItem {
   return { id: title, variant: "default", icon: <InfoIcon />, title, ...(group ? { group } : {}) };
@@ -148,4 +150,37 @@ it("opens the details of a long notice right above its button", async () => {
     expect(gap).toBeGreaterThanOrEqual(0);
     expect(gap).toBeLessThan(8);
   });
+});
+
+it.each([
+  { fits: false, height: "2000px" },
+  { fits: true, height: "20px" },
+])("Space in a clicked list goes to the composer only when it fits: $fits", async (list) => {
+  await using screen = await render(
+    <ComposerBanner.Root>
+      <ComposerBanner.Scroll>
+        <p style={{ height: list.height }}>Stashed prompt</p>
+      </ComposerBanner.Scroll>
+    </ComposerBanner.Root>,
+  );
+  const text = screen.getByText("Stashed prompt");
+  await vi.waitFor(() =>
+    expect(text.element().closest("[aria-keyshortcuts]") !== null).toBe(!list.fits),
+  );
+  let typed: boolean | undefined;
+  const record = (event: KeyboardEvent) => {
+    typed = shouldTypeToFocusComposer(event);
+  };
+  window.addEventListener("keydown", record, { capture: true });
+  using _record = {
+    [Symbol.dispose]: () => window.removeEventListener("keydown", record, { capture: true }),
+  };
+
+  await userEvent.click(text, { position: { x: 5, y: 5 } });
+  await userEvent.keyboard(" ");
+  expect(typed).toBe(list.fits);
+  expect(
+    shouldRefocusComposerOnWindowFocus(document.activeElement, document.getSelection()),
+    "a clicked banner list kept the caret out of the composer on window return",
+  ).toBe(true);
 });

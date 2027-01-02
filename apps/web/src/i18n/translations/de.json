@@ -380,6 +380,9 @@
   "fc34e41fa0315912": "{names} hat mit „Augen“ reagiert",
   "0c982111ac348e9f": "Du",
   "766ea446df1695f7": "Beantworte die Frage, um Nachrichten in der Warteschlange zu bearbeiten",
+  "cd73fb0b7298a9f5": "Speichere die aktuelle Bearbeitung oder brich sie ab, um eine andere Nachricht zu bearbeiten",
+  "87cd67b2bec9d1a6": "Entwurf nicht gespeichert",
+  "ee2cdbdabaf3edca": "Der Speicher ist möglicherweise voll. Kopiere deinen Text, bevor du die App neu lädst oder schließt.",
   "257dc29de5b1f1f7": "Kontext, kein Code",
   "edb97296086ba31e": "{count, plural, one {{count} Datei} other {{count} Dateien}}",
   "556df31b330166ff": "Gib einen Namen für diese Ansicht ein.",
@@ -1259,6 +1262,8 @@
   "857e92a89b6b6257": "{count, plural, one {{count} Datei gelesen} other {{count} Dateien gelesen}}",
   "466ac7fcdb97bb76": "{count, plural, one {{count} Datei geändert} other {{count} Dateien geändert}}",
   "85e7e6dd7b82b428": "{count, plural, one {{count} Befehl ausgeführt} other {{count} Befehle ausgeführt}}",
+  "9369ade1ceea1f86": "{count, plural, one {Versucht, {count} Datei zu ändern} other {Versucht, {count} Dateien zu ändern}}",
+  "81f9d616887d045d": "{count, plural, one {Versucht, {count} Befehl auszuführen} other {Versucht, {count} Befehle auszuführen}}",
   "2f32bc94342dfe05": "{count, plural, one {{count}-mal im Web gesucht} other {{count}-mal im Web gesucht}}",
   "7e912e12cb98dc12": "{count, plural, one {{count}-mal im Code gesucht} other {{count}-mal im Code gesucht}}",
   "caf1f6469208ea0d": "{count, plural, one {{count} Tool verwendet} other {{count} Tools verwendet}}",
@@ -8905,6 +8910,7 @@
   "6d0078b22dd48e5e": "Nur WSL",
   "35b6e498b04604fd": "Run only the WSL backend. {appName} restarts when this changes.",
   "2436c98b544eff80": "Nur WSL ausführen",
+  "2695f4cf80fc9919": "Pausiert. Wird wieder aktiviert, sobald Tailscale mit {tailnet} verbunden ist.",
   "f060774ce36f44fb": "Tailscale Serve verwenden, um dieses Backend über eine MagicDNS-HTTPS-URL freizugeben.",
   "ec43c3fd73a863f3": "Tailscale HTTPS aktivieren",
   "1d87b96f13c2dfd7": "Erreichbar unter {url}",
@@ -14908,5 +14914,8 @@
   "3fd8b34aae9fd883": "Sprache zum Senden",
   "b3de225d994e2f0c": "Wird unverändert gesendet",
   "4515a0361e08b643": "Unverändert senden",
-  "37abd69141b47560": "Übersetzung senden"
+  "37abd69141b47560": "Übersetzung senden",
+  "58f807c88595bd34": "Stelle die Verbindung wieder her oder wähle in den Spracheinstellungen einen anderen Ort für die Transkription.",
+  "86826bddd9a84be6": "Spracheinstellungen",
+  "e3aa4ebfe05afde9": "{provider} ist verfügbar, sobald der Worktree des Threads eingerichtet ist."
 }
