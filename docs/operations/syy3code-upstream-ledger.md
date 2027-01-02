@@ -397,6 +397,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#954 の rc.8 第 2 弾: ツールの説明とエラーの文](upstream-ledger/syy3-954-rc8-2.md)
 - [OpenCode の添付読み取りと添付の一括保存](upstream-ledger/syy3-rc6-attachments.md)
 - [rc.8 の小さい修正 1](upstream-ledger/syy3-rc8-small-fixes-1.md)
+- [rc.8 の小さい修正 2](upstream-ledger/syy3-rc8-small-fixes-2.md)
 - [#1208 0.1.18 の残り、束 C: 設定の検索、CLI、デスクトップ、ファイル表示](upstream-ledger/syy3-1208-c.md)
 - [#1167 `notifyOnCompletion` の通知を、サーバーの再起動の後も届ける](upstream-ledger/syy3-1167-notices.md)
 - [#1164 DB の索引、検索の文字、空き領域の回収](upstream-ledger/syy3-1164.md)
