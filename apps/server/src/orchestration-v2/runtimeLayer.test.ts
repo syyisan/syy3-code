@@ -9995,39 +9995,47 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         });
       }
 
-      const afterSequence = yield* orchestrator.getThreadEventSequence(threadId);
-      const completedAt = yield* DateTime.now;
-      yield* eventSink.write({
-        events: [
-          {
-            id: EventId.make(`${threadId}-completed`),
-            type: "run.updated",
-            threadId,
-            runId: activeRun.id,
-            ...(activeRun.rootNodeId === null ? {} : { nodeId: activeRun.rootNodeId }),
-            providerInstanceId: activeRun.providerInstanceId,
-            occurredAt: completedAt,
-            payload: { ...activeRun, status: "completed", completedAt },
-          },
-        ],
+      // The user's message goes first; the wake is checked again when its own turn comes.
+      const endRun = Effect.fnUntraced(function* (
+        run: OrchestrationV2Run,
+        next: OrchestrationV2Run,
+      ) {
+        const afterSequence = yield* orchestrator.getThreadEventSequence(threadId);
+        const completedAt = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${run.id}-completed`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+              providerInstanceId: run.providerInstanceId,
+              occurredAt: completedAt,
+              payload: { ...run, status: "completed", completedAt },
+            },
+          ],
+        });
+        yield* eventSink.stream({ threadId, afterSequence }).pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "run.updated" &&
+              event.payload.id === next.id &&
+              event.payload.status !== "queued",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        return {
+          projection,
+          started: projection.runs.find((candidate) => candidate.id === next.id)!,
+        };
       });
-      yield* eventSink.stream({ threadId, afterSequence }).pipe(
-        Stream.filter(
-          (stored) =>
-            stored.event.type === "run.updated" && stored.event.payload.status === "starting",
-        ),
-        Stream.take(1),
-        Stream.runDrain,
-      );
-      const after = yield* orchestrator.getThreadProjection(threadId);
-      assert.equal(
-        after.runs.find((run) => run.id === wakeRun.id)?.status,
-        deliverable ? "starting" : "cancelled",
-      );
-      assert.equal(
-        after.runs.find((run) => run.id === userRun.id)?.status,
-        deliverable ? "queued" : "starting",
-      );
+      const userTurn = yield* endRun(activeRun, userRun);
+      assert.equal(userTurn.started.status, "starting");
+      const { projection: after, started: wakeTurn } = yield* endRun(userTurn.started, wakeRun);
+      assert.equal(wakeTurn.status, deliverable ? "starting" : "cancelled");
       if (!deliverable) {
         assert.equal(
           after.attempts.find((attempt) => attempt.id === wakeRun.activeAttemptId)?.status,

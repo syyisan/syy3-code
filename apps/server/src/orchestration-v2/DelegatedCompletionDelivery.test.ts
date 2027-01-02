@@ -8544,7 +8544,19 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
           },
         ],
       });
+      const afterSequence = yield* eventSink.latestSequence();
       yield* stopChild("parent");
+      // The child's Stop answers before the parent's task is updated.
+      yield* eventSink.stream({ afterSequence, eventType: "subagent.updated" }).pipe(
+        Stream.filter(
+          ({ event }) =>
+            event.type === "subagent.updated" &&
+            event.payload.id === child.taskId &&
+            event.payload.status !== "running",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+      );
       assert.equal((yield* readTask)?.status, "interrupted");
       const { runs } = yield* orchestrator.getThreadProjection(child.childThreadId);
       assert.deepEqual(
