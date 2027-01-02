@@ -1454,3 +1454,43 @@ it.effect.each<{
     expect((yield* ask(status)).request.tabId).toBe(row.expected);
   }),
 );
+
+it.effect("keeps later calls on the tab the page was evaluated in, not one its result names", () =>
+  Effect.gen(function* () {
+    const broker = yield* makeBroker;
+    const clientId = SERVER_BROWSER_AUTOMATION_CLIENT_ID;
+    const evaluated = PreviewTabId.make("tab-evaluated");
+    const routed: Array<PreviewTabId | undefined> = [];
+    const requests = requestsFrom(yield* broker.connect(makeHost({ clientId })));
+    yield* Stream.runForEach(requests, (request) => {
+      routed.push(request.tabId);
+      if (request.operation === "evaluate") {
+        (
+          request as typeof request & {
+            readonly [PreviewAutomationBroker.onEvaluationTarget]?: (tabId: PreviewTabId) => void;
+          }
+        )[PreviewAutomationBroker.onEvaluationTarget]?.(evaluated);
+      }
+      return broker.respond({
+        clientId,
+        connectionId: request.connectionId,
+        requestId: request.requestId,
+        ok: true,
+        result: { tabId: "tab-in-page-data" },
+      });
+    }).pipe(Effect.forkScoped);
+    yield* Effect.yieldNow;
+
+    const targets: Array<PreviewTabId | undefined> = [];
+    yield* broker.invoke({
+      scope,
+      operation: "evaluate",
+      input: {},
+      onTargetTab: (tabId) => targets.push(tabId),
+    });
+    yield* broker.invoke({ scope, operation: "navigate", input: {} });
+
+    expect(targets).toEqual([evaluated]);
+    expect(routed).toEqual([undefined, evaluated]);
+  }),
+);
