@@ -2758,7 +2758,7 @@ const removeOnceReleased = (target: string) =>
     const fileSystem = yield* FileSystem.FileSystem;
     yield* fileSystem.remove(target, { recursive: true }).pipe(
       Effect.retry({
-        while: (error) => error.reason._tag === "Busy",
+        while: (error) => error.reason._tag === "Busy" || error.reason._tag === "DirectoryNotEmpty",
         // oxlint-disable-next-line t3code/no-real-time-wait-in-tests -- the OS releases the handle on its own schedule; no event marks it.
         schedule: Schedule.spaced("200 millis"),
         times: 25,
