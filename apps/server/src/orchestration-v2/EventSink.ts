@@ -650,10 +650,12 @@ const layerBase: Layer.Layer<
     const keepStoredGoal = Effect.fnUntraced(function* (
       event: OrchestrationV2DomainEvent,
     ): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
-      if (event.type !== "provider-thread.updated" || event.payload.goal == null) return event;
+      if (event.type !== "provider-thread.updated") return event;
       const stored = yield* readStoredProviderThread(event.payload.id);
       if (stored === undefined) return event;
-      return { ...event, payload: { ...event.payload, goal: stored.goal ?? null } };
+      const goal = stored.goal ?? null;
+      if (goal === null && event.payload.goal == null) return event;
+      return { ...event, payload: { ...event.payload, goal } };
     });
 
     const isStoredProviderTurnEnded = Effect.fnUntraced(function* (id: ProviderTurnId) {
@@ -1367,7 +1369,9 @@ const layerBase: Layer.Layer<
 
           const runId = input.updateDelegatedCompletionOnlyRunId;
           const events =
-            input.commandType === "thread.background-work.settle"
+            input.commandType === "thread.background-work.settle" ||
+            input.commandType === "run.interrupt" ||
+            input.commandType === "thread.stop"
               ? yield* Effect.forEach(input.events, keepStoredGoal)
               : input.events;
           const normalized = yield* normalizeEvents(

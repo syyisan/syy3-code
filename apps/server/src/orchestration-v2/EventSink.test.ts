@@ -758,23 +758,30 @@ it.effect.each(["starting", "running"] as const)(
     }).pipe(Effect.provide(layer)),
 );
 
-it.effect.each([
-  [null, null],
-  [{ objective: "Newer", status: "active" as const }, "Newer"],
-] as const)(
-  "settles stopped work without restoring a goal the agent changed (%#)",
-  ([after, kept]) =>
+it.effect.each(
+  (["thread.background-work.settle", "run.interrupt", "thread.stop"] as const).flatMap(
+    (commandType) => [
+      { commandType, before: "Older", after: null },
+      { commandType, before: "Older", after: "Newer" },
+      { commandType, before: null, after: "Newer" },
+    ],
+  ),
+)(
+  "$commandType keeps the goal the agent changed from $before to $after",
+  ({ commandType, before, after }) =>
     Effect.gen(function* () {
       const eventSink = yield* EventSink.EventSinkV2;
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
       const now = yield* DateTime.now;
+      const goalOf = (objective: string | null) =>
+        objective === null ? null : { objective, status: "active" as const };
       const threadId = ThreadId.make("thread:goal-settle");
       const snapshot = makeProviderThread(
         threadId,
         ProviderThreadId.make("provider-thread:goal-settle"),
         now,
         {
-          goal: { objective: "Older", status: "active" },
+          goal: goalOf(before),
           pendingBackgroundTasks: [{ taskId: "build", kind: "command", awaited: true }],
         },
       );
@@ -782,12 +789,15 @@ it.effect.each([
         events: [
           threadCreatedEvent("event:goal-settle:thread", makeThread(threadId, now)),
           providerThreadUpdatedEvent("event:goal-settle:set", snapshot),
-          providerThreadUpdatedEvent("event:goal-settle:changed", { ...snapshot, goal: after }),
+          providerThreadUpdatedEvent("event:goal-settle:changed", {
+            ...snapshot,
+            goal: goalOf(after),
+          }),
         ],
       });
       yield* eventSink.commitCommand({
         commandId: CommandId.make("command:goal-settle"),
-        commandType: "thread.background-work.settle",
+        commandType,
         threadId,
         acceptedAt: now,
         effects: [],
@@ -799,7 +809,7 @@ it.effect.each([
         ],
       });
       const stored = (yield* projectionStore.getThreadProjection(threadId)).providerThreads[0];
-      assert.equal(stored?.goal?.objective ?? null, kept);
+      assert.equal(stored?.goal?.objective ?? null, after);
       assert.deepEqual(stored?.pendingBackgroundTasks, []);
     }).pipe(Effect.provide(layer)),
 );
