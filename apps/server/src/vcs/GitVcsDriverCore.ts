@@ -6580,6 +6580,42 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     };
   });
 
+  const wouldStripCommitMessage = Effect.fnUntraced(function* (cwd: string, message: string) {
+    // Only `git config` honors GIT_CONFIG. Read the same settings as `git commit`.
+    const env: NodeJS.ProcessEnv = { GIT_CONFIG: undefined };
+    if (hostPlatform === "win32") {
+      for (const key of Object.keys(yield* HostProcess.Environment)) {
+        if (key.toUpperCase() === "GIT_CONFIG") env[key] = undefined;
+      }
+    }
+    const config = yield* runGitStdoutWithOptions(
+      "GitVcsDriver.commit.cleanup",
+      cwd,
+      ["config", "--null", "--get-regexp", "^(commit\\.cleanup|core\\.comment(char|string))$"],
+      { env },
+    ).pipe(
+      Effect.catchIf(
+        (error) => error.exitCode === 1,
+        () => Effect.succeed(""),
+      ),
+    );
+    let strip = false;
+    let prefix = "#";
+    // Since Git 2.45 the two prefix settings are aliases. The last one wins.
+    for (const entry of config.split("\0")) {
+      const [key, value] = entry.split("\n");
+      if (value === undefined) continue;
+      if (key === "commit.cleanup") strip = value === "strip";
+      else if (key === "core.commentchar" || (yield* gitAtLeast(cwd, 45))) prefix = value;
+    }
+    // Leave strip enabled for hook comments unless Git would remove a supplied line.
+    return (
+      strip &&
+      prefix.toLowerCase() !== "auto" &&
+      message.split("\n").some((line) => line.startsWith(prefix))
+    );
+  });
+
   const commit: GitVcsDriver.GitVcsDriver["Service"]["commit"] = Effect.fn("commit")(function* (
     cwd,
     subject,
@@ -6653,8 +6689,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               ? yield* stageCommitChanges(cwd, selectedPaths, env, false)
               : undefined;
           if (snapshot) yield* snapshot.recordStaged;
-          const hasStagedChanges = selection
-            ? yield* runGit(
+          const checkStagedChanges = selection
+            ? runGit(
                 "GitVcsDriver.commit.stagedChanges",
                 cwd,
                 [
@@ -6674,20 +6710,21 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                   () => Effect.succeed(false),
                 ),
               )
-            : (yield* executeGit(
-                "GitVcsDriver.commit.stagedChanges",
-                cwd,
-                [...diffCached, "--quiet"],
-                {
-                  allowNonZeroExit: true,
-                },
-              )).exitCode !== 0;
-          return { selection, hasStagedChanges };
+            : executeGit("GitVcsDriver.commit.stagedChanges", cwd, [...diffCached, "--quiet"], {
+                allowNonZeroExit: true,
+              }).pipe(Effect.map(({ exitCode }) => exitCode !== 0));
+          // Every commit needs the config read, so it overlaps a check the commit waits for anyway.
+          const [hasStagedChanges, stripsMessageLine] = yield* Effect.all(
+            [checkStagedChanges, wouldStripCommitMessage(cwd, `${subject}\n${body}`)],
+            { concurrency: 2 },
+          );
+          return { selection, hasStagedChanges, stripsMessageLine };
         }),
       );
       // A moved checkout can look like an empty selection or make staging fail with a pathspec error.
       yield* requireExpectedBranch();
-      const { selection, hasStagedChanges } = yield* Effect.fromResult(preflight);
+      const { selection, hasStagedChanges, stripsMessageLine } =
+        yield* Effect.fromResult(preflight);
       if (!hasStagedChanges) {
         // Like git commit, a merge resolved to HEAD's tree still records its merge commit.
         const mergeHeadPath = yield* runGitStdout("GitVcsDriver.commit.mergeHead", cwd, [
@@ -6743,6 +6780,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "-c",
         "i18n.commitEncoding=UTF-8",
         "commit",
+        ...(stripsMessageLine ? ["--cleanup=whitespace"] : []),
         "-m",
         subject,
       ];

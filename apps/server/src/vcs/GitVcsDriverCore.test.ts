@@ -10132,6 +10132,38 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("keeps commit message lines starting with a custom Git comment prefix", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        yield* git(cwd, ["config", "commit.cleanup", "strip"]);
+        yield* git(cwd, ["config", "core.commentChar", ":"]);
+        yield* writeTextFile(cwd, "README.md", "updated\n");
+        yield* driver.commit(cwd, ":bug: Fix startup", "Details", { stage: {} });
+        assert.equal(yield* git(cwd, ["log", "-1", "--format=%B"]), ":bug: Fix startup\n\nDetails");
+
+        if (gitAtLeast(45)) {
+          yield* git(cwd, ["config", "core.commentString", "//"]);
+          yield* writeTextFile(cwd, "README.md", "updated again\n");
+          yield* driver.commit(cwd, "Document startup", "Example\n// Start here", { stage: {} });
+          assert.equal(
+            yield* git(cwd, ["log", "-1", "--format=%B"]),
+            "Document startup\n\nExample\n// Start here",
+          );
+          yield* git(cwd, ["config", "--unset", "core.commentString"]);
+        }
+
+        // A message with no such line still loses the comments a hook adds.
+        const hook = ".git/hooks/prepare-commit-msg";
+        yield* writeTextFile(cwd, hook, "#!/bin/sh\necho ': internal hook note' >> \"$1\"\n");
+        yield* (yield* FileSystem.FileSystem).chmod((yield* Path.Path).join(cwd, hook), 0o755);
+        yield* writeTextFile(cwd, "README.md", "updated by hook\n");
+        yield* driver.commit(cwd, "Add guard", "- Guard init", { stage: {} });
+        assert.equal(yield* git(cwd, ["log", "-1", "--format=%B"]), "Add guard\n\n- Guard init");
+      }),
+    );
+
     it.effect("commits renamed and non-ASCII paths with the original message", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
@@ -10153,12 +10185,13 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           { path: "src/old.ts", insertions: 0, deletions: 0 },
         ]);
         yield* git(cwd, ["config", "i18n.commitEncoding", "ISO-8859-1"]);
-        yield* driver.commit(cwd, "Update café notes", "Résumé", {
+        yield* git(cwd, ["config", "commit.cleanup", "strip"]);
+        yield* driver.commit(cwd, "#123 Update café notes", "Résumé", {
           stage: { filePaths: status.workingTree.files.map((file) => file.path) },
         });
         assert.equal(
           yield* git(cwd, ["log", "-1", "--encoding=UTF-8", "--format=%B"]),
-          "Update café notes\n\nRésumé",
+          "#123 Update café notes\n\nRésumé",
         );
         assert.equal(yield* git(cwd, ["status", "--porcelain"]), "");
       }),
