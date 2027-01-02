@@ -412,6 +412,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1235 編集や設定が消える不具合](upstream-ledger/syy3-1235.md)
 - [#1236 Btrfs・Wayland・Chrome サンドボックスと、サービス使用中のデスクトップの起動](upstream-ledger/syy3-1236.md)
 - [#1238 依頼が止まる不具合と、利用上限の後の余計な再実行](upstream-ledger/syy3-1238.md)
+- [#1297 掃除と保存](upstream-ledger/syy3-1297-cleanup-storage.md)
 - [#1172 端末パネルとコマンド出力の不具合と性能](upstream-ledger/syy3-1172-terminal.md)
 - [#1175 組 3: 返信の引用とコメント欄](upstream-ledger/syy3-1175-citations.md)
 - [#1175 組 5: 送信・質問・ショートカットほか](upstream-ledger/syy3-1175-send.md)
