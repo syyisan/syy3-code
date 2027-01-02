@@ -1588,6 +1588,42 @@ layer("GitLabPullRequestCli.layer", (it) => {
         ...(httpStatus === undefined ? {} : { httpStatus }),
       }),
     );
+  it.effect.each([
+    ["not_approved", "GitLab refused it: it still needs approval"],
+    ["draft_status", "GitLab refused it: it is still a draft"],
+    ["a_status_we_do_not_know", null],
+  ] as const)("says what blocks a refused merge: %s", ([status, expected]) =>
+    Effect.gen(function* () {
+      mockedExecute.mockImplementation(({ args }) =>
+        args[0] === "api"
+          ? Effect.succeed(
+              output(
+                mergeRequestJson({
+                  detailed_merge_status: status,
+                  diff_refs: { base_sha: "base", head_sha: "head", start_sha: "start" },
+                }),
+              ),
+            )
+          : refusal("command-failed"),
+      );
+      const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+      const error = yield* cli
+        .runMergeRequestAction({
+          cwd: "/w",
+          repository: "acme/web",
+          number: 7,
+          action: "merge",
+          expectedHeadSha: "head",
+        })
+        .pipe(Effect.flip);
+      assert.strictEqual(
+        error._tag,
+        expected === null ? "GitLabCliCommandError" : "GitLabMutationRefusedError",
+      );
+      if (expected !== null) assert.strictEqual(error.detail, expected);
+    }),
+  );
+
   const trainMergeRequest = mergeRequestJson({
     diff_refs: { base_sha: "base", head_sha: "head", start_sha: "start" },
   });

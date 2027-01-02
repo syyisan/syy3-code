@@ -465,6 +465,34 @@ it("leaves another file's conversation alone during a review and still marks Shi
   await expect.element(checkboxes.nth(0)).not.toBeChecked();
 });
 
+it("keeps the start of a Shift range when whitespace changes are shown", async () => {
+  const { tab } = setup({ paged: true });
+  mocks.shortPages = true;
+  mocks.viewedPaths = new Set();
+  const container = document.createElement("div");
+  container.className = "h-[1000px] w-[900px]";
+  await using screen = await render(tab(0), { container });
+  const checkboxes = screen.getByRole("checkbox", { name: "Viewed" });
+  const click = (index: number, shiftKey = false) =>
+    checkboxes
+      .nth(index)
+      .element()
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey }));
+  await expect.element(checkboxes.nth(3)).toBeInTheDocument();
+  click(1);
+  await expect.element(checkboxes.nth(1)).toBeChecked();
+
+  await screen.getByRole("button", { name: "Show whitespace changes" }).click();
+  await expect
+    .element(screen.getByRole("button", { name: "Hide whitespace changes" }))
+    .toBeVisible();
+  await expect.element(checkboxes.nth(3)).toBeInTheDocument();
+  click(3, true);
+  await expect.element(checkboxes.nth(3)).toBeChecked();
+  await expect.element(checkboxes.nth(2)).toBeChecked();
+  await expect.element(checkboxes.nth(0)).not.toBeChecked();
+});
+
 function pagedContainer() {
   const container = document.createElement("div");
   container.className = "flex h-[500px] w-[900px]";
