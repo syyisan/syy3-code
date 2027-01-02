@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { getRenderablePatch, resolveFileDiffPath } from "./diffRendering";
+import { m } from "../i18n/messages";
 import { toolCallDiff } from "./toolCallDiff";
 
 describe("toolCallDiff", () => {
@@ -8,7 +9,8 @@ describe("toolCallDiff", () => {
     const first = toolCallDiff(item, "/work");
     expect(toolCallDiff(item, "/work")).toBe(first);
     expect(toolCallDiff(item, "/")).not.toBe(first);
-    expect(toolCallDiff(item, "/", () => "x")).not.toBe(toolCallDiff(item, "/"));
+    const otherLanguage = m.bind(undefined) as typeof m;
+    expect(toolCallDiff(item, "/", otherLanguage)).not.toBe(toolCallDiff(item, "/"));
   });
 
   it("renders recorded hunks without reading a repository, including renamed paths", () => {
