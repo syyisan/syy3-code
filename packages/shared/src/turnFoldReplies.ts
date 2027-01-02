@@ -29,6 +29,8 @@ export type TurnFoldReplyEntry =
   | {
       readonly kind: "work";
       readonly toolName?: string | undefined;
+      /** A task's own row. A follow-up to a finished task adds one after the turn's answer. */
+      readonly subagent?: true;
       /** How many items the row stands for when the server sent only the first of a long run. */
       readonly count?: number | undefined;
     };
@@ -89,6 +91,7 @@ export function turnItemFoldReplyEntry(
   if (item !== undefined && INTERACTIVE_REQUEST_TYPES.has(item.type)) {
     return { kind: "interactive-pause" };
   }
+  if (item?.type === "subagent") return { kind: "work", subagent: true };
   return {
     kind: "work",
     toolName: item?.type === "dynamic_tool" ? (item.toolName ?? undefined) : undefined,
@@ -163,7 +166,12 @@ export function selectRetainedTurnFoldAssistantIds(
       if (crossedPause || isSubstantiveReply(reply)) retained.add(reply.id);
     }
     if (entry.kind === "wake") {
-      const reply = replyBefore(entries, index, isAsyncAssistantReply);
+      const reply = replyBefore(
+        entries,
+        index,
+        (skipped) =>
+          isAsyncAssistantReply(skipped) || (skipped.kind === "work" && skipped.subagent === true),
+      );
       if (reply !== null && reply.phase !== "commentary" && isSubstantiveReply(reply)) {
         retained.add(reply.id);
       }

@@ -6665,7 +6665,10 @@ describe("workEntryReadOutput", () => {
   });
 });
 
-it("keeps a long answer visible when a delegated task wakes the thread after it", () => {
+it.each([
+  ["before", 2],
+  ["after", 10],
+])("keeps a long answer visible when a delegated task's row lands %s it", (_, childSecond) => {
   const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
   const work = (id: string, run: string, second: number, wake = false): TimelineEntry => ({
     kind: "work",
@@ -6705,23 +6708,25 @@ it("keeps a long answer visible when a delegated task wakes the thread after it"
       streaming: false,
     },
   });
-  const ids = deriveMessagesTimelineRows({
+  const child: TimelineEntry = {
+    kind: "event",
+    id: "child-review",
+    createdAt: time(childSecond),
+    projectedItem: {
+      item: { type: "subagent", runId: "initial", subagentId: "review", status: "completed" },
+    } as never,
+  };
+  const input = {
     timelineEntries: [
       work("delegate", "initial", 1),
-      {
-        kind: "event",
-        id: "child-review",
-        createdAt: time(2),
-        projectedItem: {
-          item: { type: "subagent", runId: "initial", subagentId: "review", status: "completed" },
-        } as never,
-      },
+      ...(childSecond < 5 ? [child] : []),
       answer(
         "summary",
         "initial",
         5,
         "### What changes for US tenants\n\n- Calling hours now have a default window.\n- Launches refuse to start without a valid timezone.\n- Sports drops the old regional copy.",
       ),
+      ...(childSecond > 5 ? [child] : []),
       work("review", "wake", 20, true),
       work("check-size", "wake", 21),
       work("read-logs", "wake", 22),
@@ -6737,7 +6742,8 @@ it("keeps a long answer visible when a delegated task wakes the thread after it"
     activeTurnStartedAt: null,
     turnDiffSummaries: [],
     supportsConversationRollback: false,
-  }).map((row) => row.id);
+  } as const;
+  const ids = deriveMessagesTimelineRows(input).map((row) => row.id);
   expect(ids).toContain("summary");
   expect(ids).toContain("status");
   expect(ids).not.toContain("read-logs");
