@@ -405,6 +405,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1164 DB の索引、検索の文字、空き領域の回収](upstream-ledger/syy3-1164.md)
 - [#1165 サーバーの性能、1 本目: DB の読み取り](upstream-ledger/syy3-1165-server-a.md)
 - [#1165 サーバーの性能、2 本目: 配信・検索・MCP の読み取り](upstream-ledger/syy3-1165-server-b.md)
+- [#1298 DB への書き込みを減らす](upstream-ledger/syy3-1298.md)
 - [#1168 Codex のアダプター](upstream-ledger/syy3-1168-codex.md)
 - [#1167 委譲の残りと、関連する小さな修正](upstream-ledger/syy3-1167-delegation-rest.md)
 - [#1208 0.1.18 の残り、束 A: サーバーの読み取り、予約タスクとターン、委譲、Git](upstream-ledger/syy3-1208-a.md)
