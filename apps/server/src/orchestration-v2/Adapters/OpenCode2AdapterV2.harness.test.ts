@@ -1984,7 +1984,7 @@ it.layer(AdapterHarness.testLayer())(
           runtimePolicy: policy(),
           inlineContextLength: 0,
           message: {
-            messageId: first.messageId,
+            messageId: first.messageId!,
             text: "",
             attachments: [],
             createdBy: "agent",
