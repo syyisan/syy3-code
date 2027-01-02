@@ -345,6 +345,17 @@ it("distinguishes text edits from caret moves in change notifications", async ()
 });
 
 // The mocked server keybindings bind Command-Up and Command-Down to thread navigation.
+it.each([
+  { caret: "end" as const, expected: "first\n" },
+  { caret: 1, expected: "irst\n" },
+])("keeps the last blank line on Delete with the caret at $caret", async ({ caret, expected }) => {
+  await using screen = await mountEditor("first\n");
+  const { editor } = screen;
+  await focusAt(editor, caret);
+  await userEvent.keyboard("{Delete}");
+  expect(serializeEditorDoc(editor.state.doc).value).toBe(expected);
+});
+
 it("leaves Command-arrow thread navigation bindings to the app on macOS", async () => {
   using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
   await using screen = await mountEditor("first\nsecond");

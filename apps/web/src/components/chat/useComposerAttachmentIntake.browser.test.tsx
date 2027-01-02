@@ -16,7 +16,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import { resetConfirmDialogForTests } from "~/confirmDialog";
-import { imageContextReference } from "~/lib/composerContextRecords";
+import { fileContextReference, imageContextReference } from "~/lib/composerContextRecords";
 import {
   formatInlineContextReference,
   inlineContextReferenceReplacement,
@@ -422,6 +422,104 @@ it("adds a pasted image's chip after the text being composed beside it is commit
   const chip = formatInlineContextReference(imageContextReference(image!));
   await vi.waitFor(() => expect(prompt).toBe(`abc ${chip} 日本語`));
   expect(visiblePreparing(target)).toHaveLength(0);
+});
+
+it("adds a pasted file's chip after the text being composed beside it is committed", async () => {
+  const target = DraftId.make("intake-file-composition");
+  const store = useComposerDraftStore.getState();
+  using _draft = { [Symbol.dispose]: () => store.clearComposerContent(target) };
+  const composerEditorRef: { current: ComposerPromptEditorHandle | null } = { current: null };
+  let prompt = "abc ";
+  function Editor() {
+    const [draft, setDraft] = useState({ value: prompt, cursor: prompt.length });
+    return (
+      <ComposerPromptEditorTiptap
+        draftKey={target}
+        editorRef={composerEditorRef}
+        value={draft.value}
+        cursor={draft.cursor}
+        richTextEnabled
+        contextRecords={new Map()}
+        skills={[]}
+        disabled={false}
+        placeholder=""
+        onChange={(value, cursor) => {
+          prompt = value;
+          setDraft({ value, cursor });
+        }}
+        onPaste={() => {}}
+        onCommandKeyDown={() => false}
+      />
+    );
+  }
+  const input = {
+    isPasteAsTextShortcutTaken: () => false,
+    activeThreadId: ThreadId.make("thread"),
+    activePendingProgress: null,
+    activePendingIsResponding: false,
+    pendingUserInputs: [],
+    supportsQuestionAttachments: false,
+    isLiteralPendingAnswer: false,
+    projectSelectionRequired: false,
+    questionAttachmentTarget: null,
+    attachmentTargetKey: target,
+    attachmentDraftTarget: target,
+    fileStagingLimit: 1024 * 1024,
+    indirectUploadRoute: false,
+    promptRef: { current: prompt },
+    composerImagesRef: { current: [] },
+    composerFilesRef: { current: [] },
+    composerEditorRef,
+    isRevertingCheckpointRef: { current: false },
+    setThreadError: () => {},
+    countReservedAttachments: () => 0,
+    addComposerImage: (image) => store.addImages(target, [image]),
+    addComposerImagesToDraft: () => [],
+    addComposerFilesToDraft: (files) => store.addFiles(target, files),
+    removeComposerImageFromDraft: () => {},
+    insertAttachmentReferences: (references) =>
+      composerEditorRef.current?.captureAttachmentInsertion()?.insert(references) ?? false,
+  } satisfies IntakeInput;
+  let intake!: Intake;
+  await using screen = await render(
+    <>
+      <Editor />
+      <Harness
+        input={input}
+        ready={(value) => {
+          intake = value;
+        }}
+      />
+    </>,
+  );
+  const dom = screen.container.querySelector<HTMLElement>(".tiptap")!;
+  await act(async () => composerEditorRef.current!.focusAt(prompt.length));
+  await vi.waitFor(() => expect(document.activeElement).toBe(dom));
+
+  const compose = (text: string) =>
+    act(async () => {
+      await cdp().send("Input.imeSetComposition", {
+        text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+      });
+    });
+  await compose("にほ");
+  await vi.waitFor(() => expect(prompt).toBe("abc にほ"));
+  const staged = intake.addComposerAttachments([
+    new File(["notes"], "notes.txt", { type: "text/plain" }),
+  ]);
+  await compose("にほんご");
+  await vi.waitFor(() => expect(prompt).toBe("abc にほんご"));
+  expect(store.getComposerDraft(target)?.files ?? []).toEqual([]);
+
+  await act(async () => {
+    await cdp().send("Input.insertText", { text: "日本語" });
+    await staged;
+  });
+  const [file] = store.getComposerDraft(target)!.files;
+  const chip = formatInlineContextReference(fileContextReference(file!));
+  await vi.waitFor(() => expect(prompt).toBe(`abc 日本語 ${chip} `));
 });
 
 it("prepares a repeated paste without a tile, and still keeps a different image", async () => {
