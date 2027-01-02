@@ -12627,22 +12627,54 @@ describe("AcpAdapterV2", () => {
       const prompt = `${"x".repeat(79_997)}END`;
       const envelope = t3AcpPromptWithInstructions({ prompt, state });
       const runtimeBlock = `\n${buildRuntimeInstructions({ harness: "acp", model: "default" })}`;
-      const replayed = (messageId: string, chunks: ReadonlyArray<string>) =>
+      const replayed = (
+        messageId: string,
+        chunks: ReadonlyArray<string | EffectAcpSchema.ContentBlock>,
+        whole = false,
+      ) =>
         Effect.gen(function* () {
-          for (const chunk of chunks) {
+          const blocks = chunks.map((chunk) =>
+            typeof chunk === "string" ? { type: "text" as const, text: chunk } : chunk,
+          );
+          const updates: ReadonlyArray<EffectAcpSchema.SessionUpdate> = whole
+            ? [{ sessionUpdate: "user_message", messageId, content: blocks }]
+            : blocks.map((content) => ({
+                sessionUpdate: "user_message_chunk" as const,
+                messageId,
+                content,
+              }));
+          for (const update of updates) {
             yield* sessionUpdateHandler!({
               sessionId: "mock-session-1",
               _meta: { isReplay: true },
-              update: {
-                sessionUpdate: "user_message_chunk",
-                messageId,
-                content: { type: "text", text: chunk },
-              },
+              update,
             });
           }
           const snapshot = yield* runtime.readThreadSnapshot({ providerThread });
           return snapshot.messages.findLast((m) => m.role === "user")?.text;
         });
+
+      const image = { type: "image", mimeType: "image/png", data: "aGVsbG8=" } as const;
+      const imageLabel = "[ACP image (image/png)]";
+      const imageOnlyEnvelope = t3AcpPromptWithInstructions({ prompt: "", state });
+      const quotedRuntime = `Explain this:${runtimeBlock}`;
+      const question = "\nWhy is this here?";
+      for (const whole of [false, true]) {
+        const separator = whole ? "\n" : "";
+        assert.equal(
+          yield* replayed(`image-${whole}`, [envelope, image, runtimeBlock], whole),
+          `${prompt.slice(0, 65_536)}${separator}${imageLabel}`,
+        );
+        assert.equal(
+          yield* replayed(`image-only-${whole}`, [imageOnlyEnvelope, image, runtimeBlock], whole),
+          imageLabel,
+        );
+        // Only a trailing runtime block is T3's: a quoted one before more content stays.
+        assert.equal(
+          yield* replayed(`image-quoted-${whole}`, [quotedRuntime, image, question], whole),
+          [quotedRuntime, imageLabel, question].join(separator),
+        );
+      }
 
       // A model change can resend just the runtime block after a plain follow-up.
       const followUp = prompt.slice(0, 65_000);
