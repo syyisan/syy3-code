@@ -115,7 +115,6 @@ it("does not offer to remove the only route a found-automatically route depends 
   expect(screen.getByRole("button", { name: "Remove LAN route" }).elements()).toHaveLength(0);
 });
 
-const TAILNET = direct("tailnet", "https://desk.tail1234.ts.net/");
 const OTHER = direct("other", "https://desk.example.com/");
 
 it("does not drop LAN onto the route that replaces its target under a stationary pointer", async () => {

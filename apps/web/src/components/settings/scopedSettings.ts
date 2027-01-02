@@ -858,8 +858,12 @@ function droppedSettingKeys(write: ScopedServerWrite, saved: ServerSettings | un
         ? [key]
         : [];
     }
-    const expected = applyServerSettingsPatch(write.previous, { [key]: value });
-    if (!Object.hasOwn(expected, key) && !Object.hasOwn(write.previous, key)) {
+    const sent = write.patch[key as keyof ServerSettingsPatch];
+    const expected =
+      sent === undefined || Object.hasOwn(write.previous, key)
+        ? null
+        : applyServerSettingsPatch(write.previous, { [key]: sent });
+    if (expected !== null && !Object.hasOwn(expected, key)) {
       // An action such as a revoke is never stored under its own key, so compare what it changes.
       const before = applyServerSettingsPatch(write.previous, {});
       return (Object.keys(expected) as Array<keyof ServerSettings>).some(
