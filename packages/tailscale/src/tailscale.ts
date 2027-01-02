@@ -873,7 +873,7 @@ const readOwnTailscaleServeRoute = (
   );
 
 /** Turns off the root route on `servePort` if it still forwards to `target`, on `tailnet` if given. */
-export const disableOwnedTailscaleServe = Effect.fn("tailscale.disableOwnedTailscaleServe")(
+const disableOwnedTailscaleServe = Effect.fn("tailscale.disableOwnedTailscaleServe")(
   function* (input: {
     readonly servePort: number;
     readonly target: { readonly host: string; readonly port: number };
