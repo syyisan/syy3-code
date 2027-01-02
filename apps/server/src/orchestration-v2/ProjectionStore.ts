@@ -569,6 +569,8 @@ export interface ProjectionRecordFilter {
   readonly latestRunLimit?: number;
   /** Keeps the run `latestExecutedRun` picks even when `runStatuses` excludes it. Ignores `includeLatestRun`. */
   readonly includeLatestExecutedRun?: true;
+  /** `includeLatestExecutedRun` passes over the idle compactions the shell hides. */
+  readonly latestExecutedRunSkipsIdleCompactions?: true;
   readonly providerTurnThreadIds?: ReadonlyArray<ProviderThreadId>;
   readonly runningProviderTurnsOnly?: true;
   /** Keeps the highest-ordinal turn of the selected provider thread. */
@@ -5467,13 +5469,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                         AND status IN (SELECT value FROM json_each(${encodeIdList(filter.runStatuses)}))
                       UNION
                       SELECT run_id FROM (
-                        SELECT run_id FROM orchestration_v2_projection_runs
+                        SELECT run_id FROM orchestration_v2_projection_runs executed
                         WHERE thread_id = ${threadId}
                           AND status <> 'queued'
                           AND NOT (
                             status = 'cancelled'
                             AND json_extract(payload_json, '$.startedAt') IS NULL
                           )
+                          ${
+                            filter.latestExecutedRunSkipsIdleCompactions === true
+                              ? sql`AND NOT ${isSilentShellRun("executed")}`
+                              : sql``
+                          }
                         -- latestExecutedRun: the run that ended last (runRanAfter).
                         ORDER BY completed_at IS NULL DESC, completed_at DESC, ordinal DESC,
                           run_id DESC
