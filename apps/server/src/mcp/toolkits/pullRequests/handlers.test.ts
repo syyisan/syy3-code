@@ -2309,6 +2309,41 @@ describe("source control tools", () => {
       }),
     );
 
+    it.effect("keeps a bot's open details blocks and shortens the collapsed ones in them", () =>
+      Effect.gen(function* () {
+        const collapsed = `<details class="open" open-x="1" title= open><summary><img title='Was alt="Passed"' data-alt="Passed" alt='Failed'> Build</summary>${"x".repeat(500)}</details>`;
+        const body = ['<details class="files" open>', '<details title="1 < 2 > 0" open>']
+          .map((tag) => `${tag}\nNeeds approval: **pkg/proxy/OWNERS**\n\n${collapsed}\n</details>`)
+          .join("\n\n");
+        const harness = yield* makeHarness({
+          thread: branchThread,
+          pullRequests: {
+            detail: () => Effect.succeed(detail),
+            activity: () =>
+              Effect.succeed({
+                ...activity,
+                comments: [
+                  {
+                    id: "status",
+                    kind: "issue-comment",
+                    author: { login: "prow", name: null, avatarUrl: null, isBot: true },
+                    body,
+                    createdAt: "2026-07-01T00:00:00Z",
+                    url: null,
+                    path: null,
+                    reviewState: null,
+                  },
+                ],
+                commentCount: 1,
+              }),
+          },
+        });
+        const read = yield* harness.call("pull_request_read", { include: ["comments"] });
+        const marker = `[Failed Build: ${collapsed.length} characters left out, read with fullTextCursor]`;
+        expect(read.conversation?.comments?.[0]?.body).toBe(body.replaceAll(collapsed, marker));
+      }),
+    );
+
     it.effect.each([
       ["a Supervised thread", { thread: lowerThread("approval-required") }],
       ["an Auto-accept edits thread", { thread: lowerThread("auto-accept-edits") }],
