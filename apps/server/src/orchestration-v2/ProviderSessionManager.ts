@@ -2014,6 +2014,20 @@ export const layerWithOptions = (
         );
       });
 
+      // A queued update can hold a command's first output, or an older one that would replace the
+      // tail, so the tail is saved after them, in what is left of their time.
+      const storeBeforeShutdown = Effect.fn("ProviderSessionManager.storeBeforeShutdown")(
+        function* (entry: LiveSessionEntry, subscribers: ReadonlyArray<SessionSubscriber>) {
+          const startedAt = yield* Clock.currentTimeMillis;
+          yield* awaitInterruptedSubscribers(entry, subscribers);
+          const left = startedAt + SHUTDOWN_DRAIN_TIMEOUT_MS - (yield* Clock.currentTimeMillis);
+          if (left <= 0) return;
+          yield* saveLiveOutput(entry).pipe(
+            Effect.timeoutOption(Math.min(left, SHUTDOWN_OUTPUT_SAVE_TIMEOUT_MS)),
+          );
+        },
+      );
+
       const noteUnsavedOutput = (
         entry: LiveSessionEntry,
         { threadId, itemId }: CommandOutputHub.CommandOutputTarget,
@@ -2495,14 +2509,10 @@ export const layerWithOptions = (
                     Effect.andThen(endsToolCalls ? Effect.void : saveLiveOutput(entry)),
                   );
                   let interrupted: ReadonlyArray<SessionSubscriber> = [];
-                  let saveBeforeClose: Effect.Effect<unknown> = Effect.void;
                   if (input.gracefulSubscribers === true) {
                     yield* endSubscribers(entry, afterDrain);
                   } else if (input.reason === "server_shutdown") {
                     interrupted = yield* interruptSubscribers(entry);
-                    saveBeforeClose = saveLiveOutput(entry).pipe(
-                      Effect.timeoutOption(SHUTDOWN_OUTPUT_SAVE_TIMEOUT_MS),
-                    );
                   } else {
                     yield* failSubscribers(
                       entry,
@@ -2512,18 +2522,15 @@ export const layerWithOptions = (
                       input.detachedThreadId,
                     );
                   }
-                  // The save counts against the drain's time, so both fit the shutdown deadline.
                   const [closeExit] = yield* Effect.all(
                     [
-                      saveBeforeClose.pipe(
-                        Effect.andThen(
-                          closeScopeWithin(entry.scope, {
-                            providerSessionId: input.providerSessionId,
-                            reason: input.reason,
-                          }),
-                        ),
-                      ),
-                      awaitInterruptedSubscribers(entry, interrupted),
+                      closeScopeWithin(entry.scope, {
+                        providerSessionId: input.providerSessionId,
+                        reason: input.reason,
+                      }),
+                      input.reason === "server_shutdown"
+                        ? storeBeforeShutdown(entry, interrupted)
+                        : Effect.void,
                     ],
                     { concurrency: 2 },
                   );

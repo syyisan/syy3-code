@@ -15,9 +15,10 @@ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ScriptedThread from "./testkit/ScriptedThread.ts";
 
 const threadId = ThreadId.make("thread:shutdown-drain");
+const SERVE = TurnItemId.make("serve");
 const ANSWER = "The parser is refactored.";
 
-it.effect("keeps an answer that waited behind other events when the server shut down", () =>
+it.effect("stores what was queued and a running command's last output at shutdown", () =>
   Effect.gen(function* () {
     const database = yield* Layer.build(SqlitePersistence.layerMemory);
     const t = yield* ScriptedThread.make("shutdown-drain", {
@@ -59,6 +60,28 @@ it.effect("keeps an answer that waited behind other events when the server shut 
           driver: t.driver,
           turnItem: {
             ...item,
+            id: SERVE,
+            ordinal: 202,
+            type: "command_execution",
+            status: "running",
+            completedAt: null,
+            input: "serve",
+            output: "starting\n",
+          },
+        },
+        {
+          type: "command_output.delta",
+          driver: t.driver,
+          threadId,
+          itemId: SERVE,
+          chunk: "starting\nready\n",
+          replace: true,
+        },
+        {
+          type: "turn_item.updated",
+          driver: t.driver,
+          turnItem: {
+            ...item,
             id: TurnItemId.make("answer"),
             ordinal: 201,
             type: "assistant_message",
@@ -85,9 +108,13 @@ it.effect("keeps an answer that waited behind other events when the server shut 
       yield* passTurns;
       const shutdown = yield* sessions.shutdown.pipe(Effect.forkScoped);
       yield* passTurns;
+      const closedWhileLocked = t.closedSessions.length;
       yield* Deferred.succeed(unlock, undefined);
       yield* Fiber.join(lock);
       yield* Fiber.join(shutdown);
+      assert.equal(closedWhileLocked, 1, "closing the session does not wait for the database");
+      const stored = (yield* t.projection(threadId)).turnItems.find(({ id }) => id === SERVE);
+      assert.deepInclude(stored, { status: "running", output: "starting\nready\n" });
       const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
       yield* recovery.reconcile("shutdown");
       yield* recovery.reconcile("startup");
