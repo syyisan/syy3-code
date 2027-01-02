@@ -15277,6 +15277,22 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+      "keeps trailing spaces in the names a commit draft lists",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          yield* initRepoWithCommit(cwd);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          yield* writeTextFile(cwd, "notes ", "draft\n");
+
+          const context = yield* driver.prepareCommitContext(cwd, undefined, {
+            includePatch: false,
+          });
+          assert.equal(context?.stagedSummary, "A\tnotes ");
+        }),
+    );
+
     it.effect("can omit the patch while preserving change detection and the real index", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
