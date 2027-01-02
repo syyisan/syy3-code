@@ -272,8 +272,7 @@ it("only cancels a custom model draft on a fresh, unmodified Escape", async () =
   await using screen = await render(
     section({ models: [{ ...model, isCustom: true }], customModels: [model] }),
   );
-  await userEvent.click(screen.getByRole("button", { name: "More actions for my-model" }));
-  await userEvent.click(page.getByRole("menuitem", { name: "Edit name and options" }));
+  await userEvent.click(screen.getByRole("button", { name: "Edit my-model", exact: true }));
   const displayName = screen.getByRole("textbox", { name: "Display name", exact: true });
   await userEvent.fill(displayName, "Renamed");
   await userEvent.click(screen.getByRole("button", { name: "Custom option" }));
