@@ -2311,6 +2311,8 @@ describe("ClaudeAdapterV2 with the fake query runner", () => {
         ]);
         yield* h.awaitTerminal(1);
         assert.isFalse(backgroundWorkHoldsCompletion(h.publishedRoster()));
+        // Claude never wakes for a notice that went to a subagent, so nothing may wait for it.
+        if ("ownedBySubagent" in notice) assert.isEmpty(h.publishedRoster());
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 });

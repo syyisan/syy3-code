@@ -14016,6 +14016,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const notifiedTask =
               turn !== null &&
               turn === (yield* Ref.get(activeTurn)) &&
+              // Claude never wakes for a notice that went to a subagent, so nothing would release it.
+              Reflect.get(message, "owned_by_subagent") !== true &&
               (yield* isWakeEligibleOpaqueBackgroundTaskOnNativeThread(
                 input.nativeThreadId,
                 message.task_id,
@@ -14046,11 +14048,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               held.set(notifiedTask.taskId, {
                 providerTurnId: turn.providerTurnId,
                 // Claude wakes for work that ended by itself, so the thread stays open until then. It
-                // does not wake for a stopped task or one whose notice went to a subagent.
+                // does not wake for a stopped task.
                 task:
-                  message.status === "stopped" || Reflect.get(message, "owned_by_subagent") === true
-                    ? notifiedTask
-                    : { ...notifiedTask, awaited: true },
+                  message.status === "stopped" ? notifiedTask : { ...notifiedTask, awaited: true },
                 ...(message.run_id === undefined ? {} : { runId: message.run_id }),
               });
             }
