@@ -125,6 +125,16 @@ export function expandHomePath(path: string, cwd: string): string | undefined {
   return joinPath(home, path.slice(2), isWindowsAbsolutePath(home) ? "\\" : "/");
 }
 
+const LEADING_POSIX_CURRENT_DIR_PATTERN = /^(?:\.\/+)+/;
+const LEADING_WINDOWS_CURRENT_DIR_PATTERN = /^(?:\.[\\/]+)+/;
+
+function stripLeadingCurrentDir(path: string, isWindows: boolean): string {
+  return path.replace(
+    isWindows ? LEADING_WINDOWS_CURRENT_DIR_PATTERN : LEADING_POSIX_CURRENT_DIR_PATTERN,
+    "",
+  );
+}
+
 export function resolvePathLinkTarget(rawPath: string, cwd: string): string {
   const position = splitFilePathPosition(rawPath);
   const { path } = position;
@@ -133,8 +143,9 @@ export function resolvePathLinkTarget(rawPath: string, cwd: string): string {
   if (path.startsWith("~/") || (isWindowsAbsolutePath(cwd) && path.startsWith("~\\"))) {
     resolvedPath = expandHomePath(path, cwd) ?? path;
   } else if (!isAbsolutePath(path)) {
-    const separator: "/" | "\\" = isWindowsAbsolutePath(cwd) ? "\\" : "/";
-    resolvedPath = joinPath(cwd, path.replace(/^(?:\.\/)+/, ""), separator);
+    const isWindows = isWindowsAbsolutePath(cwd);
+    const separator: "/" | "\\" = isWindows ? "\\" : "/";
+    resolvedPath = joinPath(cwd, stripLeadingCurrentDir(path, isWindows), separator);
   }
 
   return formatFilePathPosition({ ...position, path: resolvedPath });
@@ -154,7 +165,7 @@ export function resolveMarkdownLinkPath(path: string, baseDir: string): string {
   if (isHostPath(path)) return path;
   const isWindows = isWindowsAbsolutePath(baseDir);
   const separator = isWindows ? "\\" : "/";
-  const joined = joinPath(baseDir, path.replace(/^(?:\.\/)+/, ""), separator);
+  const joined = joinPath(baseDir, stripLeadingCurrentDir(path, isWindows), separator);
   const root = LINK_BASE_ROOT_PATTERN.exec(baseDir)?.[0];
   if (root === undefined) return joined;
 
