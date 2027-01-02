@@ -390,6 +390,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1175 組 2: `@`・`$`・`/` のメニューと、モデル名の表示](upstream-ledger/syy3-1175-menus.md)
 - [#954 の組 L: MCP ツールの表示と未知の引数](upstream-ledger/syy3-954-l.md)
 - [#954 の rc.8 第 1 弾: 引き継ぎ・委任・待機・PR の案内](upstream-ledger/syy3-954-rc8-1.md)
+- [#954 の rc.8 第 2 弾: ツールの説明とエラーの文](upstream-ledger/syy3-954-rc8-2.md)
 - [OpenCode の添付読み取りと添付の一括保存](upstream-ledger/syy3-rc6-attachments.md)
 - [#1208 0.1.18 の残り、束 C: 設定の検索、CLI、デスクトップ、ファイル表示](upstream-ledger/syy3-1208-c.md)
 - [#1167 `notifyOnCompletion` の通知を、サーバーの再起動の後も届ける](upstream-ledger/syy3-1167-notices.md)
