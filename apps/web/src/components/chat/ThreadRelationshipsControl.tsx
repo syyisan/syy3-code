@@ -76,6 +76,7 @@ import { readLinkedThreadOpen, useLinkedThreadOpener } from "../../state/linkedT
 import {
   useProjects,
   useQuietThreadProjection,
+  useThreadOutline,
   useQuietThreadShellSelector,
   useSideChatRowStatuses,
   useThreadRelationshipShells,
@@ -554,7 +555,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
   const gt = useGT();
   const m = useMessages();
   const ref = scopeThreadRef(props.environmentId, props.threadId);
-  const projection = useQuietThreadProjection(ref)?.projection ?? null;
+  const projection = useThreadOutline(ref)?.projection ?? null;
   const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId));
   const relationshipShells = useThreadRelationshipShells(ref);
@@ -723,10 +724,11 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
         !isArchivedFinishedAgent(row),
     );
   const canMerge = mergeTargetThreadId !== null && latestMergeBackRun !== null;
+  const liveShellIds = new Set(relationshipShells.map((thread) => thread.id));
   const unlistedThreadIds = relationshipRows
     .filter(
       ({ threadId, edge }) =>
-        !relationshipShells.some((thread) => thread.id === threadId) &&
+        !liveShellIds.has(threadId) &&
         (edge.kind !== "subagent" || !subagentsByThreadId.get(threadId)?.title),
     )
     .map(({ threadId }) => threadId);

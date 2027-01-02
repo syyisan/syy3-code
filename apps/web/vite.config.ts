@@ -222,6 +222,10 @@ const browserTestProject = {
         pointerUp: async ({ page }) => {
           await page.mouse.up();
         },
+        // userEvent.wheel moves to its target first; this scrolls whatever is under the mouse.
+        pointerWheel: async ({ page }, deltaY: number) => {
+          await page.mouse.wheel(0, deltaY);
+        },
         // Reads and drives a sandboxed frame, whose opaque origin hides it from the page.
         evaluateInFrame: async ({ iframe }, title: string, expression: string) => {
           const element = await iframe

@@ -73,6 +73,29 @@ describe("sidebar pointer lifecycle", () => {
     expect(drag.onStart).toHaveBeenCalledOnce();
   });
 
+  it("keeps the Escape that cancels a drag from an open sheet", () => {
+    using _environment = setup();
+    const dismiss = vi.fn();
+    document.body.addEventListener("keydown", dismiss);
+    const pressEscape = () =>
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    try {
+      const drag = gesture();
+      document.dispatchEvent(pointer("pointermove", { clientY: 30 }));
+      expect(drag.onStart).toHaveBeenCalledOnce();
+      pressEscape();
+      expect(drag.onCancel).toHaveBeenCalledOnce();
+      expect(dismiss).not.toHaveBeenCalled();
+
+      pressEscape();
+      expect(dismiss).toHaveBeenCalledOnce();
+    } finally {
+      document.body.removeEventListener("keydown", dismiss);
+    }
+  });
+
   it("drops context when a zero-button move precedes pointerup", () => {
     using _environment = setup();
     const onDrop = vi.fn((point: { x: number; y: number }) => point.x > 50);
