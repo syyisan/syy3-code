@@ -70,7 +70,9 @@ export function IssueCommentComposer({
     text: body,
     textareaRef,
     onTextChange: setBody,
-    disabled: locked,
+    disabled: submitting,
+    // A dropped connection blocks the field, but the recording goes on.
+    startDisabled: blocked !== null,
   });
 
   const submit = async (text: string) => {

@@ -2761,7 +2761,10 @@ it("keeps another agent selected for a queued message edited while a turn starts
         status: "queued" as const,
         startedAt: null,
         completedAt: null,
-        modelSelection: { instanceId: CLAUDE_PROVIDER.instanceId, model: "claude-opus-4-6" },
+        modelSelection: {
+          instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER.instanceId),
+          model: "claude-opus-4-6",
+        },
       },
     ],
     items: history.items.filter((item) => item.type === "user_message"),

@@ -62,7 +62,7 @@ export type VoiceInputState = {
   readonly error: string | null;
   readonly errorAction: "retry" | "settings" | null;
   readonly errorCode?: VoiceInputErrorCode;
-  /** The next start transcribes the kept recording instead of recording again. */
+  /** The next start uses the kept recording or transcript instead of recording again. */
   readonly recordingKept?: true;
 };
 
@@ -81,6 +81,10 @@ export type VoiceDraftSnapshot = {
   readonly ownerKey: string;
   readonly text: string;
   readonly selection: { readonly start: number; readonly end: number };
+  /** How a transcript added at the end of `text` must be separated to keep its formatting. */
+  readonly appendBoundary?:
+    | ((text: string, transcript: string) => "line" | "mark" | "space" | undefined)
+    | undefined;
 };
 
 export type VoiceRecorderStatus = {
@@ -184,13 +188,12 @@ export function resolveTranscriptCommit(
   transcript: string,
   locale: string,
 ): TranscriptCommitResult {
-  if (!current || current.ownerKey !== captured.ownerKey) {
-    return { kind: "stale" };
-  }
-
   const replacement = transcript.trim();
   if (replacement.length === 0) {
     return { kind: "empty" };
+  }
+  if (!current || current.ownerKey !== captured.ownerKey) {
+    return { kind: "stale" };
   }
 
   const { text } = current;
@@ -215,7 +218,13 @@ export function resolveTranscriptCommit(
   const isEmptySelection = start === end;
   const language = locale.split(/[-_]/)[0]!.toLowerCase();
   let insertion = replacement;
-  if (isEmptySelection && !WORD_SPACELESS_LANGUAGES.has(language)) {
+  const boundary =
+    isEmptySelection && end === text.length && captured.appendBoundary?.(text, replacement);
+  if (boundary === "line") {
+    insertion = `\n${replacement}`;
+  } else if (boundary === "space") {
+    insertion = ` ${replacement}`;
+  } else if (isEmptySelection && !WORD_SPACELESS_LANGUAGES.has(language)) {
     const auto = language === "auto";
     // Auto has no resolved locale: space known word-separated scripts without changing CJK.
     // Bengali and Devanagari vowel signs also match \p{M}; (?!\p{M}) keeps the base match linear,
@@ -255,7 +264,8 @@ export function resolveTranscriptCommit(
         /^(?!\p{P})[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Hebrew}\p{Script=Hangul}\p{Script=Bengali}\p{Script=Devanagari}\p{Script=Arabic}\p{N}]/u.test(
           replacement,
         )) &&
-      (leftEdge.test(left) ||
+      (boundary === "mark" ||
+        leftEdge.test(left) ||
         ((endsQuote || leftSymbol.test(left)) && !/^\p{P}/u.test(replacement))) &&
       (!right || /^\s/.test(right));
     const rightNeedsBoundary =
@@ -385,9 +395,11 @@ export class VoiceInputController {
   private recordingConfigured = false;
   private finishing = false;
   private retryRecording: {
-    uri: string;
+    uri: string | null;
     ownerKey: string;
     transcription: PreparedVoiceTranscription;
+    /** Already produced, cleanup included, when only the draft could not take it. */
+    transcript?: string;
   } | null = null;
 
   constructor(dependencies: VoiceInputControllerDependencies) {
@@ -448,11 +460,12 @@ export class VoiceInputController {
         this.deleteOwnedRecordings();
       }
       if (this.retryRecording) {
-        this.recordingUri = this.retryRecording.uri;
+        const { uri, transcription, transcript } = this.retryRecording;
+        this.recordingUri = uri;
         this.capturedDraft = initiatingDraft;
-        this.transcription = this.retryRecording.transcription;
+        this.transcription = transcription;
         this.retryRecording = null;
-        await this.finishRecording(true, this.recordingUri);
+        await this.finishRecording(true, uri, transcript);
         return;
       }
       const transcriber = this.dependencies.getTranscriber();
@@ -645,6 +658,7 @@ export class VoiceInputController {
   private async finishRecording(
     alreadyStopped: boolean,
     completedUri: string | null,
+    knownTranscript?: string,
   ): Promise<void> {
     if (this.finishing || (this.state.phase !== "recording" && this.state.phase !== "preparing"))
       return;
@@ -681,6 +695,7 @@ export class VoiceInputController {
         const live = this.liveTranscription ? await this.liveTranscription : null;
         if (live && "error" in live) throw live.error;
         transcript =
+          knownTranscript ??
           live?.text ??
           (await runTranscriptionOperation(() =>
             transcription.streaming
@@ -710,7 +725,7 @@ export class VoiceInputController {
 
       const postProcessingAbortController = new AbortController();
       const cleanup =
-        transcript.trim().length > 0
+        knownTranscript === undefined && transcript.trim().length > 0
           ? this.dependencies.postProcess?.(transcript, {
               signal: postProcessingAbortController.signal,
               draft: capturedDraft,
@@ -747,6 +762,15 @@ export class VoiceInputController {
         await pendingInput;
         if (!this.isCurrent(operationToken)) return;
       }
+      const keepTranscript = () => {
+        this.retryRecording = {
+          uri: recordingUri,
+          ownerKey: capturedDraft.ownerKey,
+          transcription,
+          transcript,
+        };
+        this.setDraftChangedError();
+      };
       const result = resolveTranscriptCommit(
         capturedDraft,
         this.dependencies.readDraft(),
@@ -754,7 +778,7 @@ export class VoiceInputController {
         transcription.locale,
       );
       if (result.kind === "stale") {
-        this.setDraftChangedError();
+        keepTranscript();
         return;
       }
       if (result.kind === "empty") {
@@ -763,7 +787,7 @@ export class VoiceInputController {
       }
 
       if (this.dependencies.commitDraft(result.text, result.selection) === false) {
-        this.setDraftChangedError();
+        keepTranscript();
         return;
       }
       this.setState(IDLE_STATE);
@@ -831,7 +855,7 @@ export class VoiceInputController {
       } catch {}
     }
     this.ownedRecordingUris.clear();
-    if (this.retryRecording) this.ownedRecordingUris.add(this.retryRecording.uri);
+    if (this.retryRecording?.uri) this.ownedRecordingUris.add(this.retryRecording.uri);
   }
 
   private rememberRecordingUri(uri: string | null): void {
@@ -862,22 +886,18 @@ export class VoiceInputController {
     errorAction: VoiceInputState["errorAction"],
     errorCode?: VoiceInputErrorCode,
   ): void {
-    this.setState(
-      errorCode === undefined
-        ? { phase: "error", error, errorAction }
-        : { phase: "error", error, errorAction, errorCode },
-    );
+    this.setState({
+      phase: "error",
+      error,
+      errorAction,
+      ...(errorCode === undefined ? {} : { errorCode }),
+      ...(this.retryRecording ? { recordingKept: true } : {}),
+    });
   }
 
   private setTranscriptionError(error: unknown): void {
     const { message, code } = transcriptionFailure(error, this.resolve);
-    this.setState({
-      phase: "error",
-      error: message,
-      errorAction: "retry",
-      ...(code === undefined ? {} : { errorCode: code }),
-      ...(this.retryRecording ? { recordingKept: true } : {}),
-    });
+    this.setError(message, "retry", code);
   }
 
   private setDraftChangedError(): void {

@@ -2640,3 +2640,28 @@ it("returns the caret to where each draft left it when drafts switch", async () 
     editor.view.dom.dispatchEvent(new CompositionEvent("compositionend"));
   });
 });
+
+it("tells dictation that Select All covers a draft that starts with a heading", async () => {
+  const editorRef = createRef<ComposerPromptEditorHandle>();
+  const value = "# Title\n\nBody";
+  await using screen = await render(
+    <Composer value={value} richTextEnabled skills={[]} editorRef={editorRef} />,
+  );
+  const editor = editorIn(screen.container);
+  await act(async () => void editor.commands.focus("end"));
+  await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}");
+  const { doc } = editor.state;
+  const native = TextSelection.between(doc.resolve(0), doc.resolve(doc.content.size));
+  await act(async () => editor.view.dispatch(editor.state.tr.setSelection(native)));
+  expect(editorRef.current?.readSelectionRange("dictation")).toEqual({
+    start: 0,
+    end: value.length,
+  });
+  await act(
+    async () => void editor.commands.setTextSelection({ from: native.from, to: native.from + 2 }),
+  );
+  expect(editorRef.current?.readSelectionRange("dictation")).not.toEqual({
+    start: 0,
+    end: value.length,
+  });
+});
