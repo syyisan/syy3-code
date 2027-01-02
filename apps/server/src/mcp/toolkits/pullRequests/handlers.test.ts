@@ -41,6 +41,7 @@ import {
   type PullRequestTestThread,
   v2PullRequestThread,
 } from "../../../orchestration-v2/testkit/pullRequestFixtures.ts";
+import * as AgentPullRequestEnds from "../../../orchestration-v2/AgentPullRequestEnds.ts";
 import { PULL_REQUEST_ENDED_CLOSING } from "../../../orchestration-v2/pullRequestWatch.ts";
 import * as PullRequestSyncReactor from "../../../orchestration-v2/PullRequestSyncReactor.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
@@ -161,6 +162,7 @@ function makeLink(
 }
 
 interface HarnessOptions {
+  readonly agentEnds?: AgentPullRequestEnds.AgentPullRequestEnds["Service"];
   readonly thread?: PullRequestTestThread | null;
   readonly project?: OrchestrationProjectShell | null;
   readonly reject?: (command: OrchestrationCommand) => string | null;
@@ -203,6 +205,9 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       requestSync: (key) => Ref.update(syncRequests, (recorded) => [...recorded, key.number]),
     }),
     Layer.mock(PullRequestWatchService.PullRequestWatchService)({}),
+    options.agentEnds === undefined
+      ? AgentPullRequestEnds.layer
+      : Layer.succeed(AgentPullRequestEnds.AgentPullRequestEnds, options.agentEnds),
     Layer.mock(ProjectService.ProjectService)({
       getShell: () => Effect.succeed(Option.fromNullishOr(project)),
       listShells: () => Effect.succeed(options.projects ?? (project ? [project] : [])),
@@ -1718,6 +1723,45 @@ describe("source control tools", () => {
     }),
   );
 
+  it.effect("a merge is tracked as the thread's own while the host makes it, except auto", () =>
+    Effect.gen(function* () {
+      const agentEnds = Context.get(
+        yield* Layer.build(AgentPullRequestEnds.layer),
+        AgentPullRequestEnds.AgentPullRequestEnds,
+      );
+      const tracked: Array<ReadonlyArray<boolean>> = [];
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        agentEnds,
+        pullRequests: {
+          runAction: () =>
+            Effect.sync(() => {
+              const ends = [...(agentEnds.byThread.get(THREAD_ID)?.values() ?? [])];
+              tracked.push(
+                [42, 43].map((number) =>
+                  ends.some((end) =>
+                    AgentPullRequestEnds.endsPullRequest(end, {
+                      host: "github.com",
+                      repository: "t3tools/t3code",
+                      number,
+                    }),
+                  ),
+                ),
+              );
+              return undefined;
+            }),
+          summary: () => Effect.succeed({ state: "open" } as never),
+        },
+      });
+      yield* harness.call("pull_request_merge", { expectedHeadSha: "abc123", auto: true });
+      yield* harness.call("pull_request_merge", { expectedHeadSha: "abc123" });
+      expect(tracked).toEqual([
+        [false, false],
+        [true, false],
+      ]);
+    }),
+  );
+
   it.effect("a merge whose state cannot be read back is reported as done", () =>
     Effect.gen(function* () {
       const unreadable = new PullRequestOperationError({
@@ -1772,8 +1816,8 @@ describe("source control tools", () => {
         pullRequests: {
           mergeLandsStack: () => Effect.succeed(false),
           stack: (_input, options) =>
-            options?.bypassCache !== true
-              ? Effect.die("a merge must not pin heads from the cache")
+            options?.bypassCache !== true || options.includeDetails !== false
+              ? Effect.die("a merge must pin fresh heads with one read")
               : Effect.succeed({
                   id: "stack-1",
                   number: 7,
@@ -2263,6 +2307,41 @@ describe("source control tools", () => {
         expect(git.attempts).toEqual([undefined]);
         expect(Ref.getUnsafe(client.request)).toBeUndefined();
       }),
+    );
+
+    it.effect(
+      "names a shortened bot block by its icon's alt text, not by text in other attributes",
+      () =>
+        Effect.gen(function* () {
+          const collapsed = `<details class="open" open-x="1" title= open><summary><img title='Was alt="Passed"' data-alt="Passed" alt='Failed'> Build</summary>${"x".repeat(500)}</details>`;
+          const body = `Needs approval: **pkg/proxy/OWNERS**\n\n${collapsed}`;
+          const harness = yield* makeHarness({
+            thread: branchThread,
+            pullRequests: {
+              detail: () => Effect.succeed(detail),
+              activity: () =>
+                Effect.succeed({
+                  ...activity,
+                  comments: [
+                    {
+                      id: "status",
+                      kind: "issue-comment",
+                      author: { login: "prow", name: null, avatarUrl: null, isBot: true },
+                      body,
+                      createdAt: "2026-07-01T00:00:00Z",
+                      url: null,
+                      path: null,
+                      reviewState: null,
+                    },
+                  ],
+                  commentCount: 1,
+                }),
+            },
+          });
+          const read = yield* harness.call("pull_request_read", { include: ["comments"] });
+          const marker = `[Failed Build: ${collapsed.length} characters left out, read with fullTextCursor]`;
+          expect(read.conversation?.comments?.[0]?.body).toBe(body.replace(collapsed, marker));
+        }),
     );
 
     it.effect.each([

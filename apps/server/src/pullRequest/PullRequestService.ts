@@ -1105,7 +1105,8 @@ export const make = Effect.gen(function* () {
     );
 
   const withSharedProjectReads = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    Effect.suspend(() => {
+    Effect.flatMap(sharedProjectReads, (outer) => {
+      if (outer?.open) return effect;
       const shared = { open: true, reads: new Map() };
       return effect.pipe(
         Effect.provideService(sharedProjectReads, shared),
@@ -1368,17 +1369,22 @@ export const make = Effect.gen(function* () {
       }),
     );
 
-  const canonicalRef = Effect.fn("PullRequestService.canonicalRef")(function* <
+  const resolveCanonicalRef = Effect.fn("PullRequestService.canonicalRef")(function* <
     I extends PullRequestRef,
   >(input: I) {
     const project = yield* requireProject(input);
     return {
-      ...input,
-      projectId: project.project.id,
-      host: project.host,
-      repository: project.repository,
+      project,
+      ref: {
+        ...input,
+        projectId: project.project.id,
+        host: project.host,
+        repository: project.repository,
+      },
     };
   });
+  const canonicalRef = <I extends PullRequestRef>(input: I) =>
+    resolveCanonicalRef(input).pipe(Effect.map(({ ref }) => ref));
 
   // A failed read keeps the tools: their calls report the failure.
   const servesProject: PullRequestService["Service"]["servesProject"] = (projectId) =>
@@ -4655,15 +4661,14 @@ export const make = Effect.gen(function* () {
     (input: I, ...args: Args) =>
       withRepositorySettings(
         Effect.gen(function* () {
-          const ref = yield* canonicalRef(input);
+          const { ref, project } = yield* resolveCanonicalRef(input);
           const credential = yield* routingCredential;
-          const fingerprint =
-            credential?.credentialFingerprint ?? (yield* requireProject(ref)).credentialScope;
+          const fingerprint = credential?.credentialFingerprint ?? project.credentialScope;
           return yield* read(
             fingerprint === "" ? ref : { ...ref, [credentialNamespace]: fingerprint },
             ...args,
           );
-        }),
+        }).pipe(withSharedProjectReads),
       );
 
   // Cache small filename lists even when patches exceed limits, avoiding diff refetches on file expansion.
@@ -4806,7 +4811,7 @@ export const make = Effect.gen(function* () {
       return yield* withRepositorySettings(
         listStats({ ...input, refs: refs.flatMap(Option.toArray) }),
       );
-    }),
+    }, withSharedProjectReads),
     summary: credentialCached(summary),
     batchesReads,
     mergeLandsStack,

@@ -14,7 +14,7 @@ vi.mock(import("~/state/pullRequests"), async (original) => ({
 
 import { initializeI18n } from "~/i18n/initializeI18n";
 import { render } from "../../../test/render";
-import { PullRequestFiltersMenu } from "./PullRequestListFilters";
+import { PullRequestFiltersMenu, PullRequestSearchInput } from "./PullRequestListFilters";
 
 it("counts an author's loaded merges in the UI language", async () => {
   const translations = await getTranslationsSnapshot("de");
@@ -62,4 +62,25 @@ it("counts an author's loaded merges in the UI language", async () => {
 
   await expect.element(page.getByText("1 Merge geladen", { exact: true })).toBeVisible();
   await expect.element(page.getByText("2 Merges geladen", { exact: true })).toBeVisible();
+});
+
+it("shows the restored search after going back instead of the typed text", async () => {
+  const searchInput = (value: string) => (
+    <PullRequestSearchInput
+      value={value}
+      label="Search"
+      placeholder="Search"
+      onChange={() => {}}
+      onSubmit={() => undefined}
+    />
+  );
+  await using screen = await render(searchInput(""));
+  await screen.router!.navigate({ to: "/", search: { q: "second" } });
+  const input = screen.getByLabelText("Search");
+  await input.fill("typed");
+  await expect.element(input).toHaveValue("typed");
+
+  screen.router!.history.back();
+  await screen.rerender(searchInput("first"));
+  await expect.element(input).toHaveValue("first");
 });

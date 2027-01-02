@@ -595,6 +595,50 @@ describe("VcsStatusBroadcaster", () => {
     }).pipe(Effect.provide(layer), Effect.scoped);
   });
 
+  it.effect("a folder keeps its changes while another subscriber leaves or reopens", () => {
+    const state: Parameters<typeof layerTestFor>[0] = {
+      currentLocalStatus: baseLocalStatus,
+      currentRemoteStatus: null,
+      localStatusCalls: 0,
+      remoteStatusCalls: 0,
+      localInvalidationCalls: 0,
+      remoteInvalidationCalls: 0,
+      fileSystem: FileSystem.makeNoop({ realPath: (cwd) => Effect.succeed(cwd) }),
+    };
+    return Effect.gen(function* () {
+      const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+      const subscribe = Effect.fn(function* (cwd: string) {
+        const scope = yield* Effect.acquireRelease(Scope.make(), (owned) =>
+          Scope.close(owned, Exit.void),
+        );
+        const pull = yield* Stream.toPull(broadcaster.streamBranchStatus({ cwd })).pipe(
+          Scope.provide(scope),
+        );
+        yield* pull;
+        return { pull, close: Scope.close(scope, Exit.void) };
+      });
+      const moveTo = (cwd: string, refName: string) =>
+        Effect.suspend(() => {
+          state.currentLocalStatus = { ...baseLocalStatus, refName };
+          return broadcaster.refreshBranchStatus({ cwd });
+        });
+
+      const first = yield* subscribe("/repo");
+      const second = yield* subscribe("/repo");
+      const other = yield* subscribe("/other");
+      yield* first.close;
+      yield* moveTo("/repo", "one");
+      yield* moveTo("/other", "two");
+      assert.deepEqual(yield* second.pull, [{ refName: "one", isRepo: true }]);
+      assert.deepEqual(yield* other.pull, [{ refName: "two", isRepo: true }]);
+
+      yield* second.close;
+      const reopened = yield* subscribe("/repo");
+      yield* moveTo("/repo", "three");
+      assert.deepEqual(yield* reopened.pull, [{ refName: "three", isRepo: true }]);
+    }).pipe(Effect.provide(layerTestFor(state)), Effect.scoped);
+  });
+
   it.effect("trims excess snapshots when the last watched directories are released", () => {
     const state = {
       currentLocalStatus: baseLocalStatus,

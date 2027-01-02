@@ -60,7 +60,9 @@ describe("Bitbucket repository pages", () => {
     expect(repositoryUrl("https://bitbucket.org/workspace/repo/src/main/")).toBe(
       "https://bitbucket.org/workspace/repo",
     );
-    expect(repositoryUrl("https://bitbucket.org/workspace/repo")).toBeNull();
+    expect(repositoryUrl("https://bitbucket.org/workspace/repo#usage")).toBe(
+      "https://bitbucket.org/workspace/repo",
+    );
     expect(repositoryUrl("https://scm.example.test/workspace/repo/src/main/")).toBeNull();
   });
 });

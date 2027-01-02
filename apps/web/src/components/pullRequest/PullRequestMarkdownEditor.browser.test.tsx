@@ -249,6 +249,48 @@ it.each(["ArrowUp", "ArrowDown"])(
   },
 );
 
+it("keeps the selection and the undo history across a preview", async () => {
+  setup();
+  permissions.allowed.add(secondary);
+  await using screen = await openEditor({ value: "Original" });
+  const textarea = screen.container.querySelector("textarea")!;
+  await userEvent.type(textarea, " text");
+  textarea.setSelectionRange(2, 5);
+
+  await userEvent.click(screen.getByRole("button", { name: "Preview" }));
+  await expect.element(textarea).not.toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Write" }));
+
+  const shown = screen.container.querySelector("textarea")!;
+  expect(shown).toBe(textarea);
+  expect(document.activeElement).toBe(shown);
+  expect([shown.selectionStart, shown.selectionEnd]).toEqual([2, 5]);
+  await userEvent.keyboard("{Control>}z{/Control}");
+  expect(shown.value).not.toBe("Original text");
+});
+
+it("holding Escape after closing the suggestions does not cancel the edit", async () => {
+  setup();
+  permissions.allowed.add(secondary);
+  await using screen = await openEditor({ value: "" });
+  const textarea = screen.container.querySelector("textarea")!;
+  await userEvent.type(textarea, "Thanks @ju");
+  await expect.element(page.getByRole("option", { name: /julius/ })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("listbox")).not.toBeInTheDocument();
+  await act(() =>
+    textarea.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+        repeat: true,
+      }),
+    ),
+  );
+  expect(onCancel).not.toHaveBeenCalled();
+});
+
 it("Escape cancels the edit without closing the right panel sheet", async () => {
   setup();
   permissions.allowed.add(secondary);

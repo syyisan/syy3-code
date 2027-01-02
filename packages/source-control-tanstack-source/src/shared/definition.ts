@@ -21,7 +21,11 @@ export const TANSTACK_SOURCE_HOST = "source.tanstack.com";
 const CHANGE_REQUEST_PATH = /^\/(?:@|%40)?([^/@%]+\/[^/]+)\/pull\/(\d+)(?:\/|$)/u;
 const ISSUE_PATH = /^\/(?:@|%40)?([^/@%]+\/[^/]+)\/issues\/(\d+)(?:\/|$)/u;
 const COMMIT_PATH = /^\/(?:@|%40)?([^/@%]+\/[^/]+)\/commit\/([0-9a-f]+)\/?$/iu;
-const REPOSITORY_PAGE_PATH = /^\/(@?[^/@%]+\/[^/]+)\/(?:tree|blob|pull|issues|commit)\/[^/]/u;
+const RESERVED_TOP_LEVEL_PATH =
+  /^\/(?:settings|api|docs|pricing|explore|login|signup|admin|new|notifications|marketplace|skills|orgs|users|auth)\//iu;
+// The repository's own page matches too, so a README heading's link loses its fragment.
+const REPOSITORY_PAGE_PATH =
+  /^\/(@?[^/@%]+\/[^/]+)(?:\/?$|\/(?:blob|commit|raw|blame)\/[^/]|\/(?:tree|pulls?|issues|commits|releases|branches|tags|ci|actions|compare)(?:\/|$))/u;
 const CHECKOUT_COMMAND = /^src\s+pr\s+checkout\s+(.+)$/iu;
 
 const KIND = SourceControlProviderKind.make("tanstack-source");
@@ -127,6 +131,7 @@ export const definition = defineSourceControl({
     if (!isTanStackSourceHost(url.hostname)) return null;
     const page = new URL(url);
     page.pathname = page.pathname.replace(/^\/%40/iu, "/@");
+    if (RESERVED_TOP_LEVEL_PATH.test(page.pathname)) return null;
     return repositoryUrlFromPagePath(page, REPOSITORY_PAGE_PATH);
   },
   changeRequestUrlFromReferenceAutolink: () => null,

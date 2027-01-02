@@ -270,6 +270,8 @@ it.each(["button", "escape"])(
     });
 
     expect(state.newThread).toHaveBeenCalledTimes(1);
+    // Auto routing would otherwise move the draft to another machine and drop the checkout.
+    expect(state.newThread.mock.calls[0]?.[1]).toEqual({ environmentSelection: "manual" });
     expect(
       useComposerDraftStore.getState().getComposerDraft("draft-2" as never)?.prompt ?? "",
     ).toBe("");

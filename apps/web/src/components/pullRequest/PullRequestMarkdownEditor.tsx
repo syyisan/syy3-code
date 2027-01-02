@@ -1,5 +1,6 @@
 import { T, useGT } from "gt-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   AuthSourceControlWriteScope,
   type EnvironmentId,
@@ -10,6 +11,7 @@ import { cn } from "~/lib/utils";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
+import { isCommentCancelShortcut, isCommentSubmitShortcut } from "../diffs/commentSubmitShortcut";
 import { Button } from "../ui/button";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { PullRequestMarkdown } from "./PullRequestMarkdown";
@@ -61,8 +63,8 @@ export function PullRequestMarkdownEditor({
   const gt = useGT();
   const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const [draft, setDraft] = useState(value);
+  const textarea = useRef<HTMLTextAreaElement>(null);
   const [preview, setPreview] = useState(false);
-  const [modeChosen, setModeChosen] = useState(false);
   const [seed, setSeed] = useState(base);
   // The host's text can briefly be the one being saved, so a change counts once the save settles.
   const moved = !saving && seed !== current;
@@ -79,12 +81,7 @@ export function PullRequestMarkdownEditor({
       className={cn("space-y-2", className)}
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-        if (
-          event.key === "Enter" &&
-          (event.metaKey || event.ctrlKey) &&
-          !event.shiftKey &&
-          !event.altKey
-        ) {
+        if (isCommentSubmitShortcut(event)) {
           event.preventDefault();
           event.stopPropagation();
           if (
@@ -98,7 +95,7 @@ export function PullRequestMarkdownEditor({
         if (event.key !== "Escape" || saving) return;
         event.preventDefault();
         event.stopPropagation();
-        onCancel();
+        if (isCommentCancelShortcut(event)) onCancel();
       }}
     >
       <ToggleGroup
@@ -108,9 +105,11 @@ export function PullRequestMarkdownEditor({
         disabled={saving}
         onValueChange={(next) => {
           const mode = next[0];
-          if (mode !== "write" && mode !== "preview") return;
-          setPreview(mode === "preview");
-          setModeChosen(true);
+          if (mode === "preview") setPreview(true);
+          if (mode === "write") {
+            flushSync(() => setPreview(false));
+            textarea.current?.focus();
+          }
         }}
       >
         <Toggle value="write">
@@ -135,9 +134,12 @@ export function PullRequestMarkdownEditor({
             />
           )}
         </div>
-      ) : (
+      ) : null}
+      {/* Keep the selection and native undo stack while previewing. */}
+      <div hidden={preview}>
         <PullRequestMarkdownTextarea
-          autoFocus={autoFocus || modeChosen}
+          ref={textarea}
+          autoFocus={autoFocus}
           disabled={saving}
           completionScope={completionScope}
           value={draft}
@@ -149,7 +151,7 @@ export function PullRequestMarkdownEditor({
             onDraftChange?.(next, seed);
           }}
         />
-      )}
+      </div>
       {conflict ? (
         <Alert variant="warning" size="compact">
           <AlertTitle>

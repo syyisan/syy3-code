@@ -2048,6 +2048,64 @@ it.effect("ignores stale fj logins and uses a matching gt login only when gt is 
   ),
 );
 
+it.effect("says a pull request lookup timed out when gt does not finish in time", () =>
+  Effect.gen(function* () {
+    const cli = yield* ForgejoCli.make;
+    const provider = yield* ForgejoSourceControlProvider.make.pipe(
+      Effect.provideService(ForgejoCli.ForgejoCli, cli),
+    );
+    const error = yield* provider
+      .listChangeRequests({
+        cwd: "/repo",
+        context: {
+          provider: {
+            kind: SourceControlProviderKind.make("forgejo"),
+            name: "Forgejo",
+            baseUrl: "https://forgejo.test",
+          },
+          remoteName: "origin",
+          remoteUrl: "https://forgejo.test/maria/project.git",
+        },
+        headSelector: "feature",
+        state: "open",
+      })
+      .pipe(Effect.flip);
+    assert.match(error.detail, /timed out/i);
+  }).pipe(
+    Effect.provideService(HostProcess.HomeDirectory, "/home/maria"),
+    Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({})),
+    Effect.provideService(
+      HttpClient.HttpClient,
+      HttpClient.make(() => {
+        throw new Error("gt must handle its own HTTP request");
+      }),
+    ),
+    Effect.provide(
+      TestSourceControlHost.layer({
+        process: {
+          run: (input) =>
+            input.command === "gt" && input.args[0] === "api"
+              ? Effect.fail(
+                  new VcsProcessTimeoutError({
+                    operation: input.operation,
+                    command: input.command,
+                    cwd: input.cwd,
+                    timeoutMs: 30_000,
+                  }),
+                )
+              : Effect.succeed(
+                  processOutput(
+                    input.command === "gt"
+                      ? encodeJson([{ host: "https://forgejo.test", user: "maria", active: true }])
+                      : "",
+                  ),
+                ),
+        },
+      }),
+    ),
+  ),
+);
+
 it.effect("prefers fj for HTTP and ported SSH aliases on root servers", () => {
   const commands: string[] = [];
   const requests: string[] = [];

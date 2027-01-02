@@ -14,6 +14,7 @@ import {
   noIssuePicks,
 } from "@t3tools/client-runtime/issue-selection";
 import { isSelected, toggleSelection } from "@t3tools/client-runtime/pull-request-selection";
+import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { executeAtomQuery, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { ISSUE_CANDIDATES_QUERY_MAX_LENGTH } from "@t3tools/contracts";
 import type {
@@ -502,9 +503,9 @@ export function IssueDetailPanel({
   const update = useAtomCommand(issueEnvironment.update, { reportFailure: false });
   const setState = useAtomCommand(issueEnvironment.setState, { reportFailure: false });
   const openLink = useOpenLink(threadRef);
-  const [editing, setEditing] = useState<{ readonly field: "title" | "body" } | null>(null);
+  const [editing, setEditing] = useState({ title: false, body: false });
   const [titleDraft, setTitleDraft] = useState("");
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState({ title: false, body: false });
   const [changingState, setChangingState] = useState(false);
   const editTitleButtonRef = useRef<HTMLButtonElement>(null);
   const titleFormRef = useRef<HTMLFormElement>(null);
@@ -621,7 +622,7 @@ export function IssueDetailPanel({
   };
 
   const cancelEditing = (target: "title" | "body") => {
-    flushSync(() => setEditing(null));
+    flushSync(() => setEditing((current) => ({ ...current, [target]: false })));
     if (target === "title") {
       editTitleButtonRef.current?.focus({ preventScroll: true });
       return;
@@ -629,11 +630,10 @@ export function IssueDetailPanel({
     editDescriptionButtonRef.current?.focus({ preventScroll: true });
   };
 
-  const save = async (patch: { title?: string; body?: string }) => {
-    const titleForm = titleFormRef.current;
-    setSaving(true);
-    const result = await update({ environmentId, input: { ...reference, ...patch } });
-    setSaving(false);
+  const save = async (field: "title" | "body", value: string) => {
+    setSaving((current) => ({ ...current, [field]: true }));
+    const result = await update({ environmentId, input: { ...reference, [field]: value } });
+    setSaving((current) => ({ ...current, [field]: false }));
     if (result._tag === "Failure") {
       toastManager.add({
         type: "error",
@@ -646,20 +646,11 @@ export function IssueDetailPanel({
       return;
     }
     refreshIssueLists(environmentId);
-    // A title editor reopened during the save started from the title it replaced.
-    const savedTitle = patch.title;
-    if (savedTitle !== undefined) {
-      setTitleDraft((current) => (current === detail.title ? savedTitle : current));
-    }
     // The disabled input drops focus to body while saving; don't steal it if the user moved on.
     const active = document.activeElement;
-    const focusHeld = active === document.body || titleForm?.contains(active) === true;
-    if (titleForm !== null && titleFormRef.current === titleForm && focusHeld) {
-      cancelEditing("title");
-    } else {
-      // Every opening is a new object, so an editor opened during the save stays open.
-      setEditing((current) => (current === editing ? null : current));
-    }
+    const focusHeld = active === document.body || titleFormRef.current?.contains(active) === true;
+    if (field === "title" && focusHeld) cancelEditing("title");
+    else setEditing((current) => ({ ...current, [field]: false }));
   };
 
   const moveTo = async (state: string) => {
@@ -747,7 +738,7 @@ export function IssueDetailPanel({
           }
         }}
         className={cn(
-          "min-h-0 flex-1 overflow-y-auto",
+          "min-h-0 flex-1 scroll-pt-10 overflow-y-auto",
           // Room for the floating composer, so the last comment can scroll clear of it.
           detail.capabilities.comment && "pb-32",
         )}
@@ -810,14 +801,14 @@ export function IssueDetailPanel({
             </div>
           ) : null}
 
-          {editing?.field === "title" ? (
+          {editing.title ? (
             <form
               ref={titleFormRef}
               className="mt-1 flex items-center gap-2"
               onSubmit={(event) => {
                 event.preventDefault();
                 const next = titleDraft.trim();
-                if (next.length > 0 && next !== detail.title) void save({ title: next });
+                if (next.length > 0 && next !== detail.title) void save("title", next);
                 else cancelEditing("title");
               }}
             >
@@ -826,23 +817,24 @@ export function IssueDetailPanel({
                 aria-label={gt("Issue title")}
                 dir={textDirection(titleDraft) ?? "auto"}
                 value={titleDraft}
-                disabled={saving}
+                disabled={saving.title}
                 onChange={(event) => setTitleDraft(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key !== "Escape") return;
-                  event.preventDefault();
                   event.stopPropagation();
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                  event.preventDefault();
                   cancelEditing("title");
                 }}
               />
-              <Button type="submit" size="sm" disabled={saving}>
+              <Button type="submit" size="sm" disabled={saving.title}>
                 <T>Save</T>
               </Button>
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={saving}
+                disabled={saving.title}
                 onClick={() => cancelEditing("title")}
               >
                 <T>Cancel</T>
@@ -866,7 +858,7 @@ export function IssueDetailPanel({
                   aria-label={gt("Edit title")}
                   onClick={() => {
                     setTitleDraft(detail.title);
-                    setEditing({ field: "title" });
+                    setEditing((current) => ({ ...current, title: true }));
                   }}
                 />
               ) : null}
@@ -903,23 +895,25 @@ export function IssueDetailPanel({
         </div>
 
         <PullRequestSection
-          key={`description:${viewKey}`}
+          // Linear puts the title in the issue's URL, so a saved title must not remount the draft.
+          key={`description:${environmentId}:${reference.scope}:${reference.key}`}
           viewKey={viewKey}
           sectionId="description"
+          revealCount={editing.body ? 1 : 0}
           title={gt("Description")}
           keepMounted
           actions={
-            canEdit && editing?.field !== "body" ? (
+            canEdit && !editing.body ? (
               <PullRequestEditButton
                 ref={editDescriptionButtonRef}
                 aria-label={gt("Edit description")}
-                onClick={() => setEditing({ field: "body" })}
+                onClick={() => setEditing((current) => ({ ...current, body: true }))}
               />
             ) : null
           }
         >
           <div className="flex flex-col gap-2">
-            {editing?.field === "body" ? (
+            {editing.body ? (
               <PullRequestMarkdownEditor
                 value={detail.body}
                 cwd={cwd}
@@ -927,9 +921,9 @@ export function IssueDetailPanel({
                 threadRef={threadRef}
                 label={gt("Description")}
                 completionScope={null}
-                saving={saving}
+                saving={saving.body}
                 allowEmpty
-                onSave={(next) => void save({ body: next })}
+                onSave={(next) => void save("body", next)}
                 onCancel={() => cancelEditing("body")}
               />
             ) : (
@@ -1030,7 +1024,8 @@ export function IssueDetailPanel({
                   scope={detail.scope}
                   threadRef={threadRef}
                   onSelect={
-                    onSelectPullRequest
+                    // Only a git host's tracker shares its host with the change request it links.
+                    onSelectPullRequest && sourceControlClients.find(reference.tracker)
                       ? () =>
                           onSelectPullRequest({
                             projectId: reference.projectId,
