@@ -64,7 +64,9 @@ export function useTextFieldSpeech(input: {
   const shortcutLabel = useDictationShortcut({
     keybindings,
     speech,
-    disabled: input.disabled === true || input.startDisabled === true,
+    disabled:
+      input.disabled === true ||
+      (input.startDisabled === true && !speech.destinationDisconnected),
     terminalOpen: false,
     targetRef: input.textareaRef,
   });

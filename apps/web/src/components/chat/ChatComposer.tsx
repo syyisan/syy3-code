@@ -2564,11 +2564,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (!activePendingProgress && (noProviderAvailable || projectSelectionRequired));
   const composerSuggestionsVisible = composerMenuOpen && !speechInput.freezesEditor;
   const composerSuggestionListVisible = composerSuggestionsVisible && composerMenuItems.length > 0;
+  // While the transcription machine is offline, a press explains that, even if this thread is on it.
+  const micDisabled =
+    dictationUnavailable || (dictationOffline && !speechInput.destinationDisconnected);
   const dictationShortcutLabel = useDictationShortcut({
     keybindings,
     speech: speechInput,
     menuOpen: composerSuggestionsVisible,
-    disabled: dictationDisabled,
+    disabled: micDisabled,
     terminalOpen,
     isModelPickerOpen: modelPickerOpen.getState,
     // The chord is heard on the main window, so a pop-out's composer takes it only with focus.
@@ -5805,7 +5808,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         <ComposerSpeechButton
                           state={speechInput.state}
                           shortcutLabel={dictationShortcutLabel}
-                          disabled={dictationDisabled}
+                          disabled={micDisabled}
                           onStart={() => void speechInput.start()}
                           onPrewarm={speechInput.prewarm}
                         />
