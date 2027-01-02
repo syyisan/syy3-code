@@ -3,6 +3,7 @@ import {
   connectionRouteId,
   connectionRouteLabelText,
   connectionRoutes,
+  unsavedSshHosts,
 } from "@t3tools/client-runtime/connection";
 import type {
   DesktopDiscoveredSshHost,
@@ -35,23 +36,15 @@ export function unsavedDesktopSshHosts(
   hosts: ReadonlyArray<DesktopDiscoveredSshHost>,
   savedEnvironments: ReadonlyArray<EnvironmentPresentation>,
 ): ReadonlyArray<DesktopDiscoveredSshHost> {
-  const savedKeys = new Set<string>();
-  for (const environment of savedEnvironments) {
-    const profile = environment.entry.profile;
-    if (
-      environment.entry.target._tag !== "SshConnectionTarget" ||
-      Option.isNone(profile) ||
-      profile.value._tag !== "SshConnectionProfile"
-    ) {
-      continue;
-    }
-    savedKeys.add(profile.value.target.alias);
-    savedKeys.add(formatDesktopSshTarget(profile.value.target));
-  }
-  return hosts.filter(
-    (host) =>
-      !savedKeys.has(host.alias) &&
-      (host.source === "ssh-config" || !savedKeys.has(formatDesktopSshTarget(host))),
+  return unsavedSshHosts(
+    hosts,
+    savedEnvironments.flatMap(({ entry }) =>
+      entry.target._tag === "SshConnectionTarget" &&
+      Option.isSome(entry.profile) &&
+      entry.profile.value._tag === "SshConnectionProfile"
+        ? [entry.profile.value.target]
+        : [],
+    ),
   );
 }
 

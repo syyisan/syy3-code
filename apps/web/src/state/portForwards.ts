@@ -19,6 +19,7 @@ import type { ConnectionTarget } from "@t3tools/client-runtime/connection";
 
 import { tunnelsEnvironmentLoopback } from "../browser/browserTargetResolver";
 import { m } from "../i18n/messages";
+import { ipcErrorMessage } from "../lib/ipcError";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentAtomList } from "./environmentAtomList";
 import { environmentSession } from "./session";
@@ -170,7 +171,6 @@ export function forwardPort(environmentId: EnvironmentId, remotePort: number) {
   const bridge = previewBridge();
   if (!bridge) return Promise.reject(new Error(m(msg("Port forwarding needs the desktop app."))));
   return bridge.forwardPort(environmentId, remotePort).catch((error: unknown) => {
-    // Electron flattens main-process errors into "Error invoking remote method '…': Tag: text".
     const raw = error instanceof Error ? error.message : String(error);
     if (hasIpcErrorTag(raw, "LoopbackTunnelSameMachineError")) {
       throw new SameMachinePortForwardError({ remotePort, cause: error });
@@ -178,7 +178,7 @@ export function forwardPort(environmentId: EnvironmentId, remotePort: number) {
     throw new Error(
       hasIpcErrorTag(raw, "LoopbackTunnelUnavailableError")
         ? m(msg("This environment can't be reached right now. Try again once it reconnects."))
-        : raw.replace(/^Error invoking remote method '[^']*':\s*(\w+Error:\s*)?/u, ""),
+        : ipcErrorMessage(error),
       { cause: error },
     );
   });

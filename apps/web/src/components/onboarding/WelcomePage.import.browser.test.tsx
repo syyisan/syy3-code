@@ -487,9 +487,15 @@ it("leaves the Settings import with Back or Escape without importing or finishin
   await vi.waitFor(() => button("Import 2 projects and start"));
 
   await click("Back");
-  await act(async () => {
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-  });
+  const pressEscape = (init?: KeyboardEventInit) =>
+    act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, ...init }));
+    });
+  // A held Escape may have just closed a dialog over this page.
+  await pressEscape({ repeat: true });
+  await pressEscape({ shiftKey: true });
+  expect(onCancel).toHaveBeenCalledTimes(1);
+  await pressEscape();
   expect(onCancel).toHaveBeenCalledTimes(2);
   expect(state.createProject).not.toHaveBeenCalled();
   expect(state.completeOnboarding).not.toHaveBeenCalled();

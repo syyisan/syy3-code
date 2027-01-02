@@ -211,6 +211,11 @@ it("ignores / and Mod+F while a fallback context menu is open", async () => {
 
   expect(modF.defaultPrevented).toBe(false);
   await expect.element(contextMenu).toHaveFocus();
+
+  // A click on the page behind can leave the menu open without its focus.
+  const slash = new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true });
+  await act(() => document.body.dispatchEvent(slash));
+  expect(slash.defaultPrevented).toBe(false);
   await expect.element(search).not.toHaveFocus();
 });
 
